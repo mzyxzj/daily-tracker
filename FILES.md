@@ -36,10 +36,10 @@
 | `lib/content_feed.dart` | 14,941 | `c477ce3b9f98a85a1099be539f3337a1` |
 | `lib/content_fetch.dart` | 23,847 | `d4d49bbb91d7c81f4fcd25dfa38d32e0` |
 | `lib/content_intake.dart` | 24,009 | `2a32372206f7d35d0e717b34681c04e9` |
-| `lib/culture_focus.dart` | 10,445 | `8c0e6a7730a58fb6aa01b63a38da5d5f` |
-| `lib/culture_library.dart` | 47,813 | `5765bf18926142e7258c64745f234364` |
+| `lib/culture_focus.dart` | 10,451 | `b2e5481b0fd4cd8f56ab68e904dbf520` |
+| `lib/culture_library.dart` | 47,824 | `06b985964e9b67750405c31f4c545203` |
 | `lib/culture_page.dart` | 54,577 | `768101b87b347b0d1418bdf5559af28a` |
-| `lib/culture_shelf.dart` | 14,962 | `6940971c3733051821ab4fa91578acdc` |
+| `lib/culture_shelf.dart` | 15,160 | `d97aab2419c3c7ea809a0b12fddc7f77` |
 | `lib/culture_techtree.dart` | 11,834 | `35eb78ffc982fcd9d06f24b021d86d69` |
 | `lib/deepseek_service.dart` | 12,063 | `8a4d9a670b3a9378ceeda3e3ba7d4210` |
 | `lib/deepseek_sheet.dart` | 72,621 | `ccd3d91379d101cfbbc0ada026a813e3` |
@@ -53,7 +53,7 @@
 | `lib/player_target.dart` | 6,822 | `89994578d532502da9d6ceac81320087` |
 | `lib/routine.dart` | 26,190 | `963addbce8eed509b5398d1ec4dc38b4` |
 | `lib/routine_edit.dart` | 40,227 | `9ce5e29d6c8ad9aa02d08693836b243e` |
-| `lib/routine_page.dart` | 33,578 | `0828e3edd17544486645fc762f16f47b` |
+| `lib/routine_page.dart` | 33,575 | `fb7c122a1d57328fcc182772ee3d7469` |
 | `.android-inject/MainActivity.kt` | 12,848 | `7a2e94ce8135a7d61e33e937c8c73dd9` |
 | `.android-inject/ClipWatchService.kt` | 30,140 | `6d26333b7226dbbb0e3813907f79cc18` |
 | `.android-inject/ClipPromptActivity.kt` | 7,346 | `7bb2d5f83cbfafeb33ccab85619b3e22` |
