@@ -13,13 +13,13 @@ import 'package:sqflite/sqflite.dart';
 import 'app_update.dart';
 import 'player_target.dart';
 import 'routine.dart';
+import 'routine_edit.dart';
 
 const Color _kBg = Color(0xFF0B0F17);
 const Color _kInk = Color(0xFFF8FAFC);
 const Color _kSub = Color(0xFF94A3B8);
 const Color _kCard = Color(0xFF151B26);
 const Color _kAmber = Color(0xFFFBBF24);
-const Color _kGreen = Color(0xFF4ADE80);
 const Color _kBlue = Color(0xFF7DD3FC);
 
 String _todayKey() {
@@ -29,8 +29,14 @@ String _todayKey() {
 
 class RoutineHomePage extends StatefulWidget {
   final Database db;
-  final VoidCallback? onOpenAll;
-  const RoutineHomePage({super.key, required this.db, this.onOpenAll});
+  final VoidCallback? onOpenShelf; // 素材库
+  final VoidCallback? onManage; // 事件列表
+  const RoutineHomePage({
+    super.key,
+    required this.db,
+    this.onOpenShelf,
+    this.onManage,
+  });
 
   @override
   State<RoutineHomePage> createState() => _RoutineHomePageState();
@@ -181,7 +187,7 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
     });
   }
 
-  Future<void> _start() async {
+  Future<void> _start({bool quick = false}) async {
     final p = _pick;
     if (p == null) return;
     final done = await Navigator.of(context).push<bool>(
@@ -191,11 +197,30 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
           routine: p.routine,
           version: p.version,
           material: _material,
+          quick: quick,
         ),
       ),
     );
     if (done == true) _snack('记下了');
     await _load();
+  }
+
+  Future<void> _edit(RoutineDef r, RoutineVersion v) async {
+    final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(
+      builder: (_) => RoutineEditPage(
+        db: widget.db,
+        routine: r,
+        initialSteps: v.steps,
+      ),
+    ));
+    if (ok == true) await _load();
+  }
+
+  Future<void> _newRoutine() async {
+    final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(
+      builder: (_) => RoutineEditPage(db: widget.db),
+    ));
+    if (ok == true) await _load();
   }
 
   void _snack(String s) {
@@ -221,12 +246,20 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
                       color: _kInk,
                       letterSpacing: -0.4)),
               const Spacer(),
-              IconButton(
-                onPressed: widget.onOpenAll,
-                icon: const Icon(Icons.video_library_outlined, size: 19),
-                color: _kSub,
-                tooltip: '全部内容',
-              ),
+              if (widget.onOpenShelf != null)
+                IconButton(
+                  onPressed: widget.onOpenShelf,
+                  icon: const Icon(Icons.library_books_outlined, size: 19),
+                  color: _kSub,
+                  tooltip: '素材库',
+                ),
+              if (widget.onManage != null)
+                IconButton(
+                  onPressed: widget.onManage,
+                  icon: const Icon(Icons.tune, size: 19),
+                  color: _kSub,
+                  tooltip: '管理事件',
+                ),
             ]),
           ),
           Padding(
@@ -256,7 +289,7 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
             child: Text(
               _pick == null
                   ? ''
-                  : '今天完成 $completed 件 · 长按卡片可以换一条',
+                  : '今天完成 $completed 件 · 长按换一条 · 点右上角可以改',
               textAlign: TextAlign.center,
               style: const TextStyle(fontSize: 10, color: Colors.white24),
             ),
@@ -306,12 +339,11 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
           child: const Text('重排今天的',
               style: TextStyle(fontSize: 12, color: _kBlue)),
         ),
-        if (widget.onOpenAll != null)
-          TextButton(
-            onPressed: widget.onOpenAll,
-            child: const Text('去全部内容里翻',
-                style: TextStyle(fontSize: 12, color: _kSub)),
-          ),
+        TextButton(
+          onPressed: _newRoutine,
+          child: const Text('加一件事件',
+              style: TextStyle(fontSize: 12, color: _kSub)),
+        ),
       ]),
     );
   }
@@ -356,8 +388,22 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
               Text(r.windowLabel,
                   style: const TextStyle(fontSize: 10, color: _kSub)),
               const Spacer(),
-              Text('v${p.version.version}',
-                  style: const TextStyle(fontSize: 9.5, color: Colors.white24)),
+              InkWell(
+                onTap: () => _edit(r, p.version),
+                borderRadius: BorderRadius.circular(6),
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                  child: Row(children: [
+                    Text('v${p.version.version}',
+                        style:
+                            const TextStyle(fontSize: 9.5, color: Colors.white24)),
+                    const SizedBox(width: 3),
+                    const Icon(Icons.edit_outlined,
+                        size: 11, color: Colors.white24),
+                  ]),
+                ),
+              ),
             ]),
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -406,7 +452,23 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
                 Text(p.reason,
                     style: const TextStyle(
                         fontSize: 10.5, height: 1.5, color: _kAmber)),
-                const SizedBox(height: 16),
+                if (r.hasQuick)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      onPressed: () => _start(quick: true),
+                      style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 2),
+                          minimumSize: const Size(0, 26),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+                      icon: const Icon(Icons.bolt, size: 14, color: _kAmber),
+                      label: const Text('只有 2 分钟',
+                          style: TextStyle(fontSize: 11, color: _kAmber)),
+                    ),
+                  )
+                else
+                  const SizedBox(height: 4),
+                const SizedBox(height: 10),
                 Row(children: [
                   Expanded(
                     child: FilledButton(
@@ -446,12 +508,14 @@ class RoutineRunPage extends StatefulWidget {
   final RoutineDef routine;
   final RoutineVersion version;
   final Map<String, dynamic>? material;
+  final bool quick; // 2 分钟版：只跑 quickSteps
   const RoutineRunPage({
     super.key,
     required this.db,
     required this.routine,
     required this.version,
     this.material,
+    this.quick = false,
   });
 
   @override
@@ -466,7 +530,10 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
   bool _openStarted = false;
   int? _runId;
 
-  List<RoutineStep> get _steps => widget.version.steps;
+  List<RoutineStep> get _steps =>
+      widget.quick ? widget.routine.quickSteps : widget.version.steps;
+
+  bool get _noSteps => !widget.routine.isOpen && _steps.isEmpty;
 
   @override
   void initState() {
@@ -557,7 +624,7 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
       appBar: AppBar(
         backgroundColor: _kBg,
         elevation: 0,
-        title: Text(r.name,
+        title: Text(widget.quick ? '${r.name} · 2 分钟版' : r.name,
             style: const TextStyle(fontSize: 14, color: _kInk)),
         actions: [
           Padding(
@@ -572,9 +639,48 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
         ],
       ),
       body: SafeArea(
-        child: _finished
-            ? _feelPanel()
-            : (r.isOpen ? _openBody() : _stepBody()),
+        child: _noSteps
+            ? _noStepsBody()
+            : (_finished
+                ? _feelPanel()
+                : (r.isOpen ? _openBody() : _stepBody())),
+      ),
+    );
+  }
+
+  /// 老版本落下的事件可能没有步骤（mode=steps 但脚本空），别让它白屏。
+  Widget _noStepsBody() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 26),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('这件事件还没有步骤',
+              style: TextStyle(
+                  fontSize: 20, fontWeight: FontWeight.w700, color: _kInk)),
+          const SizedBox(height: 10),
+          const Text('去「管理事件」里给它写两步，或者改成「直接打开 App」。',
+              style: TextStyle(fontSize: 12, height: 1.7, color: _kSub)),
+          const SizedBox(height: 24),
+          FilledButton(
+            onPressed: () async {
+              final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(
+                builder: (_) => RoutineEditPage(
+                  db: widget.db,
+                  routine: widget.routine,
+                  initialSteps: widget.version.steps,
+                ),
+              ));
+              if (ok == true && mounted) Navigator.of(context).pop(false);
+            },
+            style: FilledButton.styleFrom(
+              backgroundColor: Colors.white,
+              foregroundColor: Colors.black87,
+            ),
+            child: const Text('去写步骤', style: TextStyle(fontSize: 13)),
+          ),
+        ],
       ),
     );
   }

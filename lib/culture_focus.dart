@@ -10,8 +10,8 @@
 import 'package:flutter/material.dart';
 import 'package:sqflite/sqflite.dart';
 
-import 'culture_feed.dart';
 import 'culture_library.dart';
+import 'culture_page.dart';
 import 'culture_techtree.dart';
 
 class CultureHiddenLibsPage extends StatefulWidget {

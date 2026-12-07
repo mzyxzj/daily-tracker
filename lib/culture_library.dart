@@ -14,10 +14,11 @@
 import 'package:flutter/material.dart';
 import 'package:sqflite/sqflite.dart';
 
-import 'culture_feed.dart';
+import 'app_update.dart';
 import 'culture_page.dart';
 
 import 'culture_techtree.dart';
+import 'player_target.dart';
 
 class CultureLibraryPage extends StatefulWidget {
   /// 写操作（打开 / 收藏 / 标看完）要用；只做只读预览时可以不给。
@@ -450,6 +451,8 @@ class _CultureLibraryPageState extends State<CultureLibraryPage> {
       ));
   }
 
+  /// 点开一条：不再内置播放器，直接送去原 App（B站优先走 BV scheme）。
+  /// 少一层壳，就少一个「在这刷半小时」的入口。
   Future<void> _open(Map<String, dynamic> it) async {
     final db = widget.db;
     final url = '${it['url'] ?? ''}'.trim();
@@ -459,14 +462,13 @@ class _CultureLibraryPageState extends State<CultureLibraryPage> {
     }
     if (db == null) return;
     await CultureDb.touchItem(db, _n(it['id']));
-    if (!mounted) return;
-    await Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => CulturePlayerPage(
-        db: db,
-        item: it,
-        onChanged: _load,
-      ),
-    ));
+    final bv = extractBvId(url) ?? '';
+    var ok = false;
+    if (bv.isNotEmpty) {
+      ok = await AppNative.openUrl('bilibili://video/$bv');
+    }
+    if (!ok) ok = await AppNative.openUrl(url);
+    if (!ok) _snack('打不开，链接可能失效了');
     await _load();
     await widget.onChanged?.call();
   }
