@@ -202,14 +202,18 @@ class _CultureShelfPageState extends State<CultureShelfPage> {
       return;
     }
     final libId = (_libs.first['id'] as num?)?.toInt() ?? 0;
-    await Navigator.of(context).push(MaterialPageRoute(
+    // 这个表单本来就是「从底部升起来」的样子，push 成整页会变成一张没有返回键的白纸。
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
       builder: (_) => CultureItemSheet(
         db: widget.db,
         libs: _libs,
         grades: _grades,
         libId: libId,
       ),
-    ));
+    );
     await _load();
   }
 

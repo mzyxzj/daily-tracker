@@ -593,7 +593,7 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
     }
     if (!ok && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('打不开这条，可以在「全部内容」里再试'),
+          content: Text('打不开这条，可以在「素材库」里再试'),
           duration: Duration(seconds: 2)));
     }
   }
