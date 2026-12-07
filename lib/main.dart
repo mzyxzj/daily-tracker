@@ -505,7 +505,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     if (!mounted) return;
     setState(() => _pending = null);
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-      content: Text('已关闭剪贴板自动识别，可在「文化」右上角菜单重新打开',
+      content: Text('已关闭剪贴板自动识别，可在「素材库」右上角菜单重新打开',
           style: TextStyle(fontSize: 12.5)),
       duration: Duration(seconds: 3),
     ));
@@ -616,8 +616,8 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                   label: '帝国'),
               NavigationDestination(icon: Icon(Icons.account_tree_outlined), label: '规划'),
               NavigationDestination(
-                  icon: Icon(Icons.video_library_outlined),
-                  selectedIcon: Icon(Icons.video_library),
+                  icon: Icon(Icons.event_note_outlined),
+                  selectedIcon: Icon(Icons.event_note),
                   label: '文化'),
               NavigationDestination(
                   icon: Icon(Icons.medical_services_outlined),
