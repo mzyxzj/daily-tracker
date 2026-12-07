@@ -1,0 +1,857 @@
+// 文化模块的新首页：节目单。
+//
+// 一屏只有一条——这是「消除选择」的全部实现。选不出来的时候不是给更多选项，
+// 是把选项删到只剩一个。
+//
+// 长按卡片可以换一条（会计数），因为「换」这个动作本身就是推荐准不准的成绩单。
+
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:sqflite/sqflite.dart';
+
+import 'app_update.dart';
+import 'player_target.dart';
+import 'routine.dart';
+
+const Color _kBg = Color(0xFF0B0F17);
+const Color _kInk = Color(0xFFF8FAFC);
+const Color _kSub = Color(0xFF94A3B8);
+const Color _kCard = Color(0xFF151B26);
+const Color _kAmber = Color(0xFFFBBF24);
+const Color _kGreen = Color(0xFF4ADE80);
+const Color _kBlue = Color(0xFF7DD3FC);
+
+String _todayKey() {
+  final n = DateTime.now();
+  return '${n.year}-${n.month.toString().padLeft(2, '0')}-${n.day.toString().padLeft(2, '0')}';
+}
+
+class RoutineHomePage extends StatefulWidget {
+  final Database db;
+  final VoidCallback? onOpenAll;
+  const RoutineHomePage({super.key, required this.db, this.onOpenAll});
+
+  @override
+  State<RoutineHomePage> createState() => _RoutineHomePageState();
+}
+
+class _RoutineHomePageState extends State<RoutineHomePage> {
+  bool _loading = true;
+  int _energy = 1;
+  Map<int, RoutineVersion> _versions = {};
+  List<RoutineRun> _runs = [];
+  RoutinePick? _pick;
+  Set<int> _skipped = {};
+  Map<String, dynamic>? _material; // 「学习」事件今天要用的那条
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final db = widget.db;
+    try {
+      await RoutineDb.ensureTables(db);
+      await RoutineDb.seed(db);
+      final defs = await RoutineDb.load(db);
+      final versions = await RoutineDb.loadVersions(db, defs);
+      final runs = await RoutineDb.runsToday(db, DateTime.now());
+      final e = await RoutineDb.energy(db, DateTime.now());
+      final skipRaw = await RoutineDb.getState(db, 'routine_skip_${_todayKey()}');
+      final skipped = <int>{};
+      if (skipRaw != null && skipRaw.isNotEmpty) {
+        for (final p in skipRaw.split(',')) {
+          final v = int.tryParse(p.trim());
+          if (v != null) skipped.add(v);
+        }
+      }
+      final pool = defs.where((d) => !skipped.contains(d.id)).toList();
+      final pick = pickRoutine(
+        all: pool,
+        versions: versions,
+        runsToday: runs,
+        energy: e,
+        now: DateTime.now(),
+      );
+      final material = await _pickMaterial(db);
+      if (!mounted) return;
+      setState(() {
+        _versions = versions;
+        _runs = runs;
+        _energy = e;
+        _pick = pick;
+        _skipped = skipped;
+        _material = material;
+        _loading = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  /// 「学习」事件今天要用的那条素材：没看完的、收藏的、没怎么打开过的优先。
+  Future<Map<String, dynamic>?> _pickMaterial(Database db) async {
+    try {
+      final rows = await db.rawQuery('''
+        SELECT i.* FROM culture_items i
+        JOIN culture_libraries l ON l.id = i.lib_id
+        WHERE COALESCE(i.state, 0) <> 2 AND COALESCE(l.hidden, 0) = 0
+        ORDER BY COALESCE(i.fav, 0) DESC, COALESCE(i.open_count, 0) ASC, i.id DESC
+        LIMIT 1
+      ''');
+      if (rows.isEmpty) return null;
+      return Map<String, dynamic>.from(rows.first);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _setEnergy(int v) async {
+    await RoutineDb.setEnergy(widget.db, v, DateTime.now());
+    setState(() => _energy = v);
+    await _load();
+  }
+
+  Future<void> _skipToday() async {
+    final p = _pick;
+    if (p == null) return;
+    _skipped.add(p.routine.id);
+    await RoutineDb.setState(
+        widget.db, 'routine_skip_${_todayKey()}', _skipped.join(','));
+    await _load();
+  }
+
+  Future<void> _swap() async {
+    final p = _pick;
+    if (p == null) return;
+    final pool = <RoutineDef>[...p.others];
+    if (pool.isEmpty) {
+      _snack('这个点只有这一件，别挑了');
+      return;
+    }
+    final picked = await showModalBottomSheet<RoutineDef>(
+      context: context,
+      backgroundColor: _kCard,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
+      builder: (c) => SafeArea(
+        top: false,
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const SizedBox(height: 14),
+          const Text('换一条',
+              style: TextStyle(
+                  fontSize: 13, fontWeight: FontWeight.w700, color: _kInk)),
+          const SizedBox(height: 2),
+          const Text('换得越多，说明推荐越不准',
+              style: TextStyle(fontSize: 10.5, color: _kSub)),
+          const SizedBox(height: 8),
+          for (final r in pool)
+            ListTile(
+              dense: true,
+              leading: Text('${r.icon}'.isEmpty ? '·' : r.icon,
+                  style: const TextStyle(fontSize: 18)),
+              title: Text(r.name,
+                  style: const TextStyle(fontSize: 13.5, color: _kInk)),
+              subtitle: Text('${r.endCondition} · ${r.windowLabel}',
+                  style: const TextStyle(fontSize: 10.5, color: _kSub)),
+              onTap: () => Navigator.pop(c, r),
+            ),
+          const SizedBox(height: 8),
+        ]),
+      ),
+    );
+    if (picked == null) return;
+    // 记一次「换」，用来判断推荐准不准。
+    final key = 'routine_swaps_${_todayKey()}';
+    final raw = await RoutineDb.getState(widget.db, key);
+    final n = (int.tryParse('${raw ?? ''}') ?? 0) + 1;
+    await RoutineDb.setState(widget.db, key, '$n');
+    if (!mounted) return;
+    setState(() {
+      _pick = RoutinePick(
+        routine: picked,
+        version: _versions[picked.id] ??
+            RoutineVersion(routineId: picked.id, version: 1, steps: const []),
+        reason: '你自己换的',
+        others: [p.routine, ...p.others.where((e) => e.id != picked.id)],
+      );
+    });
+  }
+
+  Future<void> _start() async {
+    final p = _pick;
+    if (p == null) return;
+    final done = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => RoutineRunPage(
+          db: widget.db,
+          routine: p.routine,
+          version: p.version,
+          material: _material,
+        ),
+      ),
+    );
+    if (done == true) _snack('记下了');
+    await _load();
+  }
+
+  void _snack(String s) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(s), duration: const Duration(seconds: 2)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final completed = _runs.where((e) => e.completed).length;
+    return Scaffold(
+      backgroundColor: _kBg,
+      body: SafeArea(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 12, 10, 0),
+            child: Row(children: [
+              const Text('今天',
+                  style: TextStyle(
+                      fontSize: 24,
+                      fontWeight: FontWeight.w700,
+                      color: _kInk,
+                      letterSpacing: -0.4)),
+              const Spacer(),
+              IconButton(
+                onPressed: widget.onOpenAll,
+                icon: const Icon(Icons.video_library_outlined, size: 19),
+                color: _kSub,
+                tooltip: '全部内容',
+              ),
+            ]),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 2, 18, 6),
+            child: Row(children: [
+              _energyChip(0, '累'),
+              const SizedBox(width: 6),
+              _energyChip(1, '一般'),
+              const SizedBox(width: 6),
+              _energyChip(2, '清醒'),
+            ]),
+          ),
+          Expanded(
+            child: _loading
+                ? const Center(
+                    child: SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: _kSub)))
+                : _pick == null
+                    ? _empty()
+                    : _card(_pick!),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 0, 18, 10),
+            child: Text(
+              _pick == null
+                  ? ''
+                  : '今天完成 $completed 件 · 长按卡片可以换一条',
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 10, color: Colors.white24),
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
+
+  Widget _energyChip(int v, String label) {
+    final on = _energy == v;
+    return GestureDetector(
+      onTap: () => _setEnergy(v),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+        decoration: BoxDecoration(
+          color: on ? Colors.white.withOpacity(0.10) : Colors.transparent,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+              color: on ? Colors.white.withOpacity(0.22) : Colors.white12),
+        ),
+        child: Text(label,
+            style: TextStyle(
+                fontSize: 11.5,
+                color: on ? _kInk : _kSub,
+                fontWeight: on ? FontWeight.w600 : FontWeight.w400)),
+      ),
+    );
+  }
+
+  Widget _empty() {
+    return Center(
+      child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+        const Text('这个点没有安排',
+            style: TextStyle(fontSize: 15, color: _kInk)),
+        const SizedBox(height: 6),
+        const Text('要么是真没事，要么是今天的额度都做完了',
+            style: TextStyle(fontSize: 11, color: _kSub)),
+        const SizedBox(height: 16),
+        TextButton(
+          onPressed: () async {
+            // 放开今天的跳过记录，重新排一遍
+            await RoutineDb.setState(
+                widget.db, 'routine_skip_${_todayKey()}', '');
+            await _load();
+          },
+          child: const Text('重排今天的',
+              style: TextStyle(fontSize: 12, color: _kBlue)),
+        ),
+        if (widget.onOpenAll != null)
+          TextButton(
+            onPressed: widget.onOpenAll,
+            child: const Text('去全部内容里翻',
+                style: TextStyle(fontSize: 12, color: _kSub)),
+          ),
+      ]),
+    );
+  }
+
+  Widget _card(RoutinePick p) {
+    final r = p.routine;
+    final accent = r.kind == 'drain' ? _kBlue : (r.kind == 'charge' ? _kAmber : _kSub);
+    return GestureDetector(
+      onLongPress: _swap,
+      child: Container(
+        margin: const EdgeInsets.fromLTRB(14, 6, 14, 6),
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 18),
+        decoration: BoxDecoration(
+          color: _kCard,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: accent.withOpacity(0.22)),
+          boxShadow: [
+            BoxShadow(
+                color: accent.withOpacity(0.06),
+                blurRadius: 24,
+                offset: const Offset(0, 8)),
+          ],
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Row(children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                    color: accent.withOpacity(0.14),
+                    borderRadius: BorderRadius.circular(6)),
+                child: Text(r.kindLabel,
+                    style: TextStyle(
+                        fontSize: 9.5,
+                        color: accent,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.5)),
+              ),
+              const SizedBox(width: 8),
+              Text(r.windowLabel,
+                  style: const TextStyle(fontSize: 10, color: _kSub)),
+              const Spacer(),
+              Text('v${p.version.version}',
+                  style: const TextStyle(fontSize: 9.5, color: Colors.white24)),
+            ]),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(r.icon, style: const TextStyle(fontSize: 34)),
+                const SizedBox(height: 14),
+                Text(r.name,
+                    style: const TextStyle(
+                        fontSize: 25,
+                        height: 1.2,
+                        fontWeight: FontWeight.w700,
+                        color: _kInk,
+                        letterSpacing: -0.5)),
+                const SizedBox(height: 10),
+                Text('做完就算完成：${r.endCondition}',
+                    style:
+                        const TextStyle(fontSize: 12, height: 1.6, color: _kSub)),
+                if (r.material == 'culture' && _material != null) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+                    decoration: BoxDecoration(
+                        color: Colors.white.withOpacity(0.04),
+                        borderRadius: BorderRadius.circular(8)),
+                    child: Row(children: [
+                      const Icon(Icons.play_circle_outline,
+                          size: 15, color: _kBlue),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text('${_material!['title'] ?? ''}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style:
+                                const TextStyle(fontSize: 11, color: _kInk)),
+                      ),
+                    ]),
+                  ),
+                ],
+              ],
+            ),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(p.reason,
+                    style: const TextStyle(
+                        fontSize: 10.5, height: 1.5, color: _kAmber)),
+                const SizedBox(height: 16),
+                Row(children: [
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: _start,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: Colors.white,
+                        foregroundColor: Colors.black87,
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12)),
+                      ),
+                      child: Text(r.isOpen ? '去打开' : '开始',
+                          style: const TextStyle(
+                              fontSize: 14, fontWeight: FontWeight.w700)),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  TextButton(
+                    onPressed: _skipToday,
+                    child: const Text('今天不看了',
+                        style: TextStyle(fontSize: 12, color: _kSub)),
+                  ),
+                ]),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ==================== 执行页 ====================
+
+class RoutineRunPage extends StatefulWidget {
+  final Database db;
+  final RoutineDef routine;
+  final RoutineVersion version;
+  final Map<String, dynamic>? material;
+  const RoutineRunPage({
+    super.key,
+    required this.db,
+    required this.routine,
+    required this.version,
+    this.material,
+  });
+
+  @override
+  State<RoutineRunPage> createState() => _RoutineRunPageState();
+}
+
+class _RoutineRunPageState extends State<RoutineRunPage> {
+  int _idx = 0;
+  int _done = 0;
+  int _skipped = 0;
+  bool _finished = false; // 走到收尾面板
+  bool _openStarted = false;
+  int? _runId;
+
+  List<RoutineStep> get _steps => widget.version.steps;
+
+  @override
+  void initState() {
+    super.initState();
+    _begin();
+  }
+
+  Future<void> _begin() async {
+    final id = await RoutineDb.startRun(
+        widget.db, widget.routine, widget.routine.isOpen ? 0 : _steps.length);
+    if (mounted) setState(() => _runId = id);
+  }
+
+  Future<void> _finish({required bool completed, int abortedAt = 0, int feel = -1}) async {
+    final id = _runId;
+    if (id != null) {
+      await RoutineDb.finishRun(widget.db, id,
+          doneSteps: _done,
+          totalSteps: _steps.length,
+          completed: completed,
+          abortedAt: abortedAt,
+          feel: feel);
+    }
+    if (!mounted) return;
+    Navigator.of(context).pop(completed);
+  }
+
+  Future<void> _openTarget() async {
+    final r = widget.routine;
+    var ok = false;
+    if (r.openPackage.isNotEmpty) {
+      ok = await AppNative.openApp(r.openPackage);
+    }
+    if (!ok && r.openUrl.isNotEmpty) {
+      ok = await AppNative.openUrl(r.openUrl);
+    }
+    if (!mounted) return;
+    setState(() => _openStarted = true);
+    if (!ok) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('跳不过去，回桌面自己打开也行，回来点「做完了」'),
+          duration: Duration(seconds: 3)));
+    }
+  }
+
+  Future<void> _openMaterial() async {
+    final m = widget.material;
+    if (m == null) return;
+    final url = '${m['url'] ?? ''}'.trim();
+    final bv = extractBvId(url) ?? '';
+    var ok = false;
+    if (bv.isNotEmpty) {
+      ok = await AppNative.openUrl('bilibili://video/$bv');
+    }
+    if (!ok && url.isNotEmpty) {
+      ok = await AppNative.openUrl(url);
+    }
+    if (!ok && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('打不开这条，可以在「全部内容」里再试'),
+          duration: Duration(seconds: 2)));
+    }
+  }
+
+  void _stepDone() {
+    _done++;
+    if (_idx + 1 >= _steps.length) {
+      setState(() => _finished = true);
+    } else {
+      setState(() => _idx++);
+    }
+  }
+
+  void _stepSkip() {
+    _skipped++;
+    if (_idx + 1 >= _steps.length) {
+      setState(() => _finished = true);
+    } else {
+      setState(() => _idx++);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final r = widget.routine;
+    return Scaffold(
+      backgroundColor: _kBg,
+      appBar: AppBar(
+        backgroundColor: _kBg,
+        elevation: 0,
+        title: Text(r.name,
+            style: const TextStyle(fontSize: 14, color: _kInk)),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 14),
+            child: Center(
+              child: Text(
+                r.isOpen ? 'v${widget.version.version}' : '${_idx + 1} / ${_steps.length}',
+                style: const TextStyle(fontSize: 11, color: _kSub),
+              ),
+            ),
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: _finished
+            ? _feelPanel()
+            : (r.isOpen ? _openBody() : _stepBody()),
+      ),
+    );
+  }
+
+  // ---- 有脚本的事件：一屏一步 ----
+  Widget _stepBody() {
+    final s = _steps[_idx];
+    final isCultureStep = s.ref == 'culture';
+    return Column(
+      children: [
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 26),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('第 ${_idx + 1} 步',
+                    style: const TextStyle(fontSize: 11, color: _kSub)),
+                const SizedBox(height: 14),
+                Text(s.text,
+                    style: const TextStyle(
+                        fontSize: 28,
+                        height: 1.35,
+                        fontWeight: FontWeight.w700,
+                        color: _kInk,
+                        letterSpacing: -0.5)),
+                if (s.detail.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Text(s.detail,
+                      style: const TextStyle(fontSize: 15, color: _kBlue)),
+                ],
+                if (isCultureStep && widget.material != null) ...[
+                  const SizedBox(height: 18),
+                  Container(
+                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                    decoration: BoxDecoration(
+                        color: _kCard,
+                        borderRadius: BorderRadius.circular(10)),
+                    child: Row(children: [
+                      const Icon(Icons.play_arrow_rounded,
+                          size: 18, color: _kBlue),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text('${widget.material!['title'] ?? ''}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 11.5, color: _kInk)),
+                      ),
+                      TextButton(
+                        onPressed: _openMaterial,
+                        child: const Text('打开',
+                            style: TextStyle(fontSize: 11.5, color: _kBlue)),
+                      ),
+                    ]),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 18),
+          child: Column(children: [
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: _stepDone,
+                style: FilledButton.styleFrom(
+                  backgroundColor: Colors.white,
+                  foregroundColor: Colors.black87,
+                  padding: const EdgeInsets.symmetric(vertical: 15),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12)),
+                ),
+                child: Text(_idx + 1 >= _steps.length ? '做完了' : '这一步做完了',
+                    style: const TextStyle(
+                        fontSize: 14, fontWeight: FontWeight.w700)),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Row(children: [
+              Expanded(
+                child: TextButton(
+                  onPressed: _stepSkip,
+                  child: const Text('跳过',
+                      style: TextStyle(fontSize: 12, color: _kSub)),
+                ),
+              ),
+              Expanded(
+                child: TextButton(
+                  onPressed: () => _finish(
+                      completed: false, abortedAt: _idx + 1, feel: 2),
+                  child: const Text('太难了，先停',
+                      style: TextStyle(fontSize: 12, color: _kAmber)),
+                ),
+              ),
+            ]),
+          ]),
+        ),
+      ],
+    );
+  }
+
+  // ---- 跳 App 的事件：只有开始和结束 ----
+  Widget _openBody() {
+    final r = widget.routine;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 26),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(r.icon, style: const TextStyle(fontSize: 40)),
+          const SizedBox(height: 16),
+          Text(r.name,
+              style: const TextStyle(
+                  fontSize: 26,
+                  fontWeight: FontWeight.w700,
+                  color: _kInk,
+                  letterSpacing: -0.5)),
+          const SizedBox(height: 12),
+          Text('到这就停：${r.endCondition}',
+              style: const TextStyle(fontSize: 14, height: 1.6, color: _kAmber)),
+          const SizedBox(height: 6),
+          const Text('不用记账时长，玩完点一下就行',
+              style: TextStyle(fontSize: 11, color: _kSub)),
+          const SizedBox(height: 30),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              onPressed: _openTarget,
+              style: FilledButton.styleFrom(
+                backgroundColor: Colors.white,
+                foregroundColor: Colors.black87,
+                padding: const EdgeInsets.symmetric(vertical: 15),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12)),
+              ),
+              child: const Text('打开 App',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+            ),
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton(
+              onPressed: () => setState(() => _finished = true),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: _kInk,
+                side: const BorderSide(color: Colors.white24),
+                padding: const EdgeInsets.symmetric(vertical: 15),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12)),
+              ),
+              child: const Text('做完了 / 到点了',
+                  style: TextStyle(fontSize: 13)),
+            ),
+          ),
+          if (_openStarted)
+            const Padding(
+              padding: EdgeInsets.only(top: 14),
+              child: Text('已经送你去 App 了，回来点上面那个就是',
+                  style: TextStyle(fontSize: 10.5, color: _kSub)),
+            ),
+          const Spacer(flex: 2),
+        ],
+      ),
+    );
+  }
+
+  // ---- 收尾：手感 + 存档 ----
+  Widget _feelPanel() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 26),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('完成了',
+              style: TextStyle(
+                  fontSize: 24,
+                  fontWeight: FontWeight.w700,
+                  color: _kInk,
+                  letterSpacing: -0.4)),
+          const SizedBox(height: 8),
+          Text('做了 $_done 步，跳过 $_skipped 步。下次按这个改脚本。',
+              style: const TextStyle(fontSize: 12, height: 1.6, color: _kSub)),
+          const SizedBox(height: 26),
+          const Text('这一次的强度',
+              style: TextStyle(fontSize: 11, color: _kSub)),
+          const SizedBox(height: 10),
+          Row(children: [
+            _feelChip('太简单', 0),
+            const SizedBox(width: 8),
+            _feelChip('刚好', 1),
+            const SizedBox(width: 8),
+            _feelChip('太难', 2),
+          ]),
+          const SizedBox(height: 30),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              onPressed: () => _finish(completed: true, feel: _feel),
+              style: FilledButton.styleFrom(
+                backgroundColor: Colors.white,
+                foregroundColor: Colors.black87,
+                padding: const EdgeInsets.symmetric(vertical: 15),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12)),
+              ),
+              child: const Text('存下来',
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  int _feel = -1;
+
+  Widget _feelChip(String label, int v) {
+    final on = _feel == v;
+    return Expanded(
+      child: GestureDetector(
+        onTap: () => setState(() => _feel = v),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 13),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: on ? Colors.white.withOpacity(0.10) : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+                color: on ? Colors.white.withOpacity(0.3) : Colors.white12),
+          ),
+          child: Text(label,
+              style: TextStyle(
+                  fontSize: 12.5,
+                  color: on ? _kInk : _kSub,
+                  fontWeight: on ? FontWeight.w600 : FontWeight.w400)),
+        ),
+      ),
+    );
+  }
+}
+
+// ==================== 给外部用的统计 ====================
+
+/// 今天完成了几件事件（给文化页顶部或以后接帝国用）。
+Future<int> routinesDoneToday(Database db) async {
+  try {
+    final runs = await RoutineDb.runsToday(db, DateTime.now());
+    return runs.where((e) => e.completed).length;
+  } catch (_) {
+    return 0;
+  }
+}
+
+/// 本周执行记录，给「改一版」用。
+Future<List<RoutineRun>> routineWeekRuns(Database db) async {
+  try {
+    return await RoutineDb.recentRuns(db, days: 7);
+  } catch (_) {
+    return const [];
+  }
+}
+
+String routineSummaryJson(List<RoutineRun> runs) => jsonEncode(runs
+    .map((e) => {
+          'routine_id': e.routineId,
+          'version': e.version,
+          'date': e.date,
+          'done': e.doneSteps,
+          'total': e.totalSteps,
+          'aborted_at': e.abortedAt,
+          'feel': e.feel,
+          'completed': e.completed,
+        })
+    .toList());

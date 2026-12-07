@@ -91,6 +91,16 @@ class AppNative {
       return false;
     }
   }
+
+  /// 按包名直接拉起 App（短剧 / 手游这类事件用）。
+  /// 没装就返回 false，交给上层退到网页。
+  static Future<bool> openApp(String pkg) async {
+    try {
+      return await _ch.invokeMethod<bool>('openApp', {'package': pkg}) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
 }
 
 /// 比较版本号：a > b 返回 1。

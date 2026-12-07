@@ -21,6 +21,7 @@ import 'package:sqflite/sqflite.dart';
 
 import 'content_fetch.dart';
 import 'culture_feed.dart';
+import 'routine_page.dart';
 
 // ==================== 常量与纯函数 ====================
 
@@ -711,17 +712,23 @@ class CultureDb {
 
 // ==================== 页面主体 ====================
 
-/// 文化模块的入口。真正的界面在 culture_feed.dart：
-/// 一进来就是全屏推荐流，引进 / 分级 / 库 / 再创作全部收在右侧侧边栏里，
-/// 不再有 tab，也不用一层层点开。
+/// 文化模块的入口。
+///
+/// V5 起，首页不再是「推视频的流」，而是「节目单」：一屏只有一条事件，
+/// 由时间窗 + 电量 + 今日配额算出来。内容退到第二步——它是事件里的素材。
+/// 老的信息流还在，从右上角「全部内容」进。
 class CulturePage extends StatelessWidget {
   final Database db;
   final int reloadToken;
   const CulturePage({super.key, required this.db, this.reloadToken = 0});
 
   @override
-  Widget build(BuildContext context) =>
-      CultureFeedPage(db: db, reloadToken: reloadToken);
+  Widget build(BuildContext context) => RoutineHomePage(
+        key: ValueKey(reloadToken),
+        db: db,
+        onOpenAll: () => Navigator.of(context).push(MaterialPageRoute(
+            builder: (_) => CultureFeedPage(db: db))),
+      );
 }
 
 // ==================== 添加 / 编辑内容 ====================

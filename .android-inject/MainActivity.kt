@@ -166,6 +166,10 @@ class MainActivity : FlutterActivity() {
                     val u = call.argument<String>("url") ?: ""
                     result.success(openUrl(u))
                 }
+                "openApp" -> {
+                    val pkg = call.argument<String>("package") ?: ""
+                    result.success(openApp(pkg))
+                }
                 else -> result.notImplemented()
             }
         }
@@ -234,13 +238,46 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    // 以前只放行 http(s)，结果「跳 B站 App 看」这条路被自己的代码堵死了。
+    // 现在 http/https 和 App scheme（bilibili:// snssdk1128:// 等）都放行，
+    // 只拦掉明显危险的那几个（文件、安装包）。
     private fun openUrl(url: String): Boolean {
-        if (!url.startsWith("http")) return false
+        val u = url.trim()
+        if (u.isEmpty()) return false
+        val lower = u.lowercase()
+        if (lower.startsWith("file://") || lower.startsWith("content://")) return false
+        if (!(lower.startsWith("http://") || lower.startsWith("https://") ||
+              lower.matches(Regex("^[a-z][a-z0-9+.\\-]*://.*")))) return false
         return try {
-            val i = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            val i = Intent(Intent.ACTION_VIEW, Uri.parse(u))
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             startActivity(i)
             true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    // 按包名拉起 App。没装就退到应用市场，别让用户卡在「点了没反应」。
+    private fun openApp(pkg: String): Boolean {
+        if (pkg.isBlank()) return false
+        return try {
+            val i = packageManager.getLaunchIntentForPackage(pkg)
+            if (i != null) {
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(i)
+                true
+            } else {
+                try {
+                    val m = Intent(Intent.ACTION_VIEW,
+                        Uri.parse("market://details?id=$pkg"))
+                    m.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    startActivity(m)
+                    false
+                } catch (e2: Exception) {
+                    false
+                }
+            }
         } catch (e: Exception) {
             false
         }
