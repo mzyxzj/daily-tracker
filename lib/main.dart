@@ -66,7 +66,7 @@ class AppDatabase {
     final dir = await getApplicationDocumentsDirectory();
     return openDatabase(
       p.join(dir.path, 'daily_tracker.db'),
-      version: 21,
+      version: 22,
       onCreate: (db, v) async {
         await db.execute('CREATE TABLE status_items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, type TEXT NOT NULL, allow_inherit INTEGER DEFAULT 1, sort_order INTEGER DEFAULT 0)');
         await db.execute('CREATE TABLE status_records (id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, date TEXT NOT NULL, value TEXT DEFAULT "", UNIQUE(item_id, date))');
@@ -86,6 +86,10 @@ class AppDatabase {
         await RoutineDb.seed(db);
       },
       onUpgrade: (db, oldV, newV) async {
+        if (oldV.compareTo(22) == -1) {
+          // v22：电量改三档，治疗改成「一个动作 + 计时」，只记管不管用。
+          try { await MedicalDb.ensureTables(db); } catch (_) {}
+        }
         if (oldV.compareTo(21) == -1) {
           // v21：急救之后记归因——医疗加 medical_causes（原因 → 一句对策）。
           try { await MedicalDb.ensureTables(db); } catch (_) {}

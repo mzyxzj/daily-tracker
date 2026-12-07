@@ -1,25 +1,27 @@
-# Empire-V5.5 覆盖清单（5.5.0）
+# Empire-V5.6 覆盖清单（5.6.0）
 
 整包必须**全量覆盖**：`lib/` + `pubspec.yaml` + `.github/workflows/build.yml` + `.android-inject/`。
 `lib/culture_feed.dart` 在 5.1 已删除，若你的工程里还有，先删掉。
 
-> 5.5 只改医疗：给急救加一句「这次是被什么打穿的」，预防页改成归因排行。
+> 5.6 只改医疗，三件事：电量三档、治疗改成「一个动作 + 计时」、预防只剩归因排行。
 >
 > 1. `lib/medical_page.dart`
->    - 新增 `kMedicalCauses`（6 个打穿方式）、`MedicalCause`；
->    - `MedicalDb.causes()` 按最近 30 天聚合归因，`recordCause()` 写
->      `medical_events(kind='cause')`，`saveCauseNote()` 写 `medical_causes`；
->    - 急救页走完返回 `true`，`_openEmergency` 收到 `true` 才弹归因；
->      中途「退出」返回 `null`，不追问；
->    - 新增 `MedicalCauseSheet`（一格点下去就结束，含「其他…」和「跳过这次」）；
->    - 预防页重写：归因排行（排名 / 次数 / 最近 / 一句对策）在上，
->      自己写的预案折到下面；空态给「现在补记一次」；
->    - 预防页 FAB 从「加一条预防」改成「补记一次」；
->    - 修 `_tab = 3`（分级搬走后的遗留）：原来点「现在该做什么」三个 tab
->      全不高亮，且在治疗页新建会生成预防预案。
-> 2. `lib/main.dart`：数据库 20 → **21**，补建 `medical_causes`。
+>    - 新增 `kMedicalTiers`（够用/吃紧/见底）、`medicalTierIndex`、`kTreatHints`、
+>      `TreatStat`、`medicalRankTreats`（先按档位过滤，再按好用率）；
+>    - `_batteryCard`（滑块 + 血条 + 周柱图 + 今日最低 + 次数统计）整块换成
+>      `_tierCard`（三个按钮 + 一句提示）；点一档写一次 `medical_logs`；
+>    - 治疗页重写成一个动作卡：档位过滤 → 好用率排序 → 「换一个」翻页 →
+>      「开始 N 分钟」全屏计时；
+>    - 新增 `MedicalTreatTimerPage`（倒计时 + 「缓过来一点了吗」二选一，
+>      返回 1 / -1 / null）；
+>    - 预防页删掉「自己写的预案」折叠区，只剩归因排行；
+>      `_cleanupPrevent` 一次性删掉自建预防预案、停用内置三条；
+>    - tab 顺序改成 治疗 / 急救 / 预防，默认治疗；治疗页不放浮动按钮；
+>    - 删除 `_recordBattery`、`_togglePrevent`、`_useTreat`、`_planCard`、
+>      `_batteryCard`、`_miniStat`、`_pill`、`_byKindName`。
+> 2. `lib/main.dart`：数据库 21 → **22**，补 `medical_events.result` 并做一次性清理。
 >
-> **没有新的原生改动**：`.android-inject/` 六个文件与 5.4 完全一致，可以不动。
+> **没有新的原生改动**：`.android-inject/` 六个文件与 5.5 完全一致，可以不动。
 
 ## 文件指纹（本版实测）
 
@@ -40,8 +42,8 @@
 | `lib/empire_assets.dart` | 897,977 | `61e06d9173a85e0dc101524597d8acc6` |
 | `lib/empire_data.dart` | 19,564 | `aaca4183f71cc53fce9777e9181e76c2` |
 | `lib/empire_page.dart` | 71,718 | `9bab00fac714fa2db5694fe15d00041d` |
-| `lib/main.dart` | 140,290 | `5bb1cbf1f50b2bae3f206423d994226c` |
-| `lib/medical_page.dart` | 82,582 | `bc11ef3a54c131917c68394904270679` |
+| `lib/main.dart` | 140,506 | `3f4c96666831f3aba552c2b7f8b54c9b` |
+| `lib/medical_page.dart` | 78,764 | `252e4609b83c9ae331c1d1e3f9213f88` |
 | `lib/native_clip.dart` | 7,430 | `0b36583f1fd34fff83a2e5020db0f2fa` |
 | `lib/pages_extra.dart` | 138,365 | `b0f000e5b91e1c8b3575c3cefb5712e6` |
 | `lib/player_target.dart` | 6,822 | `89994578d532502da9d6ceac81320087` |

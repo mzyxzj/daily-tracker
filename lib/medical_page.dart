@@ -8,6 +8,7 @@
 // 顶部常驻「前额叶电量」血条，是整页的仪表；所有记录落到 medical_logs / medical_events，
 // 既能回看趋势，也把 now / min / 急救次数写进 ui_states 供帝国页读取。
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -177,6 +178,92 @@ class MedicalCause {
   bool get hasNote => note.trim().isNotEmpty;
 }
 
+// ---------- 电量三档 ----------
+
+/// 电量只留三档。0–100 的滑块既测不准（每次基准都在漂），
+/// 也算不出「恢复了几点」——那个数是用噪声在算账。
+/// 存的时候仍写一个代表值，cultural 页和急救的 <15% 判定照旧能用。
+const List<Map<String, dynamic>> kMedicalTiers = [
+  {
+    'name': '够用',
+    'rep': 78,
+    'hint': '血条够，难的事放这时候做',
+    'color': Color(0xFF0E7490),
+  },
+  {
+    'name': '吃紧',
+    'rep': 32,
+    'hint': '还能推，但别再开新坑',
+    'color': Color(0xFFD97706),
+  },
+  {
+    'name': '见底',
+    'rep': 8,
+    'hint': '放空，只执行最低限度日程',
+    'color': Color(0xFFDC2626),
+  },
+];
+
+int medicalTierIndex(int battery) {
+  if (battery >= 60) return 0;
+  if (battery >= 15) return 1;
+  return 2;
+}
+
+/// 每个恢复动作一句话，说「怎么做」，不说「有什么好处」。
+const Map<String, String> kTreatHints = {
+  '闭眼放空': '不用睡着，躺着就行',
+  '户外快走': '下楼走一圈，别戴耳机',
+  '力量训练': '做一组就够，别按计划来',
+  '晒太阳': '窗边坐着也算',
+  '冷水洗脸 / 冲个澡': '水调到有点刺',
+  '23:00 前上床': '关灯，手机放客厅',
+  '和人聊 15 分钟（不谈工作）': '谁都可以，别聊正事',
+  '断网 30 分钟': '开飞行模式，不是静音',
+};
+
+/// 「用过几次、几次说好一点」。比「平均恢复 +12%」可信，因为它不依赖你拍数。
+class TreatStat {
+  final int used;
+  final int good;
+  const TreatStat({this.used = 0, this.good = 0});
+  /// 好用率。用过不到两次的不参与排序——试一次就排第一，那是运气不是结论。
+  double get rate {
+    if (used < 2) return 0.5;
+    return (good + 0.5) / (used + 1);
+  }
+  bool get known => used > 0;
+}
+
+/// 先按档位过滤（见底只给短的），再按好用率排，最后按耗时。
+List<Map> medicalRankTreats(
+    List plans, int battery, Map<int, TreatStat> stats) {
+  final list = plans
+      .map((e) => Map<String, dynamic>.from(e as Map))
+      .where((e) => (e['active'] as num?)?.toInt() != 0)
+      .toList();
+  List<Map> short(int maxMin) => list
+      .where((e) => ((e['minutes'] as num?)?.toInt() ?? 99) <= maxMin)
+      .toList();
+  if (battery < 15 && short(10).isNotEmpty) return _byRate(short(10), stats);
+  if (battery < 30 && short(20).isNotEmpty) return _byRate(short(20), stats);
+  return _byRate(list, stats);
+}
+
+List<Map> _byRate(List<Map> list, Map<int, TreatStat> stats) {
+  list.sort((a, b) {
+    final ra = stats[(a['id'] as num?)?.toInt() ?? 0]?.rate ?? 0.5;
+    final rb = stats[(b['id'] as num?)?.toInt() ?? 0]?.rate ?? 0.5;
+    if ((ra - rb).abs() > 0.001) return rb.compareTo(ra);
+    final ma = (a['minutes'] as num?)?.toInt() ?? 15;
+    final mb = (b['minutes'] as num?)?.toInt() ?? 15;
+    if (ma != mb) return ma.compareTo(mb);
+    return ((a['sort_order'] as num?)?.toInt() ?? 0)
+        .compareTo((b['sort_order'] as num?)?.toInt() ?? 0);
+  });
+  return list;
+}
+
 // ==================== 数据访问 ====================
 
 class MedicalDb {
@@ -233,6 +320,7 @@ class MedicalDb {
         'plan_id INTEGER DEFAULT 0, '
         'before_b INTEGER DEFAULT 0, '
         'after_b INTEGER DEFAULT 0, '
+        'result INTEGER DEFAULT 0, '
         "note TEXT DEFAULT '', "
         'created_at TEXT NOT NULL)');
     // 归因的对策：一条原因一行，空着也留着，方便以后补。
@@ -244,6 +332,12 @@ class MedicalDb {
         'CREATE INDEX IF NOT EXISTS idx_med_logs_date ON medical_logs(date)');
     await db.execute(
         'CREATE INDEX IF NOT EXISTS idx_med_events_date ON medical_events(date)');
+    // v22：治疗只记「管不管用」（result 1 / -1），不再记恢复了几点。
+    try {
+      await db.execute(
+          'ALTER TABLE medical_events ADD COLUMN result INTEGER DEFAULT 0');
+    } catch (_) {}
+    await _cleanupPrevent(db);
     await seedBuiltins(db);
   }
 
@@ -404,6 +498,53 @@ class MedicalDb {
         conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
+  /// v22 一次性清理：预防页不再有「自己写的预案」。
+  ///
+  /// 用户自己加的原地删掉（他明确不要了）；内置三条只停用，
+  /// 数据还在，以后想当模板随时能恢复。
+  static Future<void> _cleanupPrevent(Database db) async {
+    try {
+      if (await _getState(db, 'medical_v22_cleanup') == '1') return;
+      await db.delete('medical_plans',
+          where: "kind = 'prevent' AND COALESCE(builtin, 0) = 0");
+      await db.update('medical_plans', {'active': 0},
+          where: "kind = 'prevent' AND builtin = 1");
+      await _setState(db, 'medical_v22_cleanup', '1');
+    } catch (_) {}
+  }
+
+  /// 每个恢复动作用过几次、几次说好一点。
+  static Future<Map<int, TreatStat>> treatStats(Database db) async {
+    final rows = await db.rawQuery(
+        "SELECT plan_id, COUNT(*) AS used, "
+        'SUM(CASE WHEN result = 1 THEN 1 ELSE 0 END) AS good '
+        "FROM medical_events WHERE kind = 'treat' GROUP BY plan_id");
+    final out = <int, TreatStat>{};
+    for (final r in rows) {
+      out[(r['plan_id'] as num?)?.toInt() ?? 0] = TreatStat(
+        used: (r['used'] as num?)?.toInt() ?? 0,
+        good: (r['good'] as num?)?.toInt() ?? 0,
+      );
+    }
+    return out;
+  }
+
+  /// 记一次治疗：只记「管不管用」，不记恢复了几点。
+  static Future<void> recordTreat(Database db, int planId,
+      {required bool helped, int battery = 0}) async {
+    final now = DateTime.now();
+    await db.insert('medical_events', {
+      'date': DateFormat('yyyy-MM-dd').format(now),
+      'kind': 'treat',
+      'plan_id': planId,
+      'before_b': battery,
+      'after_b': 0,
+      'result': helped ? 1 : -1,
+      'note': '',
+      'created_at': now.toIso8601String(),
+    });
+  }
+
   /// 最近 7 天每天的最低电量，用于血条下面的小柱图。
   static Future<List<Map>> weeklyMin(Database db) async {
     final out = <Map>[];
@@ -443,11 +584,12 @@ class MedicalPage extends StatefulWidget {
 }
 
 class _MedicalPageState extends State<MedicalPage> {
-  int _tab = 0; // 0 预防 1 急救 2 治疗（分级已移到「文化」）
+  int _tab = 0; // 0 治疗 1 急救 2 预防
   List<MedicalCause> _causes = const [];
-  bool _showOwn = false; // 自己写的预案默认折着，让归因排行占主位
+  List<Map> _treats = const []; // 排好序的候选，一次只给一个
+  Map<int, TreatStat> _treatStats = const {};
+  int _treatIdx = 0; // 「换一个」翻到第几张
   List _plans = [];
-  List _weekly = [];
   Map<String, dynamic> _stats = {};
   bool _loading = true;
 
@@ -465,19 +607,24 @@ class _MedicalPageState extends State<MedicalPage> {
       await MedicalDb.seedBuiltins(db);
       final plans = await db.query('medical_plans',
           where: 'active = 1', orderBy: 'sort_order ASC, id ASC');
-      final weekly = await MedicalDb.weeklyMin(db);
       final stats = await MedicalDb.todayStats(db);
       List<MedicalCause> causes = const [];
+      Map<int, TreatStat> tstats = const {};
       try {
         causes = await MedicalDb.causes(db);
+        tstats = await MedicalDb.treatStats(db);
       } catch (_) {}
+      final battery = (stats['now'] as int?) ?? 50;
+      final treats = medicalRankTreats(
+          plans.where((e) => e['kind'] == 'treat').toList(), battery, tstats);
       await MedicalDb.refreshSignals(db);
       if (!mounted) return;
       setState(() {
         _plans = plans;
-        _weekly = weekly;
         _stats = stats;
         _causes = causes;
+        _treatStats = tstats;
+        _treats = treats;
         _loading = false;
       });
     } catch (_) {
@@ -486,116 +633,6 @@ class _MedicalPageState extends State<MedicalPage> {
   }
 
   List _byKind(String kind) => _plans.where((e) => e['kind'] == kind).toList();
-
-  // ---------- 电量记录 ----------
-
-  Future _recordBattery({int? preset}) async {
-    var value = (preset ?? _battery).toDouble().clamp(0, 100).toDouble();
-    final noteCtrl = TextEditingController();
-    final ok = await showModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setD) => Container(
-          decoration: const BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-          ),
-          padding: EdgeInsets.fromLTRB(
-              18, 14, 18, 16 + MediaQuery.of(ctx).viewInsets.bottom),
-          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [
-              const Text('现在还剩多少电',
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
-              const Spacer(),
-              Text('${value.round()}%',
-                  style: TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w800,
-                      color: medicalBatteryColor(value.round()))),
-            ]),
-            const SizedBox(height: 6),
-            Text(medicalBatteryHint(value.round()),
-                style: const TextStyle(fontSize: 11.5, color: kMedSub)),
-            const SizedBox(height: 12),
-            SliderTheme(
-              data: SliderTheme.of(ctx).copyWith(
-                trackHeight: 10,
-                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 9),
-              ),
-              child: Slider(
-                value: value,
-                min: 0,
-                max: 100,
-                divisions: 20,
-                activeColor: medicalBatteryColor(value.round()),
-                label: '${value.round()}%',
-                onChanged: (v) => setD(() => value = v),
-              ),
-            ),
-            Row(children: [
-              for (final b in [10, 15, 30, 50, 70, 90])
-                Padding(
-                  padding: const EdgeInsets.only(right: 6),
-                  child: GestureDetector(
-                    onTap: () => setD(() => value = b.toDouble()),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: value.round() == b
-                            ? medicalBatteryColor(b).withOpacity(0.12)
-                            : const Color(0xFFF1F5F9),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text('$b',
-                          style: TextStyle(
-                              fontSize: 11.5,
-                              color: value.round() == b
-                                  ? medicalBatteryColor(b)
-                                  : kMedSub,
-                              fontWeight: value.round() == b
-                                  ? FontWeight.w700
-                                  : FontWeight.w400)),
-                    ),
-                  ),
-                ),
-            ]),
-            const SizedBox(height: 10),
-            TextField(
-              controller: noteCtrl,
-              style: const TextStyle(fontSize: 12.5),
-              decoration: const InputDecoration(
-                hintText: '发生了什么（可选）：开会 3 小时 / 没睡好 / 刚运动完',
-                isDense: true,
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 12),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton(
-                style: FilledButton.styleFrom(
-                    backgroundColor: kMedAccent,
-                    padding: const EdgeInsets.symmetric(vertical: 12)),
-                onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('记下来',
-                    style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700)),
-              ),
-            ),
-          ]),
-        ),
-      ),
-    );
-    if (ok == true) {
-      await MedicalDb.addLog(widget.db, value.round(), note: noteCtrl.text.trim());
-      await _load();
-    }
-    noteCtrl.dispose();
-    if (ok == true && value.round() < 15 && mounted) {
-      _toast('血条见底，建议直接进急救模式', action: '进入急救', onAction: _openWorstEmergency);
-    }
-  }
 
   Future _openWorstEmergency() async {
     final list = _byKind('emergency');
@@ -660,7 +697,13 @@ class _MedicalPageState extends State<MedicalPage> {
     if (cause.isEmpty) return;
     await MedicalDb.recordCause(widget.db, cause, planId: planId, beforeB: _battery);
     await _load();
-    if (mounted) _toast('记下了：$cause');
+    if (!mounted) return;
+    // 见底的时候，预防还轮不到——先补一点。这是治疗唯一的入口，不需要你记得它。
+    if (medicalTierIndex(_battery) == 2 && _treats.isNotEmpty) {
+      _toast('记下了：$cause', action: '去躺一会儿', onAction: _startTreatFromTop);
+    } else {
+      _toast('记下了：$cause');
+    }
   }
 
   Future<void> _editCauseNote(MedicalCause c) async {
@@ -697,88 +740,6 @@ class _MedicalPageState extends State<MedicalPage> {
     }
     ctrl.dispose();
   }
-
-  // ---------- 预防打卡 ----------
-
-  Future _togglePrevent(Map plan, bool done) async {
-    final db = widget.db;
-    final today = DateFormat('yyyy-MM-dd').format(DateTime.now());
-    if (done) {
-      await db.delete('medical_events',
-          where: 'date = ? AND kind = ? AND plan_id = ?',
-          whereArgs: [today, 'prevent', plan['id']]);
-    } else {
-      await MedicalDb.addEvent(db, kind: 'prevent', planId: plan['id'] as int? ?? 0);
-    }
-    _load();
-  }
-
-  // ---------- 治疗 ----------
-
-  Future _useTreat(Map plan) async {
-    var after = math.min(100, _battery + ((plan['gain'] as num?)?.toInt() ?? 10));
-    final before = _battery;
-    var value = after.toDouble();
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setD) => AlertDialog(
-          title: Text('${plan['title']}', style: const TextStyle(fontSize: 16)),
-          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('用之前 $before% → 用之后',
-                style: const TextStyle(fontSize: 12.5, color: kMedSub)),
-            const SizedBox(height: 8),
-            Row(children: [
-              Expanded(
-                child: Slider(
-                  value: value,
-                  min: 0,
-                  max: 100,
-                  divisions: 20,
-                  activeColor: medicalBatteryColor(value.round()),
-                  label: '${value.round()}%',
-                  onChanged: (v) => setD(() => value = v),
-                ),
-              ),
-              Text('${value.round()}%',
-                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
-            ]),
-            Text(
-              (value.round() - before) >= 0
-                  ? '实际恢复 +${value.round() - before}%'
-                  : '反而掉了 ${value.round() - before}%，记下来，下次别选它',
-              style: TextStyle(
-                  fontSize: 11.5,
-                  color: (value.round() - before) >= 0
-                      ? const Color(0xFF15803D)
-                      : const Color(0xFFDC2626)),
-            ),
-          ]),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
-            FilledButton(
-              style: FilledButton.styleFrom(backgroundColor: kMedAccent),
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('记这次'),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (ok == true) {
-      await MedicalDb.addLog(widget.db, value.round(), note: '治疗后：${plan['title']}');
-      await MedicalDb.addEvent(widget.db,
-          kind: 'treat',
-          planId: plan['id'] as int? ?? 0,
-          beforeB: before,
-          afterB: value.round(),
-          note: '${plan['title']}');
-      await _load();
-      if (mounted) _toast('已记录：${plan['title']}');
-    }
-  }
-
-  // ---------- 预案编辑 ----------
 
   Future _editPlan({String kind = 'prevent', Map? plan}) async {
     final titleCtrl = TextEditingController(text: '${plan?['title'] ?? ''}');
@@ -963,44 +924,21 @@ class _MedicalPageState extends State<MedicalPage> {
         title: Row(children: [
           const Text('🩺 医疗',
               style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
-          const SizedBox(width: 8),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-            decoration: BoxDecoration(
-                color: kMedSoft, borderRadius: BorderRadius.circular(6)),
-            child: Text(
-              _stats['now'] == null ? '未记录电量' : '血条 ${_stats['now']}%',
-              style: TextStyle(
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w600,
-                  color: _stats['now'] == null
-                      ? kMedSub
-                      : medicalBatteryColor(_stats['now'] as int)),
-            ),
-          ),
         ]),
         actions: [
-          IconButton(
-            tooltip: '记录电量',
-            icon: const Icon(Icons.battery_charging_full, size: 21),
-            onPressed: () => _recordBattery(),
-          ),
           PopupMenuButton<String>(
             onSelected: (v) async {
-              if (v == 'plan') _editPlan(kind: _byKindName(_tab));
               if (v == 'restore') {
                 final n = await MedicalDb.restoreBuiltins(widget.db);
                 _load();
-                _toast(n == 0 ? '内置预案都在' : '已恢复 $n 条内置预案');
+                _toast(n == 0 ? '内置动作都在' : '已恢复 $n 条内置动作');
               }
               if (v == 'help') _showHelp();
             },
-            itemBuilder: (_) => [
-              const PopupMenuItem(
-                  value: 'plan', child: Text('新增预案', style: TextStyle(fontSize: 13))),
-              const PopupMenuItem(
-                  value: 'restore', child: Text('恢复内置预案', style: TextStyle(fontSize: 13))),
-              const PopupMenuItem(
+            itemBuilder: (_) => const [
+              PopupMenuItem(
+                  value: 'restore', child: Text('恢复内置动作', style: TextStyle(fontSize: 13))),
+              PopupMenuItem(
                   value: 'help', child: Text('这一页怎么用', style: TextStyle(fontSize: 13))),
             ],
           ),
@@ -1009,207 +947,124 @@ class _MedicalPageState extends State<MedicalPage> {
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : Column(children: [
-              _batteryCard(),
+              _tierCard(),
               _tabBar(),
               Expanded(child: _body()),
             ]),
-      floatingActionButton: FloatingActionButton.extended(
+      // 治疗页不给浮动按钮：那一页一次只推一个动作，不需要再加东西。
+      floatingActionButton: _tab == 0
+          ? null
+          : FloatingActionButton.extended(
               backgroundColor: kMedAccent,
               onPressed: () {
                 if (_tab == 1) {
                   _openWorstEmergency();
-                } else if (_tab == 2) {
-                  _editPlan(kind: 'treat');
                 } else {
-                  // 预防页的主按钮是「记一次归因」，不是「写一条预案」。
-                  // 写预案是那件你从来没做过的事，不该占最显眼的位置。
                   _askCause(0);
                 }
               },
               icon: Icon(
-                  _tab == 1
-                      ? Icons.emergency
-                      : (_tab == 2 ? Icons.add : Icons.add_comment_outlined),
+                  _tab == 1 ? Icons.emergency : Icons.add_comment_outlined,
                   size: 18),
-              label: Text(_tab == 1 ? '急救' : (_tab == 2 ? '加一种恢复' : '补记一次'),
+              label: Text(_tab == 1 ? '急救' : '补记一次',
                   style: const TextStyle(fontSize: 12.5)),
             ),
     );
   }
 
-  String _byKindName(int tab) {
-    switch (tab) {
-      case 1:
-        return 'emergency';
-      case 2:
-        return 'treat';
-      default:
-        return 'prevent';
-    }
-  }
+  // ---------- 电量：三档 ----------
 
-  Widget _batteryCard() {
-    final hasBattery = _stats['now'] != null;
-    final b = _battery;
-    final color = medicalBatteryColor(b);
-    final low = hasBattery && b < 15;
+  Widget _tierCard() {
+    final now = _stats['now'] as int?;
+    final tier = now == null ? -1 : medicalTierIndex(now);
     return Container(
       margin: const EdgeInsets.fromLTRB(12, 10, 12, 4),
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 11),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
       decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: low
-              ? [const Color(0xFF991B1B), const Color(0xFF7F1D1D)]
-              : [Colors.white, const Color(0xFFFCFCFD)],
-        ),
+        color: Colors.white,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: low ? const Color(0xFF7F1D1D) : kMedLine),
+        border: Border.all(color: kMedLine),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
-          Icon(Icons.battery_charging_full,
-              size: 16, color: low ? Colors.white : kMedSub),
+          const Icon(Icons.battery_charging_full, size: 15, color: kMedSub),
           const SizedBox(width: 5),
-          Text('前额叶电量',
+          const Text('现在',
               style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                  color: low ? Colors.white : kMedSub)),
+                  fontSize: 11.5, fontWeight: FontWeight.w700, color: kMedSub)),
           const Spacer(),
-          if (hasBattery)
-            Text('$b%',
-                style: TextStyle(
-                    fontSize: 24,
-                    fontWeight: FontWeight.w800,
-                    height: 1,
-                    color: low ? Colors.white : color))
-          else
-            Text('未记录',
-                style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: low ? Colors.white70 : kMedSub)),
+          if (now != null)
+            const Text('刚刚记的',
+                style: TextStyle(fontSize: 10, color: Color(0xFF94A3B8))),
+        ]),
+        const SizedBox(height: 10),
+        Row(children: [
+          for (var i = 0; i < kMedicalTiers.length; i++) ...[
+            Expanded(child: _tierButton(i, tier)),
+            if (i < kMedicalTiers.length - 1) const SizedBox(width: 7),
+          ],
         ]),
         const SizedBox(height: 9),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(6),
-          child: LinearProgressIndicator(
-            value: hasBattery ? (b / 100).clamp(0.02, 1.0) : 0.0,
-            minHeight: 12,
-            backgroundColor: low ? Colors.white24 : const Color(0xFFF1F5F9),
-            valueColor: AlwaysStoppedAnimation(low ? Colors.white : color),
-          ),
+        Text(
+          now == null ? '选一档就行，不用估百分比' : '${kMedicalTiers[tier]['hint']}',
+          style: const TextStyle(fontSize: 11, color: kMedSub),
         ),
-        const SizedBox(height: 8),
-        Row(children: [
-          Expanded(
-            child: Text(
-              hasBattery ? medicalBatteryHint(b) : '先记一次，才有血条可看',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                  fontSize: 11.5, color: low ? Colors.white70 : kMedSub),
-            ),
-          ),
-          const SizedBox(width: 6),
-          _miniStat('今日最低', _stats['min'] == null ? '—' : '${_stats['min']}%', low),
-          const SizedBox(width: 10),
-          _miniStat('急救', '${_stats['emergency'] ?? 0}', low),
-          const SizedBox(width: 10),
-          _miniStat('治疗', '${_stats['treat'] ?? 0}', low),
-        ]),
-        const SizedBox(height: 9),
-        Row(children: [
-          for (final w in _weekly)
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.only(right: 3),
-                child: Column(children: [
-                  Container(
-                    height: 22,
-                    alignment: Alignment.bottomCenter,
-                    child: Container(
-                      height: w['min'] == null
-                          ? 3
-                          : math.max(3, ((w['min'] as int) / 100) * 22),
-                      decoration: BoxDecoration(
-                        color: w['min'] == null
-                            ? const Color(0xFFE2E8F0)
-                            : medicalBatteryColor(w['min'] as int)
-                                .withOpacity(low ? 0.55 : 0.75),
-                        borderRadius: BorderRadius.circular(2),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text('${w['label']}'.substring(3),
-                      style: TextStyle(
-                          fontSize: 8,
-                          color: low ? Colors.white54 : const Color(0xFF94A3B8))),
-                ]),
-              ),
-            ),
-        ]),
-        const SizedBox(height: 8),
-        Row(children: [
-          Expanded(
-            child: OutlinedButton.icon(
-              style: OutlinedButton.styleFrom(
-                foregroundColor: low ? Colors.white : kMedAccent,
-                side: BorderSide(
-                    color: low ? Colors.white54 : kMedAccent.withOpacity(0.4)),
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                minimumSize: const Size(0, 34),
-              ),
-              onPressed: () => _recordBattery(),
-              icon: const Icon(Icons.add, size: 15),
-              label: const Text('记录电量', style: TextStyle(fontSize: 12)),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
+        if (tier == 2) ...[
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
             child: FilledButton.icon(
+              onPressed: _openWorstEmergency,
               style: FilledButton.styleFrom(
-                backgroundColor: low ? Colors.white : kMedAccent,
-                foregroundColor: low ? const Color(0xFF991B1B) : Colors.white,
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                minimumSize: const Size(0, 34),
+                backgroundColor: const Color(0xFFDC2626),
+                padding: const EdgeInsets.symmetric(vertical: 10),
+                minimumSize: const Size(0, 38),
               ),
-              onPressed: () {
-                if (low) {
-                  _openWorstEmergency();
-                } else {
-                  setState(() => _tab = 2);
-                }
-              },
-              icon: Icon(low ? Icons.emergency : Icons.tune, size: 15),
-              label: Text(low ? '进入急救' : '现在该做什么',
-                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+              icon: const Icon(Icons.emergency, size: 16),
+              label: const Text('进入急救',
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
             ),
           ),
-        ]),
+        ],
       ]),
     );
   }
 
-  Widget _miniStat(String label, String value, bool low) {
-    return Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-      Text(value,
-          style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w700,
-              color: low ? Colors.white : kMedInk)),
-      Text(label,
-          style: TextStyle(
-              fontSize: 8.5, color: low ? Colors.white54 : const Color(0xFF94A3B8))),
-    ]);
+  Widget _tierButton(int i, int current) {
+    final t = kMedicalTiers[i];
+    final on = current == i;
+    final c = t['color'] as Color;
+    return InkWell(
+      borderRadius: BorderRadius.circular(9),
+      onTap: () => _setTier(i),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 150),
+        padding: const EdgeInsets.symmetric(vertical: 11),
+        decoration: BoxDecoration(
+          color: on ? c : Colors.white,
+          borderRadius: BorderRadius.circular(9),
+          border: Border.all(color: on ? c : kMedLine, width: on ? 1.5 : 1),
+        ),
+        child: Center(
+          child: Text('${t['name']}',
+              style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: on ? Colors.white : kMedSub)),
+        ),
+      ),
+    );
+  }
+
+  /// 点一档就记一次。没有滑块，也就没有「43 还是 47」这种问题。
+  Future<void> _setTier(int i) async {
+    await MedicalDb.addLog(widget.db, kMedicalTiers[i]['rep'] as int);
+    await _load();
   }
 
   Widget _tabBar() {
-    const labels = ['预防', '急救', '治疗'];
-    const icons = [Icons.shield_outlined, Icons.emergency_outlined, Icons.healing_outlined];
+    const labels = ['治疗', '急救', '预防'];
+    const icons = [Icons.healing_outlined, Icons.emergency_outlined, Icons.shield_outlined];
     return Container(
       color: Colors.white,
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
@@ -1247,11 +1102,11 @@ class _MedicalPageState extends State<MedicalPage> {
   Widget _body() {
     switch (_tab) {
       case 0:
-        return _preventBody();
+        return _treatBody();
       case 1:
         return _emergencyBody();
       default:
-        return _treatBody();
+        return _preventBody();
     }
   }
 
@@ -1260,8 +1115,6 @@ class _MedicalPageState extends State<MedicalPage> {
   // 这一页不再以「你写了什么」为主，而以「数据说你这几件事最伤人」为主。
   // 预防的真实难点是「想不起来」，所以让它自己浮上来，而不是等人来翻。
   Widget _preventBody() {
-    final list = _byKind('prevent');
-    final done = (_stats['preventDone'] as Set?) ?? <int>{};
     return ListView(
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 110),
       children: [
@@ -1288,33 +1141,6 @@ class _MedicalPageState extends State<MedicalPage> {
           ]),
           const SizedBox(height: 7),
           for (var i = 0; i < _causes.length; i++) _causeRow(_causes[i], i + 1),
-        ],
-        const SizedBox(height: 14),
-        if (list.isNotEmpty) ...[
-          InkWell(
-            borderRadius: BorderRadius.circular(8),
-            onTap: () => setState(() => _showOwn = !_showOwn),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 6),
-              child: Row(children: [
-                const Text('自己写的预案',
-                    style: TextStyle(
-                        fontSize: 12, fontWeight: FontWeight.w600, color: kMedSub)),
-                const SizedBox(width: 6),
-                Text('${list.length}',
-                    style: const TextStyle(fontSize: 10.5, color: Color(0xFF94A3B8))),
-                const Spacer(),
-                Text(_showOwn ? '收起' : '展开',
-                    style: const TextStyle(fontSize: 11, color: kMedAccent)),
-                Icon(_showOwn ? Icons.expand_less : Icons.expand_more,
-                    size: 16, color: kMedSub),
-              ]),
-            ),
-          ),
-          if (_showOwn)
-            for (final p in list)
-              _planCard(Map<String, dynamic>.from(p as Map),
-                  done: done.contains((p['id'] as num?)?.toInt())),
         ],
       ],
     );
@@ -1552,176 +1378,144 @@ class _MedicalPageState extends State<MedicalPage> {
 
   // ---------- 治疗 ----------
 
+  // ---------- 治疗：一个动作 + 计时 ----------
+
   Widget _treatBody() {
-    final list = medicalSortTreats(_byKind('treat'), _battery);
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 90),
-      children: [
-        _tipCard(
+    final now = _stats['now'] as int?;
+    final tier = now == null ? 1 : medicalTierIndex(now);
+    if (_treats.isEmpty) {
+      return ListView(
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 90),
+        children: [
+          _tipCard(Icons.healing_outlined, '先补电，再谈效率',
+              '还没有可用的恢复动作。右上角菜单里能恢复内置的那几条。'),
+          const SizedBox(height: 10),
+          _emptyCard('还没有恢复动作', '右上角菜单「恢复内置动作」'),
+        ],
+      );
+    }
+    final p = _treats[_treatIdx % _treats.length];
+    // 一张卡，放在剩下的空间正中——不是列表里只剩一条，是「现在只给你这一个」。
+    return Column(children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+        child: _tipCard(
           Icons.healing_outlined,
-          '先补电，再谈效率',
-          _battery < 30
-              ? '现在 ${_battery}%，只推 20 分钟以内、门槛低的。用完顺手记一下实际恢复多少，以后就按你自己的数据排序。'
-              : '按「预计恢复 ÷ 耗时」排的。实际恢复比预计更重要，记两次就能看出哪种对你真有用。',
+          tier == 2 ? '现在只做这一件，别挑了' : '先补一点，再谈别的',
+          tier == 2
+              ? '见底时只推 10 分钟内、能躺着的。做完回一句「有没有好一点」——比记百分比有用。'
+              : '按你自己的好用率排。你说过三次没用，它自己会沉下去。',
         ),
-        const SizedBox(height: 10),
-        if (list.isEmpty) _emptyCard('还没有恢复手段', '点右下角「加一种恢复」'),
-        for (final p in list) _treatCard(Map<String, dynamic>.from(p)),
-      ],
-    );
+      ),
+      Expanded(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 16),
+            child: _treatPick(p),
+          ),
+        ),
+      ),
+    ]);
   }
 
-  Widget _treatCard(Map<String, dynamic> plan) {
-    final gain = (plan['gain'] as num?)?.toInt() ?? 10;
-    final minutes = (plan['minutes'] as num?)?.toInt() ?? 15;
-    final quick = minutes <= 15;
+  Widget _treatPick(Map p) {
+    final id = (p['id'] as num?)?.toInt() ?? 0;
+    final minutes = (p['minutes'] as num?)?.toInt() ?? 10;
+    final st = _treatStats[id];
+    final hint = kTreatHints['${p['title']}'] ?? '';
     return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.fromLTRB(13, 10, 8, 10),
+      padding: const EdgeInsets.fromLTRB(16, 12, 8, 16),
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(11),
+        borderRadius: BorderRadius.circular(14),
         border: Border.all(color: kMedLine),
       ),
-      child: Row(children: [
-        Container(
-          width: 36,
-          height: 36,
-          decoration: BoxDecoration(
-              color: const Color(0xFFF0FDF4), borderRadius: BorderRadius.circular(9)),
-          child: const Icon(Icons.eco_outlined, size: 18, color: Color(0xFF15803D)),
-        ),
-        const SizedBox(width: 9),
-        Expanded(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('${plan['title']}',
-                style: const TextStyle(
-                    fontSize: 12.5, fontWeight: FontWeight.w600, color: kMedInk)),
-            const SizedBox(height: 3),
-            Row(children: [
-              _pill('+$gain%', const Color(0xFF15803D)),
-              const SizedBox(width: 5),
-              _pill('$minutes 分钟', kMedSub),
-              if (quick) ...[
-                const SizedBox(width: 5),
-                _pill('现在能做', const Color(0xFFD97706)),
-              ],
-            ]),
-          ]),
-        ),
-        TextButton(
-          style: TextButton.styleFrom(
-            foregroundColor: kMedAccent,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            minimumSize: const Size(0, 32),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          const Text('先做这一件',
+              style: TextStyle(
+                  fontSize: 10.5,
+                  letterSpacing: 0.6,
+                  fontWeight: FontWeight.w700,
+                  color: kMedSub)),
+          const Spacer(),
+          if (_treats.length > 1)
+            GestureDetector(
+              onTap: () => setState(() => _treatIdx++),
+              child: const Padding(
+                padding: EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+                child: Text('换一个 ›',
+                    style: TextStyle(fontSize: 11.5, color: kMedAccent)),
+              ),
+            ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.more_horiz, size: 18, color: kMedSub),
+            onPressed: () => _planMenu(p, 'treat'),
           ),
-          onPressed: () => _useTreat(plan),
-          child: const Text('用了', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
-        ),
-        IconButton(
-          tooltip: '编辑 / 删除',
-          visualDensity: VisualDensity.compact,
-          icon: const Icon(Icons.more_horiz, size: 18, color: kMedSub),
-          onPressed: () => _planMenu(plan, 'treat'),
+        ]),
+        Padding(
+          padding: const EdgeInsets.only(right: 8),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('${p['title']}',
+                style: const TextStyle(
+                    fontSize: 21, fontWeight: FontWeight.w800, color: kMedInk)),
+            if (hint.isNotEmpty) ...[
+              const SizedBox(height: 5),
+              Text(hint,
+                  style: const TextStyle(
+                      fontSize: 12, height: 1.6, color: kMedSub)),
+            ],
+            const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: () => _startTreat(p),
+                style: FilledButton.styleFrom(
+                  backgroundColor: kMedAccent,
+                  padding: const EdgeInsets.symmetric(vertical: 13),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(11)),
+                ),
+                child: Text('开始 $minutes 分钟',
+                    style: const TextStyle(
+                        fontSize: 14, fontWeight: FontWeight.w700)),
+              ),
+            ),
+            const SizedBox(height: 9),
+            Text(
+              st == null || !st.known
+                  ? '第一次试，做完告诉我管不管用'
+                  : '用过 ${st.used} 次 · ${st.good} 次说好一点',
+              style:
+                  const TextStyle(fontSize: 10.5, color: Color(0xFF94A3B8)),
+            ),
+          ]),
         ),
       ]),
     );
   }
 
-  // ---------- 通用组件 ----------
+  /// 给 toast 用的：直接开排在最前的那一个。
+  void _startTreatFromTop() {
+    if (_treats.isEmpty) return;
+    _startTreat(_treats.first);
+  }
 
-  Widget _planCard(Map<String, dynamic> plan, {required bool done}) {
-    final steps = medicalParseSteps(plan['steps'] as String?);
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: done ? const Color(0xFFBBF7D0) : kMedLine),
+  Future<void> _startTreat(Map p) async {
+    final id = (p['id'] as num?)?.toInt() ?? 0;
+    final minutes = (p['minutes'] as num?)?.toInt() ?? 10;
+    final r = await Navigator.of(context).push<int>(MaterialPageRoute(
+      builder: (_) => MedicalTreatTimerPage(
+        title: '${p['title']}',
+        minutes: minutes,
+        battery: _battery,
       ),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(13, 11, 6, 2),
-          child: Row(children: [
-            Expanded(
-              child: Text('${plan['title']}',
-                  style: const TextStyle(
-                      fontSize: 13.5, fontWeight: FontWeight.w700, color: kMedInk)),
-            ),
-            IconButton(
-              visualDensity: VisualDensity.compact,
-              icon: const Icon(Icons.more_horiz, size: 18, color: kMedSub),
-              onPressed: () => _planMenu(plan, 'prevent'),
-            ),
-          ]),
-        ),
-        if ('${plan['trigger'] ?? ''}'.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(13, 0, 13, 6),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-              decoration: BoxDecoration(
-                  color: const Color(0xFFFFFBEB),
-                  borderRadius: BorderRadius.circular(6)),
-              child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Icon(Icons.bolt, size: 13, color: Color(0xFFD97706)),
-                const SizedBox(width: 4),
-                Expanded(
-                  child: Text('${plan['trigger']}',
-                      style: const TextStyle(
-                          fontSize: 10.5, height: 1.5, color: Color(0xFF92400E))),
-                ),
-              ]),
-            ),
-          ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(13, 2, 13, 4),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            for (final s in steps)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 3),
-                child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  const Padding(
-                    padding: EdgeInsets.only(top: 5, right: 6),
-                    child: Icon(Icons.circle, size: 5, color: Color(0xFF94A3B8)),
-                  ),
-                  Expanded(
-                    child: Text(s,
-                        style: const TextStyle(fontSize: 12, height: 1.5, color: kMedInk)),
-                  ),
-                ]),
-              ),
-          ]),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(8, 2, 8, 8),
-          child: Row(children: [
-            Expanded(
-              child: Text(
-                done ? '今天已经做过一次' : '信号出现时就做，别等意志力',
-                style: TextStyle(
-                    fontSize: 10.5,
-                    color: done ? const Color(0xFF15803D) : const Color(0xFF94A3B8)),
-              ),
-            ),
-            TextButton.icon(
-              style: TextButton.styleFrom(
-                foregroundColor: done ? const Color(0xFF15803D) : kMedAccent,
-                padding: const EdgeInsets.symmetric(horizontal: 9),
-                minimumSize: const Size(0, 30),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              onPressed: () => _togglePrevent(plan, done),
-              icon: Icon(done ? Icons.check_circle : Icons.check_circle_outline,
-                  size: 16),
-              label: Text(done ? '已做到' : '今天做到',
-                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600)),
-            ),
-          ]),
-        ),
-      ]),
-    );
+    ));
+    if (r == null) return;
+    await MedicalDb.recordTreat(widget.db, id, helped: r == 1, battery: _battery);
+    await _load();
+    if (mounted) _toast(r == 1 ? '记下了：这个管用' : '记下了：这次没用');
   }
 
   Widget _tipCard(IconData icon, String title, String body) {
@@ -1766,16 +1560,6 @@ class _MedicalPageState extends State<MedicalPage> {
         const SizedBox(height: 4),
         Text(action, style: const TextStyle(fontSize: 10.5, color: Color(0xFF94A3B8))),
       ]),
-    );
-  }
-
-  Widget _pill(String text, Color color) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
-      decoration: BoxDecoration(
-          color: color.withOpacity(0.1), borderRadius: BorderRadius.circular(4)),
-      child: Text(text,
-          style: TextStyle(fontSize: 9.5, color: color, fontWeight: FontWeight.w700)),
     );
   }
 
@@ -1871,12 +1655,12 @@ class _MedicalPageState extends State<MedicalPage> {
               Text('医疗这一栏在解决什么',
                   style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
               SizedBox(height: 12),
-              _MedHelpLine('预防', '在电量掉下去之前拦一道。每条都有触发信号，信号出现就执行，不靠意志力。'),
-              _MedHelpLine('急救', '已经崩了就别分析。全屏一步一步走，一次只看一条，不用做选择。'),
-              _MedHelpLine('治疗', '把电量补回来。按当前电量推荐，记录实际恢复量，慢慢形成你自己的排序。'),
+              _MedHelpLine('治疗', '现在补一点。一次只给你一个动作，点开就计时，做完回一句「有没有好一点」。用得多的、真管用的，自己会排到前面。'),
+              _MedHelpLine('急救', '已经崩了就别分析。全屏一步一步走，一次只看一条，不用做选择。走完会问你一句「这次是被什么打穿的」。'),
+              _MedHelpLine('预防', '不是提前写预案，是看排行。最近 30 天哪几件事最常把你打穿，就给那件事写一句「下次怎么拆」。'),
               SizedBox(height: 4),
-              Text('顶部血条可以随时记录；低于 15% 会变红并直接给急救入口。'
-                  '\n「电量分级」已移到「文化 · 分级」，和娱乐选择放在一起。',
+              Text('顶上的电量只有三档：够用 / 吃紧 / 见底，点一下就是一次记录，不用估百分比。'
+                  '\n选「见底」会直接把急救按钮顶出来。',
                   style: TextStyle(fontSize: 11.5, height: 1.6, color: kMedSub)),
             ]),
           ),
@@ -1901,6 +1685,181 @@ class _MedHelpLine extends StatelessWidget {
         const SizedBox(height: 2),
         Text(body, style: const TextStyle(fontSize: 11.5, height: 1.6, color: kMedSub)),
       ]),
+    );
+  }
+}
+
+// ==================== 治疗计时（全屏） ====================
+
+/// 一次只做一件事：盯着一个倒计时，到点回答一句「有没有好一点」。
+/// 和急救页同一套做法——把决策降到 0，只留「继续」和「停」。
+class MedicalTreatTimerPage extends StatefulWidget {
+  final String title;
+  final int minutes;
+  final int battery;
+  const MedicalTreatTimerPage({
+    super.key,
+    required this.title,
+    required this.minutes,
+    required this.battery,
+  });
+  @override
+  State<MedicalTreatTimerPage> createState() => _MedicalTreatTimerPageState();
+}
+
+class _MedicalTreatTimerPageState extends State<MedicalTreatTimerPage> {
+  Timer? _timer;
+  late int _left;
+  bool _asking = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _left = widget.minutes * 60;
+    _timer = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted) return;
+      if (_left <= 1) {
+        t.cancel();
+        setState(() {
+          _left = 0;
+          _asking = true;
+        });
+      } else {
+        setState(() => _left--);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  void _finish() {
+    _timer?.cancel();
+    setState(() => _asking = true);
+  }
+
+  String get _clock {
+    final m = (_left ~/ 60).toString().padLeft(2, '0');
+    final s = (_left % 60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFF0F172A),
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(22, 14, 22, 20),
+          child: Column(children: [
+            Row(children: [
+              Expanded(
+                child: Text(widget.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        fontSize: 13,
+                        color: Colors.white70,
+                        fontWeight: FontWeight.w600)),
+              ),
+              const SizedBox(width: 8),
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                style: TextButton.styleFrom(foregroundColor: Colors.white38),
+                child: const Text('不计了', style: TextStyle(fontSize: 12)),
+              ),
+            ]),
+            Expanded(child: _asking ? _ask() : _running()),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  Widget _running() {
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Text(_clock,
+            style: const TextStyle(
+                fontSize: 66,
+                fontWeight: FontWeight.w200,
+                letterSpacing: 2,
+                color: Colors.white,
+                height: 1)),
+        const SizedBox(height: 10),
+        const Text('还剩',
+            style: TextStyle(fontSize: 12, color: Colors.white38)),
+        const SizedBox(height: 6),
+        const Text('不用做别的，也不用看手机',
+            style: TextStyle(fontSize: 11.5, color: Colors.white24)),
+        const SizedBox(height: 36),
+        OutlinedButton(
+          onPressed: _finish,
+          style: OutlinedButton.styleFrom(
+            foregroundColor: Colors.white70,
+            side: const BorderSide(color: Colors.white24),
+            padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 12),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+          ),
+          child: const Text('提前结束', style: TextStyle(fontSize: 12.5)),
+        ),
+      ],
+    );
+  }
+
+  Widget _ask() {
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        const Text('缓过来一点了吗？',
+            style: TextStyle(
+                fontSize: 20, fontWeight: FontWeight.w700, color: Colors.white)),
+        const SizedBox(height: 8),
+        const Text('不用打分，就一句',
+            style: TextStyle(fontSize: 11.5, color: Colors.white38)),
+        const SizedBox(height: 26),
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton(
+            onPressed: () => Navigator.pop(context, 1),
+            style: FilledButton.styleFrom(
+              backgroundColor: Colors.white,
+              foregroundColor: const Color(0xFF0F172A),
+              padding: const EdgeInsets.symmetric(vertical: 15),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+            ),
+            child: const Text('好一点',
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800)),
+          ),
+        ),
+        const SizedBox(height: 9),
+        SizedBox(
+          width: double.infinity,
+          child: OutlinedButton(
+            onPressed: () => Navigator.pop(context, -1),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: Colors.white70,
+              side: const BorderSide(color: Colors.white24),
+              padding: const EdgeInsets.symmetric(vertical: 15),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+            ),
+            child: const Text('没什么用', style: TextStyle(fontSize: 13)),
+          ),
+        ),
+        const SizedBox(height: 6),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          style: TextButton.styleFrom(foregroundColor: Colors.white30),
+          child: const Text('不记了', style: TextStyle(fontSize: 11.5)),
+        ),
+      ],
     );
   }
 }
