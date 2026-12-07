@@ -149,6 +149,34 @@ const List<Map<String, dynamic>> kMedicalBuiltinPlans = [
   {'kind': 'treat', 'title': '断网 30 分钟', 'trigger': '', 'steps': [], 'minutes': 30, 'gain': 15, 'tier': 0},
 ];
 
+// ---------- 归因 ----------
+
+// 急救走完之后的那个问题。选项是「打穿方式」，不是「症状」——
+// 「累」没法拆，「开了一下午会」能拆。
+const List<String> kMedicalCauses = [
+  '开会 / 连续说话',
+  '刷手机停不下来',
+  '没吃饭 / 血糖低',
+  '熬夜 / 没睡够',
+  '同时开太多事',
+  '被人消耗 / 情绪冲突',
+];
+
+/// 一次归因的聚合：这件事把你打穿了几次、最后一次是哪天、你有没有写对策。
+class MedicalCause {
+  final String name;
+  final int count;
+  final String last;
+  final String note;
+  const MedicalCause({
+    required this.name,
+    required this.count,
+    required this.last,
+    this.note = '',
+  });
+  bool get hasNote => note.trim().isNotEmpty;
+}
+
 // ==================== 数据访问 ====================
 
 class MedicalDb {
@@ -207,6 +235,11 @@ class MedicalDb {
         'after_b INTEGER DEFAULT 0, '
         "note TEXT DEFAULT '', "
         'created_at TEXT NOT NULL)');
+    // 归因的对策：一条原因一行，空着也留着，方便以后补。
+    await db.execute('CREATE TABLE IF NOT EXISTS medical_causes ('
+        'cause TEXT PRIMARY KEY, '
+        "note TEXT DEFAULT '', "
+        'updated_at TEXT NOT NULL)');
     await db.execute(
         'CREATE INDEX IF NOT EXISTS idx_med_logs_date ON medical_logs(date)');
     await db.execute(
@@ -328,6 +361,49 @@ class MedicalDb {
     };
   }
 
+  /// 归因排行：最近 [days] 天，哪几件事最常把你打穿。
+  static Future<List<MedicalCause>> causes(Database db, {int days = 30}) async {
+    final from = DateFormat('yyyy-MM-dd')
+        .format(DateTime.now().subtract(Duration(days: days - 1)));
+    final rows = await db.rawQuery(
+        "SELECT note, COUNT(*) AS c, MAX(date) AS last FROM medical_events "
+        "WHERE kind = 'cause' AND date >= ? AND TRIM(note) != '' "
+        'GROUP BY note ORDER BY c DESC, last DESC',
+        [from]);
+    if (rows.isEmpty) return const [];
+    final notes = <String, String>{};
+    try {
+      for (final r in await db.query('medical_causes')) {
+        notes['${r['cause']}'] = '${r['note'] ?? ''}';
+      }
+    } catch (_) {}
+    return rows
+        .map((r) => MedicalCause(
+              name: '${r['note']}',
+              count: (r['c'] as num?)?.toInt() ?? 0,
+              last: '${r['last']}',
+              note: notes['${r['note']}'] ?? '',
+            ))
+        .toList();
+  }
+
+  /// 记一次归因。kind 用 'cause'，原因文本放 note，和急救事件共用一张表。
+  static Future<void> recordCause(Database db, String cause,
+      {int planId = 0, int beforeB = 0}) async {
+    await addEvent(db, kind: 'cause', planId: planId, beforeB: beforeB, note: cause);
+  }
+
+  static Future<void> saveCauseNote(Database db, String cause, String note) async {
+    await db.insert(
+        'medical_causes',
+        {
+          'cause': cause,
+          'note': note.trim(),
+          'updated_at': DateTime.now().toIso8601String(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
   /// 最近 7 天每天的最低电量，用于血条下面的小柱图。
   static Future<List<Map>> weeklyMin(Database db) async {
     final out = <Map>[];
@@ -368,6 +444,8 @@ class MedicalPage extends StatefulWidget {
 
 class _MedicalPageState extends State<MedicalPage> {
   int _tab = 0; // 0 预防 1 急救 2 治疗（分级已移到「文化」）
+  List<MedicalCause> _causes = const [];
+  bool _showOwn = false; // 自己写的预案默认折着，让归因排行占主位
   List _plans = [];
   List _weekly = [];
   Map<String, dynamic> _stats = {};
@@ -389,12 +467,17 @@ class _MedicalPageState extends State<MedicalPage> {
           where: 'active = 1', orderBy: 'sort_order ASC, id ASC');
       final weekly = await MedicalDb.weeklyMin(db);
       final stats = await MedicalDb.todayStats(db);
+      List<MedicalCause> causes = const [];
+      try {
+        causes = await MedicalDb.causes(db);
+      } catch (_) {}
       await MedicalDb.refreshSignals(db);
       if (!mounted) return;
       setState(() {
         _plans = plans;
         _weekly = weekly;
         _stats = stats;
+        _causes = causes;
         _loading = false;
       });
     } catch (_) {
@@ -537,14 +620,82 @@ class _MedicalPageState extends State<MedicalPage> {
         planId: plan['id'] as int? ?? 0,
         beforeB: _battery,
         note: '${plan['title']}');
-    await Navigator.of(context).push(MaterialPageRoute(
+    final done = await Navigator.of(context).push<bool>(MaterialPageRoute(
       builder: (_) => MedicalEmergencyPage(
         title: '${plan['title']}',
         steps: steps,
         battery: _battery,
       ),
     ));
-    _load();
+    await _load();
+    // 只有走完了才问。中途退出的人没资格被追问，那种时候多一步都是负担。
+    if (done == true) await _askCause(plan['id'] as int? ?? 0);
+  }
+
+  // ---------- 归因 ----------
+
+  /// 急救之后一句：这次是被什么打穿的。
+  ///
+  /// 放在缓过来的那一刻问，是因为那是唯一还记得清楚的时刻；
+  /// 放到「预防」页去填表，答案永远等不到。
+  Future<void> _askCause(int planId) async {
+    if (!mounted) return;
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => Container(
+        decoration: const BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+        ),
+        padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
+        child: MedicalCauseSheet(
+          battery: _battery,
+          onPick: (c) => Navigator.pop(ctx, c),
+        ),
+      ),
+    );
+    final cause = (picked ?? '').trim();
+    if (cause.isEmpty) return;
+    await MedicalDb.recordCause(widget.db, cause, planId: planId, beforeB: _battery);
+    await _load();
+    if (mounted) _toast('记下了：$cause');
+  }
+
+  Future<void> _editCauseNote(MedicalCause c) async {
+    final ctrl = TextEditingController(text: c.note);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(c.name, style: const TextStyle(fontSize: 15)),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          maxLines: 3,
+          style: const TextStyle(fontSize: 13),
+          decoration: const InputDecoration(
+            hintText: '下次它一出现，我先……',
+            isDense: true,
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消', style: TextStyle(fontSize: 13))),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              style: FilledButton.styleFrom(backgroundColor: kMedAccent),
+              child: const Text('存下来', style: TextStyle(fontSize: 13))),
+        ],
+      ),
+    );
+    if (ok == true) {
+      await MedicalDb.saveCauseNote(widget.db, c.name, ctrl.text);
+      await _load();
+    }
+    ctrl.dispose();
   }
 
   // ---------- 预防打卡 ----------
@@ -870,11 +1021,17 @@ class _MedicalPageState extends State<MedicalPage> {
                 } else if (_tab == 2) {
                   _editPlan(kind: 'treat');
                 } else {
-                  _editPlan(kind: 'prevent');
+                  // 预防页的主按钮是「记一次归因」，不是「写一条预案」。
+                  // 写预案是那件你从来没做过的事，不该占最显眼的位置。
+                  _askCause(0);
                 }
               },
-              icon: Icon(_tab == 1 ? Icons.emergency : Icons.add, size: 18),
-              label: Text(_tab == 1 ? '急救' : (_tab == 2 ? '加一种恢复' : '加一条预防'),
+              icon: Icon(
+                  _tab == 1
+                      ? Icons.emergency
+                      : (_tab == 2 ? Icons.add : Icons.add_comment_outlined),
+                  size: 18),
+              label: Text(_tab == 1 ? '急救' : (_tab == 2 ? '加一种恢复' : '补记一次'),
                   style: const TextStyle(fontSize: 12.5)),
             ),
     );
@@ -1024,7 +1181,7 @@ class _MedicalPageState extends State<MedicalPage> {
                 if (low) {
                   _openWorstEmergency();
                 } else {
-                  setState(() => _tab = 3);
+                  setState(() => _tab = 2);
                 }
               },
               icon: Icon(low ? Icons.emergency : Icons.tune, size: 15),
@@ -1100,23 +1257,166 @@ class _MedicalPageState extends State<MedicalPage> {
 
   // ---------- 预防 ----------
 
+  // 这一页不再以「你写了什么」为主，而以「数据说你这几件事最伤人」为主。
+  // 预防的真实难点是「想不起来」，所以让它自己浮上来，而不是等人来翻。
   Widget _preventBody() {
     final list = _byKind('prevent');
     final done = (_stats['preventDone'] as Set?) ?? <int>{};
     return ListView(
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 90),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 110),
       children: [
         _tipCard(
           Icons.shield_outlined,
-          '预防的目标不是「忍住」，是提前把场景拆掉',
-          '每条预案都有一个触发信号。信号一出现就执行，不等到靠意志力硬扛。'
-          '今天做到几条，就在下面点几个勾。',
+          '预防不是提前想，是知道上次是被什么打穿的',
+          '每次走完急救会问你一句「这次是被什么打穿的」。攒几次，这里就有排行——'
+          '排在前面的那件事，才是真正该拆的。点一行，写一句下次怎么做。',
         ),
-        const SizedBox(height: 10),
-        if (list.isEmpty) _emptyCard('还没有预防预案', '点右下角「加一条预防」'),
-        for (final p in list) _planCard(Map<String, dynamic>.from(p as Map),
-            done: done.contains((p['id'] as num?)?.toInt())),
+        const SizedBox(height: 12),
+        if (_causes.isEmpty)
+          _causeEmpty()
+        else ...[
+          Row(children: [
+            const Text('最近 30 天，把电量打穿的是',
+                style: TextStyle(
+                    fontSize: 11,
+                    letterSpacing: 0.4,
+                    fontWeight: FontWeight.w700,
+                    color: kMedSub)),
+            const Spacer(),
+            Text('${_causes.length} 类',
+                style: const TextStyle(fontSize: 10, color: Color(0xFF94A3B8))),
+          ]),
+          const SizedBox(height: 7),
+          for (var i = 0; i < _causes.length; i++) _causeRow(_causes[i], i + 1),
+        ],
+        const SizedBox(height: 14),
+        if (list.isNotEmpty) ...[
+          InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: () => setState(() => _showOwn = !_showOwn),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Row(children: [
+                const Text('自己写的预案',
+                    style: TextStyle(
+                        fontSize: 12, fontWeight: FontWeight.w600, color: kMedSub)),
+                const SizedBox(width: 6),
+                Text('${list.length}',
+                    style: const TextStyle(fontSize: 10.5, color: Color(0xFF94A3B8))),
+                const Spacer(),
+                Text(_showOwn ? '收起' : '展开',
+                    style: const TextStyle(fontSize: 11, color: kMedAccent)),
+                Icon(_showOwn ? Icons.expand_less : Icons.expand_more,
+                    size: 16, color: kMedSub),
+              ]),
+            ),
+          ),
+          if (_showOwn)
+            for (final p in list)
+              _planCard(Map<String, dynamic>.from(p as Map),
+                  done: done.contains((p['id'] as num?)?.toInt())),
+        ],
       ],
+    );
+  }
+
+  Widget _causeEmpty() {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 16, 14, 12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: kMedLine),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Text('还没有归因',
+            style: TextStyle(
+                fontSize: 13, fontWeight: FontWeight.w700, color: kMedInk)),
+        const SizedBox(height: 5),
+        const Text('下一次走完急救，会问你一句「这次是被什么打穿的」。\n'
+            '问过三次，这里就会出现排行——不用你事先写任何东西。',
+            style: TextStyle(fontSize: 11, height: 1.6, color: kMedSub)),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          onPressed: () => _askCause(0),
+          style: OutlinedButton.styleFrom(
+            foregroundColor: kMedAccent,
+            side: BorderSide(color: kMedAccent.withOpacity(0.4)),
+            minimumSize: const Size(0, 34),
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+          ),
+          icon: const Icon(Icons.add, size: 15),
+          label: const Text('现在补记一次', style: TextStyle(fontSize: 12)),
+        ),
+      ]),
+    );
+  }
+
+  Widget _causeRow(MedicalCause c, int rank) {
+    final top = rank == 1;
+    final last = c.last.length >= 10
+        ? c.last.substring(5).replaceAll('-', '/')
+        : c.last;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: top ? const Color(0xFFFCA5A5) : kMedLine),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => _editCauseNote(c),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 11, 12, 11),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Container(
+              width: 22,
+              height: 22,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: top ? kMedAccent : const Color(0xFFF1F5F9),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Text('$rank',
+                  style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w800,
+                      color: top ? Colors.white : kMedSub)),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  Expanded(
+                    child: Text(c.name,
+                        style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: kMedInk)),
+                  ),
+                  Text('${c.count} 次',
+                      style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: top ? kMedAccent : kMedSub)),
+                ]),
+                const SizedBox(height: 3),
+                Text(
+                  c.hasNote ? c.note : '点一下，写下次怎么拆',
+                  style: TextStyle(
+                      fontSize: 11,
+                      height: 1.5,
+                      color: c.hasNote ? kMedInk : const Color(0xFF94A3B8)),
+                ),
+                const SizedBox(height: 2),
+                Text('最近 $last',
+                    style: const TextStyle(fontSize: 9.5, color: Color(0xFF94A3B8))),
+              ]),
+            ),
+          ]),
+        ),
+      ),
     );
   }
 
@@ -1605,6 +1905,133 @@ class _MedHelpLine extends StatelessWidget {
   }
 }
 
+// ==================== 归因弹层 ====================
+
+/// 急救之后的那一问。一个格子点下去就结束，不做二次确认——
+/// 这个时刻的注意力撑不住第二屏。
+class MedicalCauseSheet extends StatefulWidget {
+  final int battery;
+  final ValueChanged<String> onPick;
+  const MedicalCauseSheet({
+    super.key,
+    required this.battery,
+    required this.onPick,
+  });
+  @override
+  State<MedicalCauseSheet> createState() => _MedicalCauseSheetState();
+}
+
+class _MedicalCauseSheetState extends State<MedicalCauseSheet> {
+  bool _other = false;
+  final _ctrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _submit(String v) {
+    final t = v.trim();
+    if (t.isEmpty) return;
+    widget.onPick(t);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 10, 18, 16),
+      child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                    color: const Color(0xFFE2E8F0),
+                    borderRadius: BorderRadius.circular(2)),
+              ),
+            ),
+            const SizedBox(height: 14),
+            const Text('这次是被什么打穿的？',
+                style: TextStyle(
+                    fontSize: 17, fontWeight: FontWeight.w800, color: kMedInk)),
+            const SizedBox(height: 4),
+            Text('选一个就行，不用复盘。现在血条 ${widget.battery}%',
+                style: const TextStyle(fontSize: 11.5, color: kMedSub)),
+            const SizedBox(height: 12),
+            Wrap(spacing: 8, runSpacing: 8, children: [
+              for (final c in kMedicalCauses) _chip(c),
+              _chip('其他…',
+                  dashed: true,
+                  onTap: () => setState(() => _other = !_other)),
+            ]),
+            if (_other) ...[
+              const SizedBox(height: 10),
+              Row(children: [
+                Expanded(
+                  child: TextField(
+                    controller: _ctrl,
+                    autofocus: true,
+                    style: const TextStyle(fontSize: 13),
+                    decoration: const InputDecoration(
+                      hintText: '一句话：被谁 / 做了什么',
+                      isDense: true,
+                      border: OutlineInputBorder(),
+                    ),
+                    onSubmitted: _submit,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: () => _submit(_ctrl.text),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: kMedAccent,
+                    minimumSize: const Size(0, 42),
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                  ),
+                  child: const Text('记下', style: TextStyle(fontSize: 12.5)),
+                ),
+              ]),
+            ],
+            const SizedBox(height: 4),
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              style: TextButton.styleFrom(
+                foregroundColor: kMedSub,
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                minimumSize: const Size(0, 34),
+              ),
+              child: const Text('跳过这次', style: TextStyle(fontSize: 12)),
+            ),
+          ]),
+    );
+  }
+
+  Widget _chip(String label, {bool dashed = false, VoidCallback? onTap}) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(9),
+      onTap: onTap ?? () => widget.onPick(label),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: dashed ? Colors.transparent : kMedSoft,
+          borderRadius: BorderRadius.circular(9),
+          border: Border.all(
+              color: dashed ? kMedLine : const Color(0xFFFCA5A5)),
+        ),
+        child: Text(label,
+            style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: dashed ? kMedSub : kMedAccent)),
+      ),
+    );
+  }
+}
+
 // ==================== 急救模式（全屏） ====================
 
 /// 一次只显示一步，只有一个「下一步」按钮。
@@ -1699,7 +2126,7 @@ class _MedicalEmergencyPageState extends State<MedicalEmergencyPage> {
                 ),
                 onPressed: () {
                   if (last) {
-                    Navigator.pop(context);
+                    Navigator.pop(context, true);
                   } else {
                     setState(() => _step++);
                   }

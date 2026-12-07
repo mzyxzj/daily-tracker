@@ -1,32 +1,25 @@
-# Empire-V5.4 覆盖清单（5.4.0）
+# Empire-V5.5 覆盖清单（5.5.0）
 
 整包必须**全量覆盖**：`lib/` + `pubspec.yaml` + `.github/workflows/build.yml` + `.android-inject/`。
 `lib/culture_feed.dart` 在 5.1 已删除，若你的工程里还有，先删掉。
 
-> 5.4 只做一件事：给事件加**工具库**——主程序还是「打开 App」，
-> 但地图工具、今日规划、配装截图这些「次程序」收到同一个页面里。
+> 5.5 只改医疗：给急救加一句「这次是被什么打穿的」，预防页改成归因排行。
 >
-> 1. **新文件 `lib/routine_tool.dart`**：`RoutineTool` 模型 + `ToolDb`
->    （增删改查、`touch` 记用量、`copyTo` 跨事件搬、`counts` 统计）+
->    `ToolImages`（图片存 `tool_images/` 的一份副本，原图删了也不裂）。
->    新表 `routine_tools`，排序 `pinned DESC, use_count DESC, sort ASC`。
-> 2. **新文件 `lib/routine_tools.dart`**：管理页。四类条目（链接 / 文本 /
->    另一个 App / 图片）、长按菜单（改名、钉住、复制到别的事件、删除）、
->    「从别的事件搬」批量勾选、空库时「按名字搜攻略」一键生成 B 站搜索链接。
->    另含只读文本页、文本编辑页、图片查看页。
-> 3. `lib/routine.dart`：`ensureTables` 里建 `routine_tools`；`remove` 事件时
->    连工具带图片一起清（`ToolDb.removeAllOf`）。
-> 4. `lib/routine_page.dart`：执行页（mode=open）下半屏加「辅助工具」2 列格子，
->    最多 6 个、超出折叠；`_useTool` 打开即计数（链接/App 要真跳成功才算）；
->    右上角加工具库入口；没配时给一条引导。首页 `RoutineHomePage` 接受可选
->    `now`（快照测试用，避免随时钟漂）。
-> 5. `lib/routine_edit.dart`：「工具库」段落，点进管理页；事件列表的副标题
->    多一项「N 个工具」。
-> 6. `lib/main.dart`：数据库 19 → **20**，补建 `routine_tools`。
+> 1. `lib/medical_page.dart`
+>    - 新增 `kMedicalCauses`（6 个打穿方式）、`MedicalCause`；
+>    - `MedicalDb.causes()` 按最近 30 天聚合归因，`recordCause()` 写
+>      `medical_events(kind='cause')`，`saveCauseNote()` 写 `medical_causes`；
+>    - 急救页走完返回 `true`，`_openEmergency` 收到 `true` 才弹归因；
+>      中途「退出」返回 `null`，不追问；
+>    - 新增 `MedicalCauseSheet`（一格点下去就结束，含「其他…」和「跳过这次」）；
+>    - 预防页重写：归因排行（排名 / 次数 / 最近 / 一句对策）在上，
+>      自己写的预案折到下面；空态给「现在补记一次」；
+>    - 预防页 FAB 从「加一条预防」改成「补记一次」；
+>    - 修 `_tab = 3`（分级搬走后的遗留）：原来点「现在该做什么」三个 tab
+>      全不高亮，且在治疗页新建会生成预防预案。
+> 2. `lib/main.dart`：数据库 20 → **21**，补建 `medical_causes`。
 >
-> **没有新的原生改动**：图片走已有的 `image_picker` + `path_provider`，
-> 链接和 App 走 5.2/5.3 已有的 `openUrl` / `openApp` / `listApps`。
-> `.android-inject/` 六个文件与 5.3 完全一致，可以不动。
+> **没有新的原生改动**：`.android-inject/` 六个文件与 5.4 完全一致，可以不动。
 
 ## 文件指纹（本版实测）
 
@@ -47,8 +40,8 @@
 | `lib/empire_assets.dart` | 897,977 | `61e06d9173a85e0dc101524597d8acc6` |
 | `lib/empire_data.dart` | 19,564 | `aaca4183f71cc53fce9777e9181e76c2` |
 | `lib/empire_page.dart` | 71,718 | `9bab00fac714fa2db5694fe15d00041d` |
-| `lib/main.dart` | 140,072 | `97fa944d98bbe8ee66891abceecdb1b4` |
-| `lib/medical_page.dart` | 66,637 | `cac60111718de4e5939b357a29719d6c` |
+| `lib/main.dart` | 140,290 | `5bb1cbf1f50b2bae3f206423d994226c` |
+| `lib/medical_page.dart` | 82,582 | `bc11ef3a54c131917c68394904270679` |
 | `lib/native_clip.dart` | 7,430 | `0b36583f1fd34fff83a2e5020db0f2fa` |
 | `lib/pages_extra.dart` | 138,365 | `b0f000e5b91e1c8b3575c3cefb5712e6` |
 | `lib/player_target.dart` | 6,822 | `89994578d532502da9d6ceac81320087` |
