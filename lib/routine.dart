@@ -52,12 +52,14 @@ class RoutineVersion {
   final List<RoutineStep> steps;
   final String source;
   final String note;
+  final String createdAt;
   const RoutineVersion({
     required this.routineId,
     required this.version,
     required this.steps,
     this.source = 'seed',
     this.note = '',
+    this.createdAt = '',
   });
 }
 
@@ -77,6 +79,8 @@ class RoutineDef {
   final String openUrl;
   final int activeVersion;
   final String material; // '' / 'culture'：这条事件要不要从文化库里取素材
+  final bool enabled; // 关掉只是不推，历史还在
+  final List<RoutineStep> quickSteps; // 2 分钟版：累的时候只做这几步
 
   const RoutineDef({
     required this.id,
@@ -94,10 +98,13 @@ class RoutineDef {
     required this.openUrl,
     required this.activeVersion,
     required this.material,
+    this.enabled = true,
+    this.quickSteps = const [],
   });
 
   RoutineKind get k => kindOf(kind);
   bool get isOpen => mode == 'open';
+  bool get hasQuick => !isOpen && quickSteps.isNotEmpty;
 
   /// 时间窗。start > end 表示跨零点（睡前那种）。
   bool inWindow(DateTime now) {
@@ -141,6 +148,19 @@ class RoutineDef {
       default:
         return '中性';
     }
+  }
+
+  /// '1,2,3' → '周一、周二、周三'；空 → '每天'。
+  String get weekdaysLabel {
+    final raw = weekdays.trim();
+    if (raw.isEmpty) return '每天';
+    const names = ['一', '二', '三', '四', '五', '六', '日'];
+    final ds = <String>[];
+    for (final p in raw.split(',')) {
+      final v = int.tryParse(p.trim());
+      if (v != null && v >= 1 && v <= 7) ds.add('周${names[v - 1]}');
+    }
+    return ds.isEmpty ? '每天' : ds.join('、');
   }
 }
 
@@ -201,6 +221,13 @@ class RoutinePick {
   });
 }
 
+/// 存完的结果：改了步骤就会升版本，界面用它告诉用户「现在是 v3」。
+class RoutineSaveResult {
+  final int id;
+  final int version;
+  const RoutineSaveResult({required this.id, required this.version});
+}
+
 String _dateKey(DateTime t) =>
     '${t.year.toString().padLeft(4, '0')}-${t.month.toString().padLeft(2, '0')}-${t.day.toString().padLeft(2, '0')}';
 
@@ -227,6 +254,7 @@ RoutinePick? pickRoutine({
   final reasons = <int, String>{};
 
   for (final r in all) {
+    if (!r.enabled) continue;
     if (!r.inWindow(now)) continue;
     if (energy < r.minEnergy) continue;
     final used =
@@ -329,6 +357,18 @@ class RoutineDb {
     )''');
     await db.execute(
         'CREATE INDEX IF NOT EXISTS idx_runs_date ON routine_runs(date)');
+    // v18：事件要能编辑——停用开关 + 2 分钟版脚本。
+    await _ensureColumn(db, 'routines', 'enabled', 'INTEGER DEFAULT 1');
+    await _ensureColumn(db, 'routines', 'quick_json', "TEXT DEFAULT ''");
+  }
+
+  static Future<void> _ensureColumn(
+      Database db, String table, String column, String def) async {
+    try {
+      final info = await db.rawQuery('PRAGMA table_info($table)');
+      if (info.any((r) => '${r['name']}' == column)) return;
+      await db.execute('ALTER TABLE $table ADD COLUMN $column $def');
+    } catch (_) {}
   }
 
   /// 首次进来落四条种子事件。只在「一条都没有」的时候插，之后用户删了也不会复活。
@@ -353,6 +393,7 @@ class RoutineDb {
       String url = '',
       String material = '',
       List<RoutineStep> steps = const [],
+      List<RoutineStep> quick = const [],
     }) async {
       final id = await db.insert('routines', {
         'name': name,
@@ -370,6 +411,8 @@ class RoutineDb {
         'material': material,
         'sort_order': 0,
         'active_version': 1,
+        'enabled': 1,
+        'quick_json': jsonEncode(quick.map((e) => e.toJson()).toList()),
         'created_at': now,
       });
       await db.insert('routine_versions', {
@@ -398,6 +441,10 @@ class RoutineDb {
         RoutineStep('深蹲 15 个', counts: 15),
         RoutineStep('卷腹 15 个', counts: 15),
         RoutineStep('平板支撑 40 秒', secs: 40),
+      ],
+      quick: const [
+        RoutineStep('深蹲 10 个', counts: 10),
+        RoutineStep('平板 20 秒', secs: 20),
       ],
     );
 
@@ -446,6 +493,9 @@ class RoutineDb {
         RoutineStep('写 3 行：学到什么 / 不同意什么 / 要改什么'),
         RoutineStep('挑一句记到「今日」'),
       ],
+      quick: const [
+        RoutineStep('读 1 段，写 1 行', ref: 'culture'),
+      ],
     );
   }
 
@@ -468,8 +518,46 @@ class RoutineDb {
               openUrl: '${r['open_url'] ?? ''}',
               activeVersion: (r['active_version'] as num?)?.toInt() ?? 1,
               material: '${r['material'] ?? ''}',
+              enabled: (r['enabled'] as num?)?.toInt() != 0,
+              quickSteps: _parseSteps('${r['quick_json'] ?? ''}'),
             ))
         .toList();
+  }
+
+  static List<RoutineStep> _parseSteps(String raw) {
+    if (raw.trim().isEmpty) return const [];
+    try {
+      final d = jsonDecode(raw);
+      if (d is List) {
+        return d
+            .whereType<Map>()
+            .map((e) => RoutineStep.fromJson(e))
+            .toList();
+      }
+    } catch (_) {}
+    return const [];
+  }
+
+  /// 新装时给内置事件补一个 2 分钟版；只补空着的，不覆盖用户改过的。
+  static Future<void> fillQuickDefaults(Database db) async {
+    final rows = await db.query('routines',
+        where: "quick_json IS NULL OR quick_json = ''");
+    for (final r in rows) {
+      final name = '${r['name'] ?? ''}';
+      List<RoutineStep>? q;
+      if (name.contains('运动')) {
+        q = const [
+          RoutineStep('深蹲 10 个', counts: 10),
+          RoutineStep('平板 20 秒', secs: 20),
+        ];
+      } else if (name.contains('学习')) {
+        q = const [RoutineStep('读 1 段，写 1 行', ref: 'culture')];
+      }
+      if (q == null) continue;
+      await db.update('routines',
+          {'quick_json': jsonEncode(q.map((e) => e.toJson()).toList())},
+          where: 'id = ?', whereArgs: [r['id']]);
+    }
   }
 
   static Future<Map<int, RoutineVersion>> loadVersions(
@@ -505,6 +593,126 @@ class RoutineDb {
       );
     }
     return out;
+  }
+
+  /// 存一件事件（新建或改）。步骤变了就自动升一个版本，旧版本留着可回溯。
+  static Future<RoutineSaveResult> save(
+    Database db, {
+    required RoutineDef def,
+    required List<RoutineStep> steps,
+    required List<RoutineStep> quickSteps,
+    String note = '',
+  }) async {
+    final now = DateTime.now().toIso8601String();
+    final stepsJson = jsonEncode(steps.map((e) => e.toJson()).toList());
+    final quickJson = jsonEncode(quickSteps.map((e) => e.toJson()).toList());
+
+    var id = def.id;
+    var version = def.activeVersion;
+    if (id <= 0) {
+      final maxRow = await db
+          .rawQuery('SELECT COALESCE(MAX(sort_order), 0) m FROM routines');
+      final sort = ((maxRow.isEmpty ? 0 : maxRow.first['m']) as num?)?.toInt() ?? 0;
+      id = await db.insert('routines', {
+        'name': def.name,
+        'kind': def.kind,
+        'icon': def.icon,
+        'window_start': def.windowStart,
+        'window_end': def.windowEnd,
+        'weekdays': def.weekdays,
+        'end_condition': def.endCondition,
+        'min_energy': def.minEnergy,
+        'quota_per_day': def.quotaPerDay,
+        'mode': def.mode,
+        'open_package': def.openPackage,
+        'open_url': def.openUrl,
+        'material': def.material,
+        'sort_order': sort + 1,
+        'active_version': 1,
+        'enabled': def.enabled ? 1 : 0,
+        'quick_json': quickJson,
+        'created_at': now,
+      });
+      version = 1;
+      await db.insert('routine_versions', {
+        'routine_id': id,
+        'version': 1,
+        'steps_json': stepsJson,
+        'source': 'manual',
+        'note': note.isEmpty ? '第一版' : note,
+        'created_at': now,
+      });
+    } else {
+      final cur = await db.query('routine_versions',
+          where: 'routine_id = ? AND version = ?',
+          whereArgs: [id, version],
+          limit: 1);
+      final oldJson = cur.isEmpty ? '' : '${cur.first['steps_json'] ?? ''}';
+      final row = await db.query('routines',
+          columns: ['quick_json'], where: 'id = ?', whereArgs: [id], limit: 1);
+      final oldQuick = row.isEmpty ? '' : '${row.first['quick_json'] ?? ''}';
+      if (oldJson != stepsJson || oldQuick != quickJson) {
+        version = version + 1;
+        await db.insert('routine_versions', {
+          'routine_id': id,
+          'version': version,
+          'steps_json': stepsJson,
+          'source': 'manual',
+          'note': note.isEmpty ? '手动改了一版' : note,
+          'created_at': now,
+        });
+      }
+      await db.update(
+          'routines',
+          {
+            'name': def.name,
+            'kind': def.kind,
+            'icon': def.icon,
+            'window_start': def.windowStart,
+            'window_end': def.windowEnd,
+            'weekdays': def.weekdays,
+            'end_condition': def.endCondition,
+            'min_energy': def.minEnergy,
+            'quota_per_day': def.quotaPerDay,
+            'mode': def.mode,
+            'open_package': def.openPackage,
+            'open_url': def.openUrl,
+            'material': def.material,
+            'active_version': version,
+            'enabled': def.enabled ? 1 : 0,
+            'quick_json': quickJson,
+          },
+          where: 'id = ?',
+          whereArgs: [id]);
+    }
+    return RoutineSaveResult(id: id, version: version);
+  }
+
+  static Future<void> setEnabled(Database db, int id, bool on) async {
+    await db.update('routines', {'enabled': on ? 1 : 0},
+        where: 'id = ?', whereArgs: [id]);
+  }
+
+  static Future<void> remove(Database db, int id) async {
+    await db.delete('routine_versions', where: 'routine_id = ?', whereArgs: [id]);
+    await db.delete('routine_runs', where: 'routine_id = ?', whereArgs: [id]);
+    await db.delete('routines', where: 'id = ?', whereArgs: [id]);
+  }
+
+  /// 一件事件的所有版本，新的在前。给「版本记录」用。
+  static Future<List<RoutineVersion>> versionsOf(Database db, int id) async {
+    final rows = await db.query('routine_versions',
+        where: 'routine_id = ?', whereArgs: [id], orderBy: 'version DESC');
+    return rows
+        .map((r) => RoutineVersion(
+              routineId: id,
+              version: (r['version'] as num?)?.toInt() ?? 1,
+              steps: _parseSteps('${r['steps_json'] ?? ''}'),
+              source: '${r['source'] ?? ''}',
+              note: '${r['note'] ?? ''}',
+              createdAt: '${r['created_at'] ?? ''}',
+            ))
+        .toList();
   }
 
   static Future<List<RoutineRun>> runsToday(Database db, DateTime now) async {

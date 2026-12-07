@@ -10,8 +10,8 @@
 import 'package:flutter/material.dart';
 import 'package:sqflite/sqflite.dart';
 
-import 'culture_feed.dart';
 import 'culture_library.dart';
+import 'culture_page.dart';
 import 'culture_techtree.dart';
 
 class CultureHiddenLibsPage extends StatefulWidget {
@@ -200,7 +200,7 @@ class _CultureHiddenLibsPageState extends State<CultureHiddenLibsPage> {
                         color: const Color(0xFFFBBF24).withOpacity(0.28)),
                   ),
                   child: const Text(
-                    '这些库不在「科技树」分支下，已经不进信息流、也不在侧栏里。\n'
+                    '这些库不在「科技树」分支下，已经不进素材库、也不会被事件取用。\n'
                     '两条路：把内容并到某个科技树节点，或者连内容一起删。\n'
                     '导图里以后长出同名节点，它会自动回来。',
                     style: TextStyle(

@@ -66,7 +66,7 @@ class AppDatabase {
     final dir = await getApplicationDocumentsDirectory();
     return openDatabase(
       p.join(dir.path, 'daily_tracker.db'),
-      version: 17,
+      version: 18,
       onCreate: (db, v) async {
         await db.execute('CREATE TABLE status_items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, type TEXT NOT NULL, allow_inherit INTEGER DEFAULT 1, sort_order INTEGER DEFAULT 0)');
         await db.execute('CREATE TABLE status_records (id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, date TEXT NOT NULL, value TEXT DEFAULT "", UNIQUE(item_id, date))');
@@ -86,6 +86,13 @@ class AppDatabase {
         await RoutineDb.seed(db);
       },
       onUpgrade: (db, oldV, newV) async {
+        if (oldV.compareTo(18) == -1) {
+          // v18：事件可编辑——停用开关 + 2 分钟版脚本。
+          try {
+            await RoutineDb.ensureTables(db);
+            await RoutineDb.fillQuickDefaults(db);
+          } catch (_) {}
+        }
         if (oldV.compareTo(17) == -1) {
           // v17：文化从「推视频」改成「推事件」——事件、版本、执行记录三张表。
           try { await RoutineDb.ensureTables(db); await RoutineDb.seed(db); } catch (_) {}

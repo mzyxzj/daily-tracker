@@ -1,64 +1,62 @@
-# Empire-V5.0 覆盖清单（5.0.0）
+# Empire-V5.1 覆盖清单（5.1.0）
 
 整包必须**全量覆盖**：`lib/` + `pubspec.yaml` + `.github/workflows/build.yml` + `.android-inject/`。
+**注意：先删掉 `lib/culture_feed.dart`**，这一版把视频流整个文件删了；
+留着它反而会因为 import 了已删除的符号而编译失败。
 
-> 这一版换的是「推荐单位」：从推视频改成推事件。
+> 这一版做两件事：删掉视频模块，把事件模块变成可编辑。
 >
-> 1. **新文件 `lib/routine.dart`**：事件模型 + 调度器 + 三张表。事件带时间窗（可跨零点）、
->    结束条件、每日配额、最低电量；分类用「耗电 / 回电」而不是「学习 / 娱乐」，
->    所以累的时候只会推回电的事。`pickRoutine()` 只返回一条，附带一句「为什么是它」。
-> 2. **新文件 `lib/routine_page.dart`**：节目单首页（一屏一条 + 电量三档 + 长按换一条）
->    和执行页（一屏一步、做完/跳过/太难了、结束时记强度）。
-> 3. `lib/culture_page.dart`：首页从 `CultureFeedPage` 换成 `RoutineHomePage`，
->    老的信息流挪到右上角「全部内容」。
-> 4. `lib/main.dart`：数据库 16 → **17**，建 routine 三张表并落四条种子。
-> 5. `lib/app_update.dart`：加 `AppNative.openApp(package)`。
-> 6. **`.android-inject/MainActivity.kt`**：`openUrl` 放行 App scheme（只拦 file/content），
->    新增 `openApp` 按包名拉起、没装退市场。**这一处改了原生，必须一起覆盖。**
-> 7. 版本号 4.6.1+18 → **5.0.0+19**；依赖不变；数据库其余表不动。
-> 8. 测试 111 条全绿（新增 `routine_test.dart` 11 条）；`flutter analyze` 无 error。
+> 1. **删除 `lib/culture_feed.dart`**（3,669 行）：全屏上下滑、内嵌播放器、
+>    AI 工具包工作室、工具包列表全部下线。它回答「看哪条」，不是「现在干什么」。
+> 2. **新文件 `lib/culture_shelf.dart`**：素材库。一列库 + 条数 + 未看，
+>    点进去是目录，点条目直接跳原 App；粘链接 / 手动填 / 对一遍科技树都在这。
+> 3. **新文件 `lib/routine_edit.dart`**：事件列表 + 编辑页。
+>    新建 / 改 / 删 / 停用；字段含时间窗、星期、结束条件、配额、最低电量、
+>    执行方式（步骤 / 打开 App）、素材来源、2 分钟版；改步骤自动升版本，旧版留档。
+> 4. `lib/routine.dart`：`RoutineDef` 加 `enabled` / `quickSteps`；
+>    `pickRoutine` 跳过停用的；新增 `save`（带版本比较）/ `setEnabled` / `remove` /
+>    `versionsOf` / `fillQuickDefaults`。
+> 5. `lib/routine_page.dart`：首页右上角改成「素材库 / 管理事件」两个入口；
+>    卡片右上角 `v1 ✎` 可点进编辑；有 2 分钟版的事件多一行「只有 2 分钟」；
+>    执行页支持 2 分钟版与「没有步骤」兜底。
+> 6. `lib/culture_page.dart`：入口改为素材库 + 事件管理；补 `kFeedBg/kFeedInk` 常量。
+> 7. `lib/culture_library.dart`：点条目不再进内置播放器，直接跳原 App。
+> 8. `lib/culture_focus.dart`：改从 `culture_page.dart` 取常量。
+> 9. `lib/main.dart`：数据库 17 → **18**，`routines` 补 `enabled` / `quick_json`，
+>    升级时给两条内置事件补默认 2 分钟版。
+> 10. 版本号 5.0.0+19 → **5.1.0+20**；依赖不变。
+> 11. 测试 118 条全绿（新增 `routine_edit_test.dart` 7 条）；`flutter analyze` 无 error。
 
 | 文件 | 字节 | MD5 |
 |---|---|---|
-| `pubspec.yaml` | 558 | `3d4a1d2248a312d493e5dc2ae5956f00` |
-| `README.md` | 47,400 | `7fe33c871417eaeb42d158729369c837` |
+| `pubspec.yaml` | 558 | `3be6b74c552bcd39741783beb227c37f` |
+| `README.md` | 50,188 | `f577141b3b3e113c3e7f03c2565b0f1b` |
 | `.github/workflows/build.yml` | 9,510 | `8bf57bcb3475baac480584878f35875b` |
 | `lib/app_update.dart` | 18,991 | `be846d186d8133b72a28e257c3d7e120` |
 | `lib/content_feed.dart` | 14,941 | `c477ce3b9f98a85a1099be539f3337a1` |
 | `lib/content_fetch.dart` | 23,847 | `d4d49bbb91d7c81f4fcd25dfa38d32e0` |
 | `lib/content_intake.dart` | 24,009 | `2a32372206f7d35d0e717b34681c04e9` |
-| `lib/culture_feed.dart` | 131,499 | `b3345bfe052d3555f5a41c049d3b3696` |
-| `lib/culture_focus.dart` | 10,445 | `26a4bef8170b5c0f5b8cd9e1fe1067f7` |
-| `lib/culture_library.dart` | 47,563 | `31bea4b29cde74c39c072a53b4a8b1e1` |
-| `lib/culture_page.dart` | 53,919 | `1748f059a0fca7161205c41ae15766a8` |
+| `lib/culture_focus.dart` | 10,451 | `b2e5481b0fd4cd8f56ab68e904dbf520` |
+| `lib/culture_library.dart` | 47,824 | `06b985964e9b67750405c31f4c545203` |
+| `lib/culture_page.dart` | 54,577 | `768101b87b347b0d1418bdf5559af28a` |
+| `lib/culture_shelf.dart` | 15,160 | `d97aab2419c3c7ea809a0b12fddc7f77` |
 | `lib/culture_techtree.dart` | 11,834 | `35eb78ffc982fcd9d06f24b021d86d69` |
-| `lib/routine.dart` | 18,440 | `82ab84ca903cfd41a2e4f3ee9b5abe2d` |
-| `lib/routine_page.dart` | 29,503 | `8b9b49ce541f36c9d7c2e2596b548b34` |
 | `lib/deepseek_service.dart` | 12,063 | `8a4d9a670b3a9378ceeda3e3ba7d4210` |
 | `lib/deepseek_sheet.dart` | 72,621 | `ccd3d91379d101cfbbc0ada026a813e3` |
 | `lib/empire_assets.dart` | 897,977 | `61e06d9173a85e0dc101524597d8acc6` |
 | `lib/empire_data.dart` | 19,564 | `aaca4183f71cc53fce9777e9181e76c2` |
 | `lib/empire_page.dart` | 71,718 | `9bab00fac714fa2db5694fe15d00041d` |
-| `lib/main.dart` | 139,404 | `57b1415d841bd24b57c40d009e2a1aa0` |
+| `lib/main.dart` | 139,668 | `877f16045007966fabe10f5ae9471a96` |
 | `lib/medical_page.dart` | 66,637 | `cac60111718de4e5939b357a29719d6c` |
 | `lib/native_clip.dart` | 7,430 | `0b36583f1fd34fff83a2e5020db0f2fa` |
 | `lib/pages_extra.dart` | 138,365 | `b0f000e5b91e1c8b3575c3cefb5712e6` |
 | `lib/player_target.dart` | 6,822 | `89994578d532502da9d6ceac81320087` |
+| `lib/routine.dart` | 26,190 | `963addbce8eed509b5398d1ec4dc38b4` |
+| `lib/routine_edit.dart` | 40,227 | `9ce5e29d6c8ad9aa02d08693836b243e` |
+| `lib/routine_page.dart` | 33,575 | `fb7c122a1d57328fcc182772ee3d7469` |
 | `.android-inject/MainActivity.kt` | 12,848 | `7a2e94ce8135a7d61e33e937c8c73dd9` |
 | `.android-inject/ClipWatchService.kt` | 30,140 | `6d26333b7226dbbb0e3813907f79cc18` |
 | `.android-inject/ClipPromptActivity.kt` | 7,346 | `7bb2d5f83cbfafeb33ccab85619b3e22` |
 | `.android-inject/ApkProvider.kt` | 1,937 | `7c62fa727307282c4ac3b31494cd6b2b` |
 | `.android-inject/patch.py` | 11,142 | `e3187f554e526518c3a1befa50771057` |
 | `.android-inject/dt-release.jks` | 2,704 | `4ad915351096720f929147c9554d725a` |
-
-## 覆盖后自检
-
-```bash
-grep -n '^version' pubspec.yaml                      # 期望 5.0.0+19
-grep -c 'routines' lib/routine.dart                  # 期望 ≥ 3
-grep -c 'pickRoutine' lib/routine_page.dart          # 期望 ≥ 1
-grep -c 'openApp' .android-inject/MainActivity.kt    # 期望 3（分支 + 方法 + 注释外）
-grep -c 'RoutineHomePage' lib/culture_page.dart      # 期望 ≥ 1
-grep -c 'version: 17' lib/main.dart                  # 期望 1
-md5sum lib/routine.dart lib/routine_page.dart        # 应等于上表
-```

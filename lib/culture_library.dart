@@ -1,9 +1,9 @@
 // 库索引页：把「一个库」当成一本目录来翻，而不是一条一条刷。
 //
-// 和信息流的分工：
-//   - 信息流回答「现在这一刻该看哪一条」，一次只给一条；
+// 和「今天」的分工：
+//   - 「今天」回答「现在干什么」，一次只给一件事件；
 //   - 这个页面回答「这个方向我到底收了什么」——包括已经看完的、
-//     半年没点开的，全都在这，点开就能看。
+//     半年没点开的，全都在这，点开就跳回原 App 看。
 //
 // 布局照 B站 索引页：顶部排序，往下几行维度筛选 + 标签索引，最后是封面网格。
 // 维度换成本地数据真有的东西：平台 / 分级 / 类型 / 状态 / 标签。
@@ -14,10 +14,11 @@
 import 'package:flutter/material.dart';
 import 'package:sqflite/sqflite.dart';
 
-import 'culture_feed.dart';
+import 'app_update.dart';
 import 'culture_page.dart';
 
 import 'culture_techtree.dart';
+import 'player_target.dart';
 
 class CultureLibraryPage extends StatefulWidget {
   /// 写操作（打开 / 收藏 / 标看完）要用；只做只读预览时可以不给。
@@ -450,6 +451,8 @@ class _CultureLibraryPageState extends State<CultureLibraryPage> {
       ));
   }
 
+  /// 点开一条：不再内置播放器，直接送去原 App（B站优先走 BV scheme）。
+  /// 少一层壳，就少一个「在这刷半小时」的入口。
   Future<void> _open(Map<String, dynamic> it) async {
     final db = widget.db;
     final url = '${it['url'] ?? ''}'.trim();
@@ -459,14 +462,13 @@ class _CultureLibraryPageState extends State<CultureLibraryPage> {
     }
     if (db == null) return;
     await CultureDb.touchItem(db, _n(it['id']));
-    if (!mounted) return;
-    await Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => CulturePlayerPage(
-        db: db,
-        item: it,
-        onChanged: _load,
-      ),
-    ));
+    final bv = extractBvId(url) ?? '';
+    var ok = false;
+    if (bv.isNotEmpty) {
+      ok = await AppNative.openUrl('bilibili://video/$bv');
+    }
+    if (!ok) ok = await AppNative.openUrl(url);
+    if (!ok) _snack('打不开，链接可能失效了');
     await _load();
     await widget.onChanged?.call();
   }
@@ -534,7 +536,7 @@ class _CultureLibraryPageState extends State<CultureLibraryPage> {
             },
             where: 'id = ?',
             whereArgs: [id]);
-        _snack(done ? '已恢复为未看完' : '看完的就留在这，不再进信息流');
+        _snack(done ? '已恢复为未看完' : '看完的就留在这，不再算「未看」');
       } else {
         await db.update('culture_items', {'fav': fav ? 0 : 1},
             where: 'id = ?', whereArgs: [id]);
@@ -762,7 +764,7 @@ class _CultureLibraryPageState extends State<CultureLibraryPage> {
         border: Border.all(color: const Color(0xFFFBBF24).withOpacity(0.28)),
       ),
       child: const Text(
-        '这个库不在科技树里：内容不进信息流，也不会出现在侧栏。\n'
+        '这个库不在科技树里：内容不进素材库，也不会被事件取用。\n'
         '长按任意一条可以「换个库」归位，或直接删掉。',
         style: TextStyle(fontSize: 10.5, height: 1.6, color: Colors.white54),
       ),

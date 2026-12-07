@@ -1,13 +1,15 @@
 // 文化模块（Culture）的数据层与表单。
 //
-// 4.0 起界面全部收进 culture_feed.dart：
-//   一进来就是全屏推荐流（上下滑），内容引进 / 分级 / 库 / 再创作
-//   收在右侧可隐藏的侧边栏里，不再有 tab。
+// V5.1 起，界面只剩两块：
+//   - 今天（routine_page.dart）：一屏一条事件；
+//   - 素材库（culture_shelf.dart）：库 → 目录 → 打开原 App。
+// 原来那条全屏视频流（culture_feed.dart）已删掉：它解决的是「看哪条」，
+// 而真正的问题是「现在干什么」。
 //
 // 这个文件只留：
 //   - CultureDb：表结构、迁移、分级/库/条目的读写、工具包骨架；
 //   - CultureItemSheet：手动添加/编辑一条内容；
-//   - CultureKitPage：工具包的步骤勾选与正文编辑。
+//   - CultureKitPage：老工具包的步骤勾选与正文编辑（暂留，等事件脚本完全接管再删）。
 //
 // 设计约束：不引入图片缓存/网络请求层，封面用 URL 直连 + 渐变兜底。
 
@@ -20,7 +22,8 @@ import 'package:share_plus/share_plus.dart';
 import 'package:sqflite/sqflite.dart';
 
 import 'content_fetch.dart';
-import 'culture_feed.dart';
+import 'culture_shelf.dart';
+import 'routine_edit.dart';
 import 'routine_page.dart';
 
 // ==================== 常量与纯函数 ====================
@@ -30,6 +33,11 @@ const Color kCultureSub = Color(0xFF64748B);
 const Color kCultureLine = Color(0xFFE2E8F0);
 const Color kCultureAccent = Color(0xFF0E7490); // 青，区别于规划的玫红
 const Color kCultureSoft = Color(0xFFECFEFF);
+
+/// 素材库沿用深色底：它现在只在「找今天要用的那条」时打开，
+/// 不需要和浅色的表单页保持一套皮肤。
+const Color kFeedBg = Color(0xFF0B0F17);
+const Color kFeedInk = Color(0xFFF8FAFC);
 
 /// 内置库：只在库表为空时落一次，对应导图里已经存在的聚焦维度。
 const List<Map<String, String>> kCultureBuiltinLibs = [
@@ -714,9 +722,10 @@ class CultureDb {
 
 /// 文化模块的入口。
 ///
-/// V5 起，首页不再是「推视频的流」，而是「节目单」：一屏只有一条事件，
-/// 由时间窗 + 电量 + 今日配额算出来。内容退到第二步——它是事件里的素材。
-/// 老的信息流还在，从右上角「全部内容」进。
+/// V5.1：视频流删掉了。首页只回答「现在干什么」——一屏一条事件，
+/// 由时间窗 + 电量 + 今日配额算出来。素材退到右上角「素材库」，
+/// 它只服务事件（比如「早上·学习」的第一步），不再自己抢注意力。
+/// 事件本身从「今天」或右上角「管理事件」进，可新建 / 改 / 删。
 class CulturePage extends StatelessWidget {
   final Database db;
   final int reloadToken;
@@ -726,8 +735,10 @@ class CulturePage extends StatelessWidget {
   Widget build(BuildContext context) => RoutineHomePage(
         key: ValueKey(reloadToken),
         db: db,
-        onOpenAll: () => Navigator.of(context).push(MaterialPageRoute(
-            builder: (_) => CultureFeedPage(db: db))),
+        onOpenShelf: () => Navigator.of(context).push(MaterialPageRoute(
+            builder: (_) => CultureShelfPage(db: db))),
+        onManage: () => Navigator.of(context).push(MaterialPageRoute(
+            builder: (_) => RoutineListPage(db: db))),
       );
 }
 
