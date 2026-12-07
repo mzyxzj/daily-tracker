@@ -904,8 +904,8 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
 
   // ---- 跳 App 的事件：主程序 + 配件架 ----
   //
-  // 上半屏还是「打开 App」，下半屏是这一个场景的配件：
-  // 地图在哪、今天刷什么、上次的配装截图。进游戏前扫一眼，卡住时切回来看。
+  // 上半屏贴顶是「打开 App」，下半屏贴底是这一个场景的配件。
+  // 贴底不是为了好看：拇指最短的那一段在下面，回来点工具时不用把手挪上去。
   Widget _openBody() {
     final r = widget.routine;
     return LayoutBuilder(builder: (context, box) {
@@ -914,99 +914,103 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
         child: ConstrainedBox(
           constraints: BoxConstraints(minHeight: box.maxHeight),
           child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(r.icon, style: const TextStyle(fontSize: 40)),
-              const SizedBox(height: 16),
-              Text(r.name,
-                  style: const TextStyle(
-                      fontSize: 26,
-                      fontWeight: FontWeight.w700,
-                      color: _kInk,
-                      letterSpacing: -0.5)),
-              const SizedBox(height: 12),
-              Text('到这就停：${r.endCondition}',
-                  style: const TextStyle(
-                      fontSize: 14, height: 1.6, color: _kAmber)),
-              const SizedBox(height: 6),
-              const Text('不用记账时长，玩完点一下就行',
-                  style: TextStyle(fontSize: 11, color: _kSub)),
-              const SizedBox(height: 26),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton(
-                  onPressed: _openTarget,
-                  style: FilledButton.styleFrom(
-                    backgroundColor: Colors.white,
-                    foregroundColor: Colors.black87,
-                    padding: const EdgeInsets.symmetric(vertical: 15),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12)),
-                  ),
-                  child: const Text('打开 App',
-                      style: TextStyle(
-                          fontSize: 14, fontWeight: FontWeight.w700)),
-                ),
-              ),
-              const SizedBox(height: 8),
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton(
-                  onPressed: () => setState(() => _finished = true),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: _kInk,
-                    side: const BorderSide(color: Colors.white24),
-                    padding: const EdgeInsets.symmetric(vertical: 15),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12)),
-                  ),
-                  child: const Text('做完了 / 到点了',
-                      style: TextStyle(fontSize: 13)),
-                ),
-              ),
-              if (_openStarted)
-                const Padding(
-                  padding: EdgeInsets.only(top: 14),
-                  child: Text('已经送你去 App 了，回来点上面那个就是',
-                      style: TextStyle(fontSize: 10.5, color: _kSub)),
-                ),
-              if (_tools.isNotEmpty) ...[
-                const SizedBox(height: 28),
-                _toolShelf(),
-              ] else
-                Padding(
-                  padding: const EdgeInsets.only(top: 20),
-                  child: GestureDetector(
-                    onTap: _openTools,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 11),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: Colors.white12),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const SizedBox(height: 24),
+                  Text(r.icon, style: const TextStyle(fontSize: 40)),
+                  const SizedBox(height: 16),
+                  Text(r.name,
+                      style: const TextStyle(
+                          fontSize: 26,
+                          fontWeight: FontWeight.w700,
+                          color: _kInk,
+                          letterSpacing: -0.5)),
+                  const SizedBox(height: 12),
+                  Text('到这就停：${r.endCondition}',
+                      style: const TextStyle(
+                          fontSize: 14, height: 1.6, color: _kAmber)),
+                  const SizedBox(height: 6),
+                  const Text('不用记账时长，玩完点一下就行',
+                      style: TextStyle(fontSize: 11, color: _kSub)),
+                  const SizedBox(height: 26),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton(
+                      onPressed: _openTarget,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: Colors.white,
+                        foregroundColor: Colors.black87,
+                        padding: const EdgeInsets.symmetric(vertical: 15),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12)),
                       ),
-                      child: const Row(children: [
-                        Icon(Icons.widgets_outlined,
-                            size: 15, color: _kSub),
-                        SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            '给它配个工具库：地图、攻略、今天要刷的',
-                            style: TextStyle(fontSize: 11, color: _kSub),
-                          ),
-                        ),
-                        Icon(Icons.chevron_right, size: 16, color: _kSub),
-                      ]),
+                      child: const Text('打开 App',
+                          style: TextStyle(
+                              fontSize: 14, fontWeight: FontWeight.w700)),
                     ),
                   ),
-                ),
-              const SizedBox(height: 24),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton(
+                      onPressed: () => setState(() => _finished = true),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: _kInk,
+                        side: const BorderSide(color: Colors.white24),
+                        padding: const EdgeInsets.symmetric(vertical: 15),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12)),
+                      ),
+                      child: const Text('做完了 / 到点了',
+                          style: TextStyle(fontSize: 13)),
+                    ),
+                  ),
+                  if (_openStarted)
+                    const Padding(
+                      padding: EdgeInsets.only(top: 14),
+                      child: Text('已经送你去 App 了，回来点上面那个就是',
+                          style: TextStyle(fontSize: 10.5, color: _kSub)),
+                    ),
+                ],
+              ),
+              Padding(
+                padding: const EdgeInsets.only(top: 24, bottom: 12),
+                child: _tools.isEmpty ? _toolHint() : _toolShelf(),
+              ),
             ],
           ),
         ),
       );
     });
+  }
+
+  /// 没配工具时不是空白，是一条能点的引导。
+  Widget _toolHint() {
+    return GestureDetector(
+      onTap: _openTools,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: Colors.white12),
+        ),
+        child: const Row(children: [
+          Icon(Icons.widgets_outlined, size: 15, color: _kSub),
+          SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '给它配个工具库：地图、攻略、今天要刷的',
+              style: TextStyle(fontSize: 11, color: _kSub),
+            ),
+          ),
+          Icon(Icons.chevron_right, size: 16, color: _kSub),
+        ]),
+      ),
+    );
   }
 
   Widget _toolShelf() {
@@ -1058,7 +1062,7 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
       borderRadius: BorderRadius.circular(11),
       onTap: () => _useTool(t),
       child: Container(
-        height: 54,
+        height: 58,
         padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
         decoration: BoxDecoration(
           color: _kCard,
@@ -1077,7 +1081,7 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                        fontSize: 11.5,
+                        fontSize: 12,
                         fontWeight: FontWeight.w600,
                         color: _kInk)),
                 const SizedBox(height: 2),
