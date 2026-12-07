@@ -39,14 +39,14 @@
 | `lib/culture_focus.dart` | 10,451 | `b2e5481b0fd4cd8f56ab68e904dbf520` |
 | `lib/culture_library.dart` | 47,824 | `06b985964e9b67750405c31f4c545203` |
 | `lib/culture_page.dart` | 54,577 | `768101b87b347b0d1418bdf5559af28a` |
-| `lib/culture_shelf.dart` | 15,160 | `d97aab2419c3c7ea809a0b12fddc7f77` |
+| `lib/culture_shelf.dart` | 16,231 | `6f8dd446c402143a8733e7edf93f774e` |
 | `lib/culture_techtree.dart` | 11,834 | `35eb78ffc982fcd9d06f24b021d86d69` |
 | `lib/deepseek_service.dart` | 12,063 | `8a4d9a670b3a9378ceeda3e3ba7d4210` |
 | `lib/deepseek_sheet.dart` | 72,621 | `ccd3d91379d101cfbbc0ada026a813e3` |
 | `lib/empire_assets.dart` | 897,977 | `61e06d9173a85e0dc101524597d8acc6` |
 | `lib/empire_data.dart` | 19,564 | `aaca4183f71cc53fce9777e9181e76c2` |
 | `lib/empire_page.dart` | 71,718 | `9bab00fac714fa2db5694fe15d00041d` |
-| `lib/main.dart` | 139,668 | `877f16045007966fabe10f5ae9471a96` |
+| `lib/main.dart` | 139,665 | `619667bfccd0266c99707b593b93e523` |
 | `lib/medical_page.dart` | 66,637 | `cac60111718de4e5939b357a29719d6c` |
 | `lib/native_clip.dart` | 7,430 | `0b36583f1fd34fff83a2e5020db0f2fa` |
 | `lib/pages_extra.dart` | 138,365 | `b0f000e5b91e1c8b3575c3cefb5712e6` |

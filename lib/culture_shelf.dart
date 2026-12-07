@@ -39,6 +39,7 @@ class _CultureShelfPageState extends State<CultureShelfPage> {
   Map<int, int> _unread = {};
   List _grades = [];
   int? _battery;
+  bool _clipOn = true;
   int _hiddenItems = 0;
   bool _loading = true;
 
@@ -76,6 +77,10 @@ class _CultureShelfPageState extends State<CultureShelfPage> {
       final grades =
           await db.query('culture_grades', orderBy: 'sort_order ASC, tier ASC');
       final batteryRaw = await CultureDb.getState(db, 'medical_battery_now');
+      var clipOn = true;
+      try {
+        clipOn = await CultureDb.isClipEnabled(db);
+      } catch (_) {}
       final visibleIds = {
         for (final l in libs) (l['id'] as num?)?.toInt() ?? 0
       };
@@ -92,6 +97,7 @@ class _CultureShelfPageState extends State<CultureShelfPage> {
         _unread = unread;
         _grades = grades;
         _battery = int.tryParse('${batteryRaw ?? ''}'.trim());
+        _clipOn = clipOn;
         _hiddenItems = hiddenItems;
         _loading = false;
       });
@@ -232,6 +238,15 @@ class _CultureShelfPageState extends State<CultureShelfPage> {
     }
   }
 
+  /// 关掉容易，打开也得有路——之前那个开关跟着视频流一起被删了。
+  Future<void> _toggleClip() async {
+    final next = !_clipOn;
+    await CultureDb.setClipEnabled(widget.db, next);
+    if (!mounted) return;
+    setState(() => _clipOn = next);
+    _snack(next ? '复制链接后切回来，会问你要不要收' : '不再自动问，粘链接仍可手动收');
+  }
+
   Future<void> _openHidden() async {
     await Navigator.of(context).push(MaterialPageRoute(
       builder: (_) => CultureHiddenLibsPage(db: widget.db, onChanged: _load),
@@ -262,6 +277,7 @@ class _CultureShelfPageState extends State<CultureShelfPage> {
               if (v == 'manual') _manual();
               if (v == 'sync') _syncTree();
               if (v == 'hidden') _openHidden();
+              if (v == 'clip') _toggleClip();
             },
             itemBuilder: (_) => [
               const PopupMenuItem(
@@ -272,6 +288,15 @@ class _CultureShelfPageState extends State<CultureShelfPage> {
                   value: 'sync',
                   child: Text('对一遍科技树',
                       style: TextStyle(fontSize: 13, color: _kInk))),
+              PopupMenuItem(
+                  value: 'clip',
+                  child: Row(children: [
+                    Icon(_clipOn ? Icons.content_paste : Icons.content_paste_off,
+                        size: 15, color: _kSub),
+                    const SizedBox(width: 10),
+                    Text(_clipOn ? '剪贴板识别：开' : '剪贴板识别：关',
+                        style: const TextStyle(fontSize: 13, color: _kInk)),
+                  ])),
               if (_hidden.isNotEmpty)
                 const PopupMenuItem(
                     value: 'hidden',
