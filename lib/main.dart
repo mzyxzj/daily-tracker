@@ -5,16 +5,21 @@ import 'dart:math' as math;
 import 'package:archive/archive_io.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
-import 'package:share_plus/share_plus.dart';
 import 'package:sqflite/sqflite.dart';
 import 'pages_extra.dart';
 import 'deepseek_sheet.dart';
 import 'empire_page.dart';
+import 'culture_page.dart';
+import 'routine.dart';
+import 'culture_techtree.dart';
+import 'medical_page.dart';
+import 'content_fetch.dart';
+import 'content_intake.dart';
+import 'native_clip.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -61,7 +66,7 @@ class AppDatabase {
     final dir = await getApplicationDocumentsDirectory();
     return openDatabase(
       p.join(dir.path, 'daily_tracker.db'),
-      version: 9,
+      version: 20,
       onCreate: (db, v) async {
         await db.execute('CREATE TABLE status_items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, type TEXT NOT NULL, allow_inherit INTEGER DEFAULT 1, sort_order INTEGER DEFAULT 0)');
         await db.execute('CREATE TABLE status_records (id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, date TEXT NOT NULL, value TEXT DEFAULT "", UNIQUE(item_id, date))');
@@ -74,8 +79,49 @@ class AppDatabase {
         await db.execute('CREATE TABLE mindmaps (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, root_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)');
         await db.execute('CREATE TABLE ui_states (state_key TEXT PRIMARY KEY, state_val TEXT NOT NULL)');
         await db.execute("CREATE TABLE focus_items (id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, title TEXT NOT NULL, next_step TEXT DEFAULT '', done_criteria TEXT DEFAULT '', multiplier REAL DEFAULT 1.0, done INTEGER DEFAULT 0, note TEXT DEFAULT '', rolled INTEGER DEFAULT 0, sort_order INTEGER DEFAULT 0, created_at TEXT NOT NULL)");
+        await db.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_focus_unique ON focus_items(date, title, next_step)');
+        await CultureDb.ensureTables(db);
+        await MedicalDb.ensureTables(db);
+        await RoutineDb.ensureTables(db);
+        await RoutineDb.seed(db);
       },
       onUpgrade: (db, oldV, newV) async {
+        if (oldV.compareTo(20) == -1) {
+          // v20：事件下面挂工具库——链接 / 文本 / 别的 App / 图片。
+          try { await RoutineDb.ensureTables(db); } catch (_) {}
+        }
+        if (oldV.compareTo(19) == -1) {
+          // v19：事件能「选 App」打开——多存一个给人看的名字。
+          try { await RoutineDb.ensureTables(db); } catch (_) {}
+        }
+        if (oldV.compareTo(18) == -1) {
+          // v18：事件可编辑——停用开关 + 2 分钟版脚本。
+          try {
+            await RoutineDb.ensureTables(db);
+            await RoutineDb.fillQuickDefaults(db);
+          } catch (_) {}
+        }
+        if (oldV.compareTo(17) == -1) {
+          // v17：文化从「推视频」改成「推事件」——事件、版本、执行记录三张表。
+          try { await RoutineDb.ensureTables(db); await RoutineDb.seed(db); } catch (_) {}
+        }
+        if (oldV.compareTo(16) == -1) {
+          // v16：库要挂到「科技树」上——补 hidden / tree_key 两列。
+          try { await CultureDb.ensureTables(db); } catch (_) {}
+        }
+        if (oldV.compareTo(15) == -1) {
+          // v15：内置播放器「取正文」要落一列 content_text。
+          try { await CultureDb.ensureTables(db); } catch (_) {}
+        }
+        if (oldV.compareTo(14) == -1) {
+          // v14：内容引进要存封面/作者/分级标签，老库补 4 列。
+          try { await CultureDb.ensureTables(db); } catch (_) {}
+        }
+        if (oldV.compareTo(13) == -1) {
+          // 分级从医疗搬到文化：ensureTables 会把旧 medical_grades 原样迁到 culture_grades，
+          // 用户之前改过的档位文案不会丢。
+          try { await CultureDb.ensureTables(db); } catch (_) {}
+        }
         if (oldV.compareTo(2) == -1) {
           try { await db.execute("ALTER TABLE schedule_items ADD COLUMN plan_info TEXT DEFAULT ''"); } catch (_) {}
         }
@@ -102,6 +148,18 @@ class AppDatabase {
         if (oldV.compareTo(9) == -1) {
           try { await db.execute("CREATE TABLE IF NOT EXISTS focus_items (id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, title TEXT NOT NULL, next_step TEXT DEFAULT '', done_criteria TEXT DEFAULT '', multiplier REAL DEFAULT 1.0, done INTEGER DEFAULT 0, note TEXT DEFAULT '', rolled INTEGER DEFAULT 0, sort_order INTEGER DEFAULT 0, created_at TEXT NOT NULL)"); } catch (_) {}
         }
+        if (oldV.compareTo(12) == -1) {
+          try { await MedicalDb.ensureTables(db); } catch (_) {}
+        }
+        if (oldV.compareTo(11) == -1) {
+          try { await CultureDb.ensureTables(db); } catch (_) {}
+        }
+        if (oldV.compareTo(10) == -1) {
+          // 老库里可能已经有重复的聚焦条目（旧版每次重建 FutureBuilder 都会并发跑一次
+          // 「顺延」，几条并发同时判断「不存在」就各插一条）。这里先按
+          // (日期, 维度, 下一步) 去重，再加唯一索引，从库层面堵死重复。
+          try { await dedupeFocusItems(db); } catch (_) {}
+        }
       },
     );
   }
@@ -121,6 +179,45 @@ class AppDatabase {
       await activeDb.insert('ui_states', {'state_key': key, 'state_val': val}, conflictAlgorithm: ConflictAlgorithm.replace);
     } catch (_) {}
     return null;
+  }
+
+  /// 合并同一天里「维度 + 下一步」完全相同的聚焦条目，并给表加唯一索引。
+  /// 旧版并发顺延会插出多条一样的；升级时跑一次，也供以后手动清理用。
+  /// 返回被删掉的重复条数。
+  static Future<int> dedupeFocusItems(Database db) async {
+    await db.execute("UPDATE focus_items SET next_step = '' WHERE next_step IS NULL");
+    final rows = await db.query('focus_items',
+        orderBy: 'date ASC, title ASC, next_step ASC, done DESC, id ASC');
+    final Map<String, int> kept = <String, int>{};
+    int removed = 0;
+    for (final r in rows) {
+      final key = '${r['date']}\u0001${r['title']}\u0001${r['next_step'] ?? ''}';
+      final int id = r['id'] as int;
+      final int? keptId = kept[key];
+      if (keptId == null) {
+        kept[key] = id;
+        continue;
+      }
+      // 合并：重复行里更长的备注、已勾选状态，带到保留行上
+      final String dupNote = (r['note'] ?? '').toString().trim();
+      if (dupNote.isNotEmpty) {
+        final cur =
+            await db.query('focus_items', where: 'id = ?', whereArgs: [keptId]);
+        final String curNote =
+            cur.isEmpty ? '' : (cur.first['note'] ?? '').toString().trim();
+        if (dupNote.length > curNote.length) {
+          await db.update('focus_items', {'note': dupNote, 'done': r['done'] ?? 0},
+              where: 'id = ?', whereArgs: [keptId]);
+        }
+      }
+      await db.delete('focus_items', where: 'id = ?', whereArgs: [id]);
+      removed++;
+    }
+    try {
+      await db.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_focus_unique '
+          'ON focus_items(date, title, next_step)');
+    } catch (_) {}
+    return removed;
   }
 
   /// 战略聚焦：把勾选完成信号聚合成帝国模块可直接读取的键，写入 ui_states。
@@ -321,9 +418,160 @@ class MainShell extends StatefulWidget {
   State createState() => _MainShellState();
 }
 
-class _MainShellState extends State<MainShell> {
+class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   int _idx = 2;
   int _empireTick = 0;
+  int _cultureTick = 0;
+
+  ClipboardIntakeWatcher? _clip;
+  ParsedShare? _pending;
+  bool _intakeOpen = false;
+  Timer? _pendingTimer;
+
+  StreamSubscription<String>? _nativeSub;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _clip = ClipboardIntakeWatcher(db: widget.db, onFound: _onShareFound);
+    _clip!.start();
+    _wireNative();
+  }
+
+  /// 两条路一起用：
+  ///   - 原生无障碍服务：复制那一刻就弹悬浮窗，点「整理」把链接带进 App；
+  ///   - Flutter 侧前台读取：没开无障碍权限时的兜底（切回 App 时读一次）。
+  Future<void> _wireNative() async {
+    // 冷启动：悬浮窗点「整理」带进来的链接。
+    try {
+      final initial = await NativeClip.getInitial();
+      if (initial.isNotEmpty) {
+        final share = parseShareText(initial);
+        if (!share.isEmpty) _onShareFound(share);
+      }
+    } catch (_) {}
+    // 运行中：服务读到新链接时推过来。
+    try {
+      _nativeSub = NativeClip.events.listen((text) {
+        if (text.isEmpty) return;
+        final share = parseShareText(text);
+        if (!share.isEmpty) _onShareFound(share);
+      });
+    } catch (_) {}
+    // 盲弹（系统不让服务读剪贴板）时，正文要等 Activity 拿到焦点才读到，
+    // 这个时间点可能晚于上面的 getInitial，所以补取一次。
+    Future.delayed(const Duration(milliseconds: 700), () async {
+      if (!mounted) return;
+      final late = await NativeClip.getInitial();
+      if (late.isEmpty) return;
+      final share = parseShareText(late);
+      if (!share.isEmpty) _onShareFound(share);
+    });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _pendingTimer?.cancel();
+    _nativeSub?.cancel();
+    _clip?.stop();
+    super.dispose();
+  }
+
+  /// 只在前台轮询：后台读剪贴板既没意义，也会被系统拦。
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _clip?.start();
+      _clip?.checkNow();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      _clip?.stop();
+    }
+  }
+
+  void _onShareFound(ParsedShare share) {
+    if (!mounted || _intakeOpen) return;
+    _pendingTimer?.cancel();
+    setState(() => _pending = share);
+    _pendingTimer = Timer(const Duration(seconds: 18), () {
+      if (mounted && _pending?.url == share.url) setState(() => _pending = null);
+    });
+  }
+
+  Future<void> _dismissPending() async {
+    final share = _pending;
+    _pendingTimer?.cancel();
+    setState(() => _pending = null);
+    if (share != null) await CultureDb.addSeenUrl(widget.db, share.url);
+  }
+
+  Future<void> _muteClip() async {
+    await CultureDb.setClipEnabled(widget.db, false);
+    _pendingTimer?.cancel();
+    if (!mounted) return;
+    setState(() => _pending = null);
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      content: Text('已关闭剪贴板自动识别，可在「素材库」右上角菜单重新打开',
+          style: TextStyle(fontSize: 12.5)),
+      duration: Duration(seconds: 3),
+    ));
+  }
+
+  Future<void> _importPending() async {
+    final share = _pending;
+    if (share == null || _intakeOpen) return;
+    _intakeOpen = true;
+    _pendingTimer?.cancel();
+    setState(() => _pending = null);
+    try {
+      final db = await AppDatabase.instance.database;
+      // 导入只认科技树上的库：先收敛一次，别再让内容落进「其他」。
+      try {
+        await syncLibrariesToTechTree(db);
+      } catch (_) {}
+      final libs = await db.query('culture_libraries',
+          where: 'hidden = 0', orderBy: 'sort_order ASC, id ASC');
+      if (libs.isEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('规划里还没有「科技树」节点，先建好再引进',
+                style: TextStyle(fontSize: 12.5)),
+            duration: Duration(seconds: 3),
+          ));
+        }
+        return;
+      }
+      final grades = await db.query('culture_grades',
+          orderBy: 'sort_order ASC, tier ASC, id ASC');
+      final batteryRaw =
+          await AppDatabase.getUiState(db, 'medical_battery_now');
+      if (!mounted) return;
+      final ok = await showModalBottomSheet<bool>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Colors.transparent,
+        builder: (_) => ContentIntakeSheet(
+          db: db,
+          share: share,
+          libs: libs,
+          grades: grades,
+          battery: int.tryParse('${batteryRaw ?? ''}'.trim()),
+        ),
+      );
+      _clip?.remember(share.url);
+      if (ok == true && mounted) {
+        setState(() {
+          _idx = 5;
+          _cultureTick++;
+        });
+      }
+    } finally {
+      _intakeOpen = false;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return FutureBuilder(
@@ -336,16 +584,36 @@ class _MainShellState extends State<MainShell> {
           TodayPage(db: activeDb),
           EmpirePage(db: activeDb, reloadToken: _empireTick),
           PlanPage(db: activeDb),
+          CulturePage(db: activeDb, reloadToken: _cultureTick),
+          MedicalPage(db: activeDb),
         ];
         return Scaffold(
-          body: pages[_idx],
+          body: Stack(children: [
+            pages[_idx],
+            if (_pending != null)
+              Positioned(
+                left: 10,
+                right: 10,
+                top: MediaQuery.of(context).padding.top + 56,
+                child: IntakeBanner(
+                  share: _pending!,
+                  onImport: _importPending,
+                  onDismiss: _dismissPending,
+                  onMute: _muteClip,
+                ),
+              ),
+          ]),
           bottomNavigationBar: NavigationBar(
             height: 62,
             selectedIndex: _idx,
-            onDestinationSelected: (i) => setState(() {
-              _idx = i;
-              if (i == 3) _empireTick++;
-            }),
+            onDestinationSelected: (i) {
+              setState(() {
+                _idx = i;
+                if (i == 3) _empireTick++;
+              });
+              // 点开文化时顺手查一次剪贴板：用户可能刚在别的 App 复制完就切过来。
+              if (i == 5) _clip?.checkNow();
+            },
             destinations: const [
               NavigationDestination(icon: Icon(Icons.search), label: '查找'),
               NavigationDestination(icon: Icon(Icons.home_outlined), label: '家庭'),
@@ -355,6 +623,14 @@ class _MainShellState extends State<MainShell> {
                   selectedIcon: Icon(Icons.account_balance),
                   label: '帝国'),
               NavigationDestination(icon: Icon(Icons.account_tree_outlined), label: '规划'),
+              NavigationDestination(
+                  icon: Icon(Icons.event_note_outlined),
+                  selectedIcon: Icon(Icons.event_note),
+                  label: '文化'),
+              NavigationDestination(
+                  icon: Icon(Icons.medical_services_outlined),
+                  selectedIcon: Icon(Icons.medical_services),
+                  label: '医疗'),
             ],
           ),
         );
@@ -380,6 +656,8 @@ class _TodayPageState extends State<TodayPage> {
   bool _foldSchedSection = false;
   bool _foldFocusSection = false;
   bool _uiLoaded = false;
+  Future? _loadingFuture;
+  String? _loadingDate;
   List _sectionOrder = ['summary', 'status', 'focus', 'schedule'];
 
   int? _hoverSchedTargetId;
@@ -435,7 +713,28 @@ class _TodayPageState extends State<TodayPage> {
     return null;
   }
 
-  Future _load() async {
+  /// FutureBuilder 每次 build 都会调一次 _load；以前是各跑各的，几条并发同时
+  /// 判断「昨天这条还没顺延」就各插一条，于是同一条聚焦会重复出现。
+  /// 同一日期的加载在飞时复用同一个 Future，顺延逻辑再也不会并发执行。
+  Future _load() {
+    final cached = _loadingFuture;
+    if (cached != null && _loadingDate == _date) return cached;
+    late Future f;
+    void clear() {
+      if (identical(_loadingFuture, f)) {
+        _loadingFuture = null;
+        _loadingDate = null;
+      }
+    }
+
+    f = _loadInner();
+    _loadingFuture = f;
+    _loadingDate = _date;
+    f.then((_) => clear(), onError: (Object e, StackTrace s) => clear());
+    return f;
+  }
+
+  Future _loadInner() async {
     if (!_uiLoaded) await _restoreTodayUiState();
     final Database db = await AppDatabase.instance.database;
     final items = List.from(
@@ -495,26 +794,37 @@ class _TodayPageState extends State<TodayPage> {
           where: 'date < ? AND done = 0 AND rolled = 0', whereArgs: [_date],
           orderBy: 'date ASC, sort_order ASC, id ASC');
       for (final r in pending) {
+        final int id = r['id'] as int;
+        final String title = '${r['title'] ?? ''}';
+        final String step = '${r['next_step'] ?? ''}';
+        // 去重键改成「维度 + 下一步」：同一维度下可能有多个不同下一步，旧逻辑只看
+        // 标题会把它们误判成同一条而丢掉。同时插入用 ignore，配合唯一索引，
+        // 多路 _load 并发时最多只会落一条。
         final same = await db.query('focus_items',
-            where: 'date = ? AND title = ?', whereArgs: [_date, r['title']]);
-        if (same.isNotEmpty) continue;
-        final cnt = await db.query('focus_items', where: 'date = ?', whereArgs: [_date]);
-        await db.insert('focus_items', {
-          'date': _date,
-          'title': r['title'],
-          'next_step': r['next_step'],
-          'done_criteria': r['done_criteria'],
-          'multiplier': r['multiplier'],
-          'done': 0,
-          'note': '',
-          'rolled': 0,
-          'sort_order': cnt.length,
-          'created_at': DateTime.now().toIso8601String(),
-        });
-      }
-      for (final r in pending) {
+            where: 'date = ? AND title = ? AND next_step = ?',
+            whereArgs: [_date, title, step]);
+        if (same.isEmpty) {
+          final cnt = await db.query('focus_items', where: 'date = ?', whereArgs: [_date]);
+          await db.insert(
+            'focus_items',
+            {
+              'date': _date,
+              'title': title,
+              'next_step': step,
+              'done_criteria': r['done_criteria'],
+              'multiplier': r['multiplier'],
+              'done': 0,
+              'note': '',
+              'rolled': 0,
+              'sort_order': cnt.length,
+              'created_at': DateTime.now().toIso8601String(),
+            },
+            conflictAlgorithm: ConflictAlgorithm.ignore,
+          );
+        }
+        // 处理完一条立刻标记，缩小并发窗口
         await db.update('focus_items', {'rolled': 1},
-            where: 'id = ?', whereArgs: [r['id'] as int]);
+            where: 'id = ?', whereArgs: [id]);
       }
     }
     final focusRows = List.from(await db.query('focus_items',
@@ -866,7 +1176,7 @@ class _TodayPageState extends State<TodayPage> {
             }
           } else {
             currentField = matchedField;
-            if (remainder.isNotEmpty) addTextLine(currentDate, currentField!, remainder);
+            if (remainder.isNotEmpty) addTextLine(currentDate, currentField, remainder);
           }
         } else {
           final targetField = currentField ?? '状态与异状';
@@ -1494,19 +1804,43 @@ class _TodayPageState extends State<TodayPage> {
     final String title = dim.isEmpty ? '未分类' : dim;
     final db = await AppDatabase.instance.database;
     if (existing == null) {
-      final cnt = await db.query('focus_items', where: 'date = ?', whereArgs: [_date]);
-      await db.insert('focus_items', {
-        'date': _date,
-        'title': title,
-        'next_step': step,
-        'done_criteria': critCtrl.text.trim(),
-        'multiplier': mul,
-        'done': 0,
-        'note': '',
-        'rolled': 0,
-        'sort_order': cnt.length,
-        'created_at': DateTime.now().toIso8601String(),
-      });
+      final same = await db.query('focus_items',
+          where: 'date = ? AND title = ? AND next_step = ?',
+          whereArgs: [_date, title, step]);
+      if (same.isNotEmpty) {
+        // 同一天、同维度、同一步已经存在：合并到原条目，不再落第二条
+        await db.update(
+            'focus_items',
+            {
+              'done_criteria': critCtrl.text.trim(),
+              'multiplier': mul,
+            },
+            where: 'id = ?',
+            whereArgs: [same.first['id'] as int]);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('这条「下一步」已经存在，已合并为一条')),
+          );
+        }
+      } else {
+        final cnt = await db.query('focus_items', where: 'date = ?', whereArgs: [_date]);
+        await db.insert(
+          'focus_items',
+          {
+            'date': _date,
+            'title': title,
+            'next_step': step,
+            'done_criteria': critCtrl.text.trim(),
+            'multiplier': mul,
+            'done': 0,
+            'note': '',
+            'rolled': 0,
+            'sort_order': cnt.length,
+            'created_at': DateTime.now().toIso8601String(),
+          },
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+      }
     } else {
       await db.update('focus_items', {
         'title': title,

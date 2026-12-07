@@ -1,0 +1,1138 @@
+// 工具库的管理面。
+//
+// 执行页只负责「点开」，这里负责「攒」：加链接、贴一段规划、挂另一个 App、存张图。
+// 每条事件各有一份，但同一个工具不必录两遍——右上角可以从别的事件搬过来。
+//
+// 这一页刻意不做拖拽排序：排序交给使用次数，人只需要负责往里放东西。
+
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:sqflite/sqflite.dart';
+
+import 'app_picker.dart';
+import 'app_update.dart';
+import 'routine.dart';
+import 'routine_tool.dart';
+
+const Color _kBg = Color(0xFF0B0F17);
+const Color _kInk = Color(0xFFF8FAFC);
+const Color _kSub = Color(0xFF94A3B8);
+const Color _kCard = Color(0xFF151B26);
+const Color _kLine = Color(0xFF243044);
+const Color _kAmber = Color(0xFFFBBF24);
+const Color _kGreen = Color(0xFF4ADE80);
+const Color _kBlue = Color(0xFF7DD3FC);
+const Color _kRed = Color(0xFFF87171);
+
+/// 「游戏·蓝色星原」→「蓝色星原」。搜攻略时前面那截是噪音。
+String toolKeywordOf(String routineName) {
+  final parts = routineName.split('·');
+  var s = parts.last.trim();
+  if (s.isEmpty) s = routineName.trim();
+  return s;
+}
+
+/// 空库时最省事的一步：拿事件名去 B 站搜一次，链接直接落进来。
+/// 不硬编码任何 wiki 域名——那些站会挂、会换，搜索框不会。
+String toolSearchUrl(String routineName) {
+  final q = Uri.encodeQueryComponent('${toolKeywordOf(routineName)} 攻略');
+  return 'https://search.bilibili.com/all?keyword=$q';
+}
+
+class RoutineToolsPage extends StatefulWidget {
+  final Database db;
+  final int routineId;
+  final String routineName;
+  final DateTime? now; // 测试注入，别让「3 天前」跟着真实日期漂
+  const RoutineToolsPage({
+    super.key,
+    required this.db,
+    required this.routineId,
+    required this.routineName,
+    this.now,
+  });
+
+  @override
+  State<RoutineToolsPage> createState() => _RoutineToolsPageState();
+}
+
+class _RoutineToolsPageState extends State<RoutineToolsPage> {
+  List<RoutineTool> _tools = [];
+  bool _loading = true;
+  bool _staleOpen = false;
+
+  DateTime get _now => widget.now ?? DateTime.now();
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final list = await ToolDb.list(widget.db, widget.routineId);
+      if (!mounted) return;
+      setState(() {
+        _tools = list;
+        _loading = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _refresh() async {
+    final list = await ToolDb.list(widget.db, widget.routineId);
+    if (mounted) setState(() => _tools = list);
+  }
+
+  // ---------- 加 ----------
+
+  Future<void> _addSheet() async {
+    final pick = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: _kCard,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const SizedBox(height: 10),
+          Container(
+            width: 36,
+            height: 3,
+            decoration: BoxDecoration(
+              color: Colors.white24,
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+          const SizedBox(height: 14),
+          _sheetItem(ctx, 'link', '🔗', '网页链接',
+              '地图工具、wiki、攻略站，粘进来就能点'),
+          _sheetItem(ctx, 'note', '📝', '一段文本',
+              '今天要刷什么、配装思路，只读不编辑'),
+          _sheetItem(ctx, 'app', '📱', '另一个 App',
+              '从装了的应用里选，当作辅助程序'),
+          _sheetItem(ctx, 'image', '🖼', '图片', '地图截图、路线图，存在本地'),
+          _sheetItem(ctx, 'search', '🔍', '按名字搜攻略',
+              '用「${toolKeywordOf(widget.routineName)}」生成一条搜索链接'),
+          const SizedBox(height: 8),
+        ]),
+      ),
+    );
+    if (!mounted || pick == null) return;
+    switch (pick) {
+      case 'link':
+        await _addLink();
+        break;
+      case 'note':
+        await _addNote();
+        break;
+      case 'app':
+        await _addApp();
+        break;
+      case 'image':
+        await _addImage();
+        break;
+      case 'search':
+        await _addSearch();
+        break;
+    }
+  }
+
+  Widget _sheetItem(
+      BuildContext ctx, String value, String icon, String title, String sub) {
+    return InkWell(
+      onTap: () => Navigator.of(ctx).pop(value),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
+        child: Row(children: [
+          Text(icon, style: const TextStyle(fontSize: 20)),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title,
+                      style: const TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: _kInk)),
+                  const SizedBox(height: 2),
+                  Text(sub,
+                      style: const TextStyle(fontSize: 10.5, color: _kSub)),
+                ]),
+          ),
+        ]),
+      ),
+    );
+  }
+
+  Future<void> _addLink() async {
+    final title = TextEditingController();
+    final url = TextEditingController();
+    // 剪贴板里已经是链接，就别让人再粘一次。
+    try {
+      final clip = await Clipboard.getData(Clipboard.kTextPlain);
+      final t = (clip?.text ?? '').trim();
+      if (t.startsWith('http://') || t.startsWith('https://')) url.text = t;
+    } catch (_) {}
+
+    if (!mounted) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: _kCard,
+        title: const Text('加一个链接', style: TextStyle(fontSize: 15)),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          _field(title, '名字，比如：互动地图'),
+          const SizedBox(height: 10),
+          _field(url, 'https://…', lines: 2),
+        ]),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('算了', style: TextStyle(color: _kSub))),
+          TextButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('加进去', style: TextStyle(color: _kGreen))),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    var u = url.text.trim();
+    if (u.isEmpty) return;
+    if (!u.contains('://')) u = 'https://$u';
+    await ToolDb.add(
+      widget.db,
+      routineId: widget.routineId,
+      kind: kToolUrl,
+      title: title.text.trim().isEmpty ? RoutineTool.hostOf(u) : title.text,
+      target: u,
+    );
+    await _refresh();
+  }
+
+  Future<void> _addNote() async {
+    if (!mounted) return;
+    final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(
+      builder: (_) => ToolNoteEditPage(
+        title: '一段文本',
+        initial: '',
+        onSave: (text) async {
+          final first = text.trim().split('\n').first.trim();
+          await ToolDb.add(
+            widget.db,
+            routineId: widget.routineId,
+            kind: kToolNote,
+            title: first.isEmpty
+                ? '没标题的一段'
+                : (first.length > 20 ? '${first.substring(0, 20)}…' : first),
+            target: text,
+          );
+        },
+      ),
+    ));
+    if (ok == true) await _refresh();
+  }
+
+  Future<void> _addApp() async {
+    final app = await Navigator.of(context).push<InstalledApp>(
+      MaterialPageRoute(builder: (_) => const AppPickerPage()),
+    );
+    if (app == null || !mounted) return;
+    await ToolDb.add(
+      widget.db,
+      routineId: widget.routineId,
+      kind: kToolApp,
+      title: app.name,
+      target: app.package,
+      note: app.package,
+    );
+    await _refresh();
+  }
+
+  Future<void> _addImage() async {
+    try {
+      final x = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 2000,
+        imageQuality: 88,
+      );
+      if (x == null) return;
+      final kept = await ToolImages.keep(x.path);
+      await ToolDb.add(
+        widget.db,
+        routineId: widget.routineId,
+        kind: kToolImage,
+        title: '图 · ${_now.month}/${_now.day}',
+        target: kept,
+      );
+      await _refresh();
+    } catch (_) {
+      _toast('读不到这张图，换一张试试');
+    }
+  }
+
+  Future<void> _addSearch() async {
+    final url = toolSearchUrl(widget.routineName);
+    await ToolDb.add(
+      widget.db,
+      routineId: widget.routineId,
+      kind: kToolUrl,
+      title: '${toolKeywordOf(widget.routineName)} 攻略',
+      target: url,
+      note: 'bilibili 搜索',
+    );
+    await _refresh();
+  }
+
+  // ---------- 改 / 删 ----------
+
+  Future<void> _menuFor(RoutineTool t) async {
+    final act = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: _kCard,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const SizedBox(height: 8),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 10, 20, 6),
+            child: Row(children: [
+              Text(toolKindIcon(t.kind),
+                  style: const TextStyle(fontSize: 18)),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(t.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: _kInk)),
+              ),
+            ]),
+          ),
+          _menuItem(ctx, 'edit', '改一下', Icons.edit_outlined),
+          _menuItem(ctx, 'pin', t.pinned ? '取消钉住' : '钉在最前面',
+              Icons.push_pin_outlined),
+          _menuItem(ctx, 'copy', '复制到别的事件', Icons.copy_all_outlined),
+          _menuItem(ctx, 'del', '删掉', Icons.delete_outline, danger: true),
+          const SizedBox(height: 6),
+        ]),
+      ),
+    );
+    if (!mounted || act == null) return;
+    switch (act) {
+      case 'edit':
+        await _editTool(t);
+        break;
+      case 'pin':
+        await ToolDb.setPinned(widget.db, t.id, !t.pinned);
+        await _refresh();
+        break;
+      case 'copy':
+        await _copyOne(t);
+        break;
+      case 'del':
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            backgroundColor: _kCard,
+            title: const Text('删掉这个工具？', style: TextStyle(fontSize: 15)),
+            content: Text('「${t.title}」会从这条事件里移走，别的事件不受影响。',
+                style: const TextStyle(fontSize: 12, height: 1.6, color: _kSub)),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(false),
+                  child: const Text('留着', style: TextStyle(color: _kSub))),
+              TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(true),
+                  child: const Text('删', style: TextStyle(color: _kRed))),
+            ],
+          ),
+        );
+        if (ok == true) {
+          await ToolDb.remove(widget.db, t.id);
+          await _refresh();
+        }
+        break;
+    }
+  }
+
+  Widget _menuItem(BuildContext ctx, String value, String label, IconData icon,
+      {bool danger = false}) {
+    return InkWell(
+      onTap: () => Navigator.of(ctx).pop(value),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 13),
+        child: Row(children: [
+          Icon(icon, size: 17, color: danger ? _kRed : _kSub),
+          const SizedBox(width: 12),
+          Text(label,
+              style: TextStyle(fontSize: 13, color: danger ? _kRed : _kInk)),
+        ]),
+      ),
+    );
+  }
+
+  Future<void> _editTool(RoutineTool t) async {
+    if (t.isNote) {
+      final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(
+        builder: (_) => ToolNoteEditPage(
+          title: '改这一段',
+          initial: t.target,
+          onSave: (text) async {
+            final first = text.trim().split('\n').first.trim();
+            await ToolDb.update(
+              widget.db,
+              t.id,
+              title: first.length > 20 ? '${first.substring(0, 20)}…' : first,
+              target: text,
+            );
+          },
+        ),
+      ));
+      if (ok == true) await _refresh();
+      return;
+    }
+    if (t.isImage) {
+      await Navigator.of(context).push(MaterialPageRoute(
+          builder: (_) => ToolImageViewer(path: t.target, title: t.title)));
+      return;
+    }
+    // 链接 / App：改名字，链接顺手也能改。
+    final title = TextEditingController(text: t.title);
+    final target = TextEditingController(
+        text: t.isUrl ? t.target : '');
+    if (!mounted) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: _kCard,
+        title: const Text('改一下', style: TextStyle(fontSize: 15)),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          _field(title, '名字'),
+          if (t.isUrl) ...[
+            const SizedBox(height: 10),
+            _field(target, 'https://…', lines: 2),
+          ],
+          if (t.isApp) ...[
+            const SizedBox(height: 10),
+            Text(t.target,
+                style: const TextStyle(fontSize: 10.5, color: _kSub)),
+            const SizedBox(height: 6),
+            TextButton(
+              onPressed: () async {
+                Navigator.of(ctx).pop(false);
+                await _repointApp(t);
+              },
+              child: const Text('换成别的 App',
+                  style: TextStyle(fontSize: 12, color: _kBlue)),
+            ),
+          ],
+        ]),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('算了', style: TextStyle(color: _kSub))),
+          TextButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('存', style: TextStyle(color: _kGreen))),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await ToolDb.update(
+      widget.db,
+      t.id,
+      title: title.text,
+      target: t.isUrl ? target.text.trim() : null,
+    );
+    await _refresh();
+  }
+
+  Future<void> _repointApp(RoutineTool t) async {
+    final app = await Navigator.of(context).push<InstalledApp>(
+      MaterialPageRoute(builder: (_) => const AppPickerPage()),
+    );
+    if (app == null || !mounted) return;
+    await ToolDb.update(widget.db, t.id,
+        title: app.name, target: app.package, note: app.package);
+    await _refresh();
+  }
+
+  Future<void> _copyOne(RoutineTool t) async {
+    final target = await _pickRoutine(exclude: widget.routineId, title: '复制到哪条事件？');
+    if (target == null || !mounted) return;
+    await ToolDb.copyTo(widget.db, ids: [t.id], toRoutine: target.id);
+    _toast('已经放到「${target.name}」里了');
+  }
+
+  /// 从别的事件整批搬：先选源事件，再勾工具。
+  Future<void> _copyIn() async {
+    final src = await _pickRoutine(exclude: widget.routineId, title: '从哪条事件搬？');
+    if (src == null || !mounted) return;
+    final tools = await ToolDb.list(widget.db, src.id);
+    if (!mounted) return;
+    if (tools.isEmpty) {
+      _toast('「${src.name}」还没有工具');
+      return;
+    }
+    final picked = await showModalBottomSheet<List<int>>(
+      context: context,
+      backgroundColor: _kCard,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) => _ToolPickSheet(tools: tools, sourceName: src.name),
+    );
+    if (picked == null || picked.isEmpty || !mounted) return;
+    final n = await ToolDb.copyTo(widget.db,
+        ids: picked, toRoutine: widget.routineId);
+    await _refresh();
+    _toast('搬过来 $n 个');
+  }
+
+  Future<RoutineDef?> _pickRoutine(
+      {required int exclude, required String title}) async {
+    final all = await RoutineDb.load(widget.db);
+    final list = all.where((r) => r.id != exclude).toList();
+    if (!mounted) return null;
+    if (list.isEmpty) {
+      _toast('只有这一条事件，没得搬');
+      return null;
+    }
+    return showModalBottomSheet<RoutineDef>(
+      context: context,
+      backgroundColor: _kCard,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 18, 20, 10),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(title,
+                  style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: _kInk)),
+            ),
+          ),
+          Flexible(
+            child: ListView(shrinkWrap: true, children: [
+              for (final r in list)
+                InkWell(
+                  onTap: () => Navigator.of(ctx).pop(r),
+                  child: Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 20, vertical: 13),
+                    child: Row(children: [
+                      Text(r.icon, style: const TextStyle(fontSize: 17)),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(r.name,
+                            style: const TextStyle(
+                                fontSize: 13, color: _kInk)),
+                      ),
+                    ]),
+                  ),
+                ),
+            ]),
+          ),
+          const SizedBox(height: 10),
+        ]),
+      ),
+    );
+  }
+
+  // ---------- 打开 ----------
+
+  Future<void> _use(RoutineTool t) async {
+    switch (t.kind) {
+      case kToolUrl:
+        final ok = await AppNative.openUrl(t.target);
+        if (!ok) {
+          _toast('这个链接打不开，可能是域名变了');
+          return;
+        }
+        break;
+      case kToolApp:
+        final ok = await AppNative.openApp(t.target);
+        if (!ok) {
+          _toast('这个 App 好像卸了，换一个吧');
+          return;
+        }
+        break;
+      case kToolNote:
+        await Navigator.of(context).push(MaterialPageRoute(
+            builder: (_) => ToolNoteReadPage(tool: t, routineName: widget.routineName)));
+        break;
+      case kToolImage:
+        await Navigator.of(context).push(MaterialPageRoute(
+            builder: (_) => ToolImageViewer(path: t.target, title: t.title)));
+        break;
+    }
+    await ToolDb.touch(widget.db, t.id);
+    await _refresh();
+  }
+
+  void _toast(String s) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(s, style: const TextStyle(fontSize: 12)),
+        duration: const Duration(seconds: 2)));
+  }
+
+  Widget _field(TextEditingController c, String hint, {int lines = 1}) {
+    return TextField(
+      controller: c,
+      maxLines: lines,
+      style: const TextStyle(fontSize: 13, color: _kInk),
+      decoration: InputDecoration(
+        hintText: hint,
+        hintStyle: const TextStyle(fontSize: 12, color: Colors.white24),
+        filled: true,
+        fillColor: Colors.white.withOpacity(0.04),
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+        border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(9),
+            borderSide: BorderSide.none),
+      ),
+    );
+  }
+
+  // ---------- 界面 ----------
+
+  @override
+  Widget build(BuildContext context) {
+    final stale = _tools.where((t) => t.isStale(_now)).toList();
+    final fresh = _tools.where((t) => !t.isStale(_now)).toList();
+
+    return Scaffold(
+      backgroundColor: _kBg,
+      appBar: AppBar(
+        backgroundColor: _kBg,
+        elevation: 0,
+        titleSpacing: 0,
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('工具库',
+                style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700)),
+            Text('${widget.routineName} · ${_tools.length} 个',
+                style: const TextStyle(fontSize: 10.5, color: _kSub)),
+          ],
+        ),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.copy_all_outlined, size: 19),
+            tooltip: '从别的事件搬',
+            onPressed: _copyIn,
+          ),
+          IconButton(
+            icon: const Icon(Icons.add, size: 21),
+            tooltip: '加一个',
+            onPressed: _addSheet,
+          ),
+          const SizedBox(width: 4),
+        ],
+      ),
+      body: _loading
+          ? const Center(
+              child: SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(
+                      strokeWidth: 1.6, color: _kSub)))
+          : (_tools.isEmpty
+              ? _empty()
+              : ListView(
+                  padding: const EdgeInsets.fromLTRB(14, 8, 14, 30),
+                  children: [
+                    _introLine(),
+                    const SizedBox(height: 12),
+                    for (final t in fresh) _row(t),
+                    if (stale.isNotEmpty) ...[
+                      const SizedBox(height: 14),
+                      _staleHeader(stale.length),
+                      if (_staleOpen)
+                        for (final t in stale) _row(t, dim: true),
+                    ],
+                    const SizedBox(height: 10),
+                    _addTile(),
+                  ],
+                )),
+    );
+  }
+
+  Widget _introLine() => const Padding(
+        padding: EdgeInsets.fromLTRB(2, 0, 2, 0),
+        child: Text('主程序还是「打开 App」，这些是围着它转的配件',
+            style: TextStyle(fontSize: 10.5, color: _kSub)),
+      );
+
+  Widget _staleHeader(int n) {
+    return InkWell(
+      onTap: () => setState(() => _staleOpen = !_staleOpen),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 8),
+        child: Row(children: [
+          Text('$n 个一个月没碰过',
+              style: const TextStyle(fontSize: 10.5, color: Colors.white38)),
+          const SizedBox(width: 4),
+          Icon(_staleOpen ? Icons.expand_less : Icons.expand_more,
+              size: 15, color: Colors.white38),
+          const Spacer(),
+          if (_staleOpen)
+            GestureDetector(
+              onTap: _purgeStale,
+              child: const Text('都清掉',
+                  style: TextStyle(fontSize: 10.5, color: _kRed)),
+            ),
+        ]),
+      ),
+    );
+  }
+
+  Future<void> _purgeStale() async {
+    final stale = _tools.where((t) => t.isStale(_now)).toList();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: _kCard,
+        title: Text('清掉这 ${stale.length} 个？', style: const TextStyle(fontSize: 15)),
+        content: const Text('一个月没点过，说明它们没进过场。删了随时能再加。',
+            style: TextStyle(fontSize: 12, height: 1.6, color: _kSub)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('算了', style: TextStyle(color: _kSub))),
+          TextButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('清掉', style: TextStyle(color: _kRed))),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    for (final t in stale) {
+      await ToolDb.remove(widget.db, t.id);
+    }
+    await _refresh();
+  }
+
+  Widget _row(RoutineTool t, {bool dim = false}) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      decoration: BoxDecoration(
+        color: _kCard,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _kLine),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => _use(t),
+        onLongPress: () => _menuFor(t),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 11, 4, 11),
+          child: Row(children: [
+            _thumb(t, dim: dim),
+            const SizedBox(width: 11),
+            Expanded(
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(children: [
+                      Flexible(
+                        child: Text(t.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                                color: dim ? _kSub : _kInk)),
+                      ),
+                      if (t.pinned) ...[
+                        const SizedBox(width: 5),
+                        const Icon(Icons.push_pin, size: 11, color: _kAmber),
+                      ],
+                    ]),
+                    const SizedBox(height: 3),
+                    Text(
+                      '${t.kindLabel} · ${t.useCount > 0 ? '点过 ${t.useCount} 次' : t.lastUsedLabel(_now)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 10, color: Color(0xFF64748B)),
+                    ),
+                  ]),
+            ),
+            IconButton(
+              icon: const Icon(Icons.more_vert, size: 18, color: _kSub),
+              onPressed: () => _menuFor(t),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  Widget _thumb(RoutineTool t, {bool dim = false}) {
+    final box = Container(
+      width: 38,
+      height: 38,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: Colors.white.withOpacity(0.04),
+        borderRadius: BorderRadius.circular(9),
+      ),
+      child: Text(toolKindIcon(t.kind),
+          style: TextStyle(fontSize: 17, color: dim ? _kSub : _kInk)),
+    );
+    if (!t.isImage) return box;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(9),
+      child: Image.file(
+        File(t.target),
+        width: 38,
+        height: 38,
+        fit: BoxFit.cover,
+        cacheWidth: 114,
+        errorBuilder: (_, __, ___) => box,
+      ),
+    );
+  }
+
+  Widget _empty() {
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(24, 40, 24, 30),
+      children: [
+        const Text('还没有辅助工具',
+            style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w700,
+                color: _kInk,
+                letterSpacing: -0.3)),
+        const SizedBox(height: 10),
+        const Text(
+          '玩的时候真正卡住人的，往往不是「进不去」，是「进去了不知道去哪」——\n'
+          '地图工具、今天要刷的清单、上次记的配装，原来都散在收藏夹和截图里。',
+          style: TextStyle(fontSize: 12, height: 1.8, color: _kSub),
+        ),
+        const SizedBox(height: 26),
+        _bigButton('加第一个', Icons.add, _addSheet, primary: true),
+        const SizedBox(height: 10),
+        _bigButton(
+          '先用「${toolKeywordOf(widget.routineName)} 攻略」开个头',
+          Icons.search,
+          _addSearch,
+        ),
+      ],
+    );
+  }
+
+  Widget _bigButton(String label, IconData icon, VoidCallback onTap,
+      {bool primary = false}) {
+    return SizedBox(
+      width: double.infinity,
+      child: primary
+          ? FilledButton.icon(
+              onPressed: onTap,
+              icon: Icon(icon, size: 17),
+              label: Text(label,
+                  style: const TextStyle(
+                      fontSize: 13.5, fontWeight: FontWeight.w600)),
+              style: FilledButton.styleFrom(
+                backgroundColor: Colors.white,
+                foregroundColor: Colors.black87,
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(11)),
+              ),
+            )
+          : OutlinedButton.icon(
+              onPressed: onTap,
+              icon: Icon(icon, size: 16, color: _kSub),
+              label: Text(label,
+                  style: const TextStyle(fontSize: 12, color: _kSub)),
+              style: OutlinedButton.styleFrom(
+                side: const BorderSide(color: Colors.white12),
+                padding: const EdgeInsets.symmetric(vertical: 13),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(11)),
+              ),
+            ),
+    );
+  }
+
+  Widget _addTile() {
+    return InkWell(
+      onTap: _addSheet,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 15),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: Colors.white12),
+        ),
+        child: const Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(Icons.add, size: 16, color: _kSub),
+          SizedBox(width: 6),
+          Text('再加一个', style: TextStyle(fontSize: 12, color: _kSub)),
+        ]),
+      ),
+    );
+  }
+}
+
+/// 勾选一批工具（从一个事件搬到另一个事件用）。
+class _ToolPickSheet extends StatefulWidget {
+  final List<RoutineTool> tools;
+  final String sourceName;
+  const _ToolPickSheet({required this.tools, required this.sourceName});
+
+  @override
+  State<_ToolPickSheet> createState() => _ToolPickSheetState();
+}
+
+class _ToolPickSheetState extends State<_ToolPickSheet> {
+  final Set<int> _on = {};
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 8),
+          child: Row(children: [
+            Expanded(
+              child: Text('从「${widget.sourceName}」搬',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: _kInk)),
+            ),
+            Text('${_on.length} 个',
+                style: const TextStyle(fontSize: 10.5, color: _kSub)),
+          ]),
+        ),
+        Flexible(
+          child: ListView(
+              shrinkWrap: true,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              children: [
+                for (final t in widget.tools)
+                  CheckboxListTile(
+                    value: _on.contains(t.id),
+                    onChanged: (v) => setState(() {
+                      if (v == true) {
+                        _on.add(t.id);
+                      } else {
+                        _on.remove(t.id);
+                      }
+                    }),
+                    dense: true,
+                    activeColor: _kBlue,
+                    checkColor: Colors.black,
+                    title: Text(t.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 12.5, color: _kInk)),
+                    subtitle: Text('${t.kindLabel} · ${t.subtitle}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 10, color: _kSub)),
+                    controlAffinity: ListTileControlAffinity.leading,
+                  ),
+              ]),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 8, 14, 10),
+          child: SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              onPressed: _on.isEmpty
+                  ? null
+                  : () => Navigator.of(context).pop(_on.toList()),
+              style: FilledButton.styleFrom(
+                backgroundColor: Colors.white,
+                foregroundColor: Colors.black87,
+                disabledBackgroundColor: Colors.white10,
+                padding: const EdgeInsets.symmetric(vertical: 13),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(11)),
+              ),
+              child: Text('搬 ${_on.length} 个过来',
+                  style: const TextStyle(
+                      fontSize: 13, fontWeight: FontWeight.w600)),
+            ),
+          ),
+        ),
+      ]),
+    );
+  }
+}
+
+// ==================== 文本 / 图片 ====================
+
+/// 只读看一段规划。执行页点进来，不让人误编辑。
+class ToolNoteReadPage extends StatelessWidget {
+  final RoutineTool tool;
+  final String routineName;
+  const ToolNoteReadPage(
+      {super.key, required this.tool, this.routineName = ''});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: _kBg,
+      appBar: AppBar(
+        backgroundColor: _kBg,
+        elevation: 0,
+        title: Text(tool.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 14)),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.copy, size: 18),
+            tooltip: '复制全文',
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: tool.target));
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                    content: Text('复制好了'),
+                    duration: Duration(seconds: 1)));
+              }
+            },
+          ),
+        ],
+      ),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(22, 8, 22, 40),
+        child: SelectableText(
+          tool.target,
+          style: const TextStyle(fontSize: 13.5, height: 1.9, color: _kInk),
+        ),
+      ),
+    );
+  }
+}
+
+class ToolNoteEditPage extends StatefulWidget {
+  final String title;
+  final String initial;
+  final Future<void> Function(String text) onSave;
+  const ToolNoteEditPage({
+    super.key,
+    required this.title,
+    required this.initial,
+    required this.onSave,
+  });
+
+  @override
+  State<ToolNoteEditPage> createState() => _ToolNoteEditPageState();
+}
+
+class _ToolNoteEditPageState extends State<ToolNoteEditPage> {
+  late final TextEditingController _c =
+      TextEditingController(text: widget.initial);
+  bool _saving = false;
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: _kBg,
+      appBar: AppBar(
+        backgroundColor: _kBg,
+        elevation: 0,
+        title: Text(widget.title, style: const TextStyle(fontSize: 14)),
+        actions: [
+          TextButton(
+            onPressed: _saving || _c.text.trim().isEmpty
+                ? null
+                : () async {
+                    setState(() => _saving = true);
+                    await widget.onSave(_c.text);
+                    if (mounted) Navigator.of(context).pop(true);
+                  },
+            child: const Text('存',
+                style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: _kGreen)),
+          ),
+          const SizedBox(width: 6),
+        ],
+      ),
+      body: Padding(
+        padding: const EdgeInsets.fromLTRB(18, 4, 18, 18),
+        child: TextField(
+          controller: _c,
+          maxLines: null,
+          expands: true,
+          textAlignVertical: TextAlignVertical.top,
+          autofocus: widget.initial.isEmpty,
+          onChanged: (_) => setState(() {}),
+          style: const TextStyle(fontSize: 13.5, height: 1.9, color: _kInk),
+          decoration: const InputDecoration(
+            hintText: '比如：今天只刷主线，体力留着晚上副本\n每天先领邮件再做日常',
+            hintStyle: TextStyle(fontSize: 12.5, height: 1.8, color: Colors.white24),
+            border: InputBorder.none,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class ToolImageViewer extends StatelessWidget {
+  final String path;
+  final String title;
+  const ToolImageViewer({super.key, required this.path, this.title = ''});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        elevation: 0,
+        title: Text(title, style: const TextStyle(fontSize: 13)),
+      ),
+      body: Center(
+        child: InteractiveViewer(
+          maxScale: 5,
+          child: Image.file(
+            File(path),
+            errorBuilder: (_, __, ___) => const Padding(
+              padding: EdgeInsets.all(24),
+              child: Text('这张图读不到了，可能被清理了',
+                  style: TextStyle(fontSize: 12, color: _kSub)),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

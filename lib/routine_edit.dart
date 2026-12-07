@@ -1,0 +1,1423 @@
+// 事件的管理面：列表 + 编辑。
+//
+// 这一版补上 V5.0 欠的东西：
+//   - 事件能新建 / 改 / 删 / 停用（以前只能长按换一条）；
+//   - 步骤脚本能改，改完自动升版本，旧版本留档；
+//   - 2 分钟版：累的时候不必跳过整件事，做一个缩水版也算数；
+//   - 首页的「今天完成 N 件」后面，终于有地方看这一周到底跑成什么样。
+
+import 'package:flutter/material.dart';
+import 'package:sqflite/sqflite.dart';
+
+import 'app_picker.dart';
+import 'app_update.dart';
+import 'routine.dart';
+import 'routine_tool.dart';
+import 'routine_tools.dart';
+
+const Color _kBg = Color(0xFF0B0F17);
+const Color _kInk = Color(0xFFF8FAFC);
+const Color _kSub = Color(0xFF94A3B8);
+const Color _kCard = Color(0xFF151B26);
+const Color _kLine = Color(0xFF243044);
+const Color _kAmber = Color(0xFFFBBF24);
+const Color _kGreen = Color(0xFF4ADE80);
+const Color _kBlue = Color(0xFF7DD3FC);
+const Color _kRed = Color(0xFFF87171);
+
+const List<String> _kIcons = ['🏋️', '📺', '🎮', '📖', '🧘', '🚶', '🎨', '🧹'];
+
+String _hm(int minutes) {
+  final m = minutes % (24 * 60);
+  return '${(m ~/ 60).toString().padLeft(2, '0')}:${(m % 60).toString().padLeft(2, '0')}';
+}
+
+String _dateOf(String iso) {
+  if (iso.length < 10) return iso;
+  return iso.substring(0, 10);
+}
+
+Color _accentOf(String kind) =>
+    kind == 'drain' ? _kBlue : (kind == 'charge' ? _kAmber : _kSub);
+
+// ==================== 事件列表 ====================
+
+class RoutineListPage extends StatefulWidget {
+  final Database db;
+  const RoutineListPage({super.key, required this.db});
+
+  @override
+  State<RoutineListPage> createState() => _RoutineListPageState();
+}
+
+class _RoutineListPageState extends State<RoutineListPage> {
+  List<RoutineDef> _defs = [];
+  Map<int, RoutineVersion> _versions = {};
+  Map<int, int> _toolCounts = {};
+  List<RoutineRun> _week = [];
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final defs = await RoutineDb.load(widget.db);
+      final versions = await RoutineDb.loadVersions(widget.db, defs);
+      final week = await RoutineDb.recentRuns(widget.db, days: 7);
+      Map<int, int> tools = const {};
+      try {
+        tools = await ToolDb.counts(widget.db);
+      } catch (_) {}
+      if (!mounted) return;
+      setState(() {
+        _defs = defs;
+        _versions = versions;
+        _toolCounts = tools;
+        _week = week;
+        _loading = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _openEdit([RoutineDef? r]) async {
+    final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(
+      builder: (_) => RoutineEditPage(
+        db: widget.db,
+        routine: r,
+        initialSteps: r == null ? const [] : (_versions[r.id]?.steps ?? const []),
+      ),
+    ));
+    if (ok == true) await _load();
+  }
+
+  Future<void> _toggle(RoutineDef r, bool on) async {
+    // 先改界面，库在背后写；开关不该等一次 IO 才动。
+    setState(() {
+      final i = _defs.indexWhere((e) => e.id == r.id);
+      if (i >= 0) {
+        final old = _defs[i];
+        _defs[i] = RoutineDef(
+          id: old.id,
+          name: old.name,
+          kind: old.kind,
+          icon: old.icon,
+          windowStart: old.windowStart,
+          windowEnd: old.windowEnd,
+          weekdays: old.weekdays,
+          endCondition: old.endCondition,
+          minEnergy: old.minEnergy,
+          quotaPerDay: old.quotaPerDay,
+          mode: old.mode,
+          openPackage: old.openPackage,
+          openAppName: old.openAppName,
+          openUrl: old.openUrl,
+          activeVersion: old.activeVersion,
+          material: old.material,
+          enabled: on,
+          quickSteps: old.quickSteps,
+        );
+      }
+    });
+    await RoutineDb.setEnabled(widget.db, r.id, on);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final done = _week.where((e) => e.completed).length;
+    final starts = _week.length;
+    return Scaffold(
+      backgroundColor: _kBg,
+      appBar: AppBar(
+        backgroundColor: _kBg,
+        elevation: 0,
+        title: const Text('事件',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+        actions: [
+          TextButton(
+            onPressed: () => _openEdit(),
+            child: const Text('+ 新建', style: TextStyle(fontSize: 13, color: _kBlue)),
+          ),
+          const SizedBox(width: 6),
+        ],
+      ),
+      body: _loading
+          ? const Center(
+              child: SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: _kSub)))
+          : _defs.isEmpty
+              ? _empty()
+              : RefreshIndicator(
+                  onRefresh: _load,
+                  color: _kSub,
+                  backgroundColor: _kCard,
+                  child: ListView(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                    children: [
+                      Text(
+                        '${_defs.length} 个事件 · 本周开始 $starts 次 · 完成 $done 次',
+                        style: const TextStyle(fontSize: 11, color: _kSub),
+                      ),
+                      const SizedBox(height: 14),
+                      for (final r in _defs) _row(r),
+                      const SizedBox(height: 18),
+                      const Text(
+                        '关掉开关只是不再推它，记录留着。\n点一行进去改时间、结束条件、步骤脚本。',
+                        style: TextStyle(fontSize: 10.5, height: 1.7, color: Colors.white30),
+                      ),
+                    ],
+                  ),
+                ),
+    );
+  }
+
+  Widget _empty() {
+    return Center(
+      child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+        const Text('还没有事件',
+            style: TextStyle(fontSize: 16, color: _kInk)),
+        const SizedBox(height: 8),
+        const Text('事件 = 什么时候 + 做到哪算完 + 怎么做',
+            style: TextStyle(fontSize: 11.5, color: _kSub)),
+        const SizedBox(height: 18),
+        FilledButton(
+          onPressed: () => _openEdit(),
+          style: FilledButton.styleFrom(
+            backgroundColor: Colors.white,
+            foregroundColor: Colors.black87,
+            padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
+          ),
+          child: const Text('建第一个', style: TextStyle(fontSize: 13)),
+        ),
+      ]),
+    );
+  }
+
+  Widget _row(RoutineDef r) {
+    final accent = _accentOf(r.kind);
+    final runs = _week.where((e) => e.routineId == r.id).toList();
+    final done = runs.where((e) => e.completed).length;
+    final last = runs.isEmpty ? null : runs.first;
+    final version = _versions[r.id]?.version ?? r.activeVersion;
+    final sub = <String>[
+      '${r.windowLabel} · ${r.weekdaysLabel}',
+      '每天 ${r.quotaPerDay} 次',
+      'v$version',
+    ];
+    if ((_toolCounts[r.id] ?? 0) > 0) sub.add('${_toolCounts[r.id]} 个工具');
+    if (done > 0) sub.add('本周完成 $done 次');
+    if (last != null && last.feel == 2) sub.add('上次：太难');
+    if (last != null && last.abortedAt > 0) sub.add('上次断在第 ${last.abortedAt} 步');
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Material(
+        color: r.enabled ? _kCard : _kCard.withOpacity(0.4),
+        borderRadius: BorderRadius.circular(14),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: () => _openEdit(r),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
+            child: Row(children: [
+              Container(
+                width: 40,
+                height: 40,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: accent.withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(r.icon.isEmpty ? '·' : r.icon,
+                    style: const TextStyle(fontSize: 19)),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(children: [
+                      Flexible(
+                        child: Text(r.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w600,
+                                color: r.enabled ? _kInk : _kSub)),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(r.kindLabel,
+                          style: TextStyle(fontSize: 9.5, color: accent)),
+                    ]),
+                    const SizedBox(height: 4),
+                    Text(sub.join(' · '),
+                        maxLines: 2,
+                        style: const TextStyle(
+                            fontSize: 10.5, height: 1.5, color: _kSub)),
+                  ],
+                ),
+              ),
+              Transform.scale(
+                scale: 0.78,
+                child: Switch(
+                  value: r.enabled,
+                  onChanged: (v) => _toggle(r, v),
+                  activeTrackColor: _kGreen.withOpacity(0.5),
+                  activeColor: _kGreen,
+                ),
+              ),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ==================== 编辑一件事件 ====================
+
+class RoutineEditPage extends StatefulWidget {
+  final Database db;
+  final RoutineDef? routine;
+  final List<RoutineStep> initialSteps;
+  const RoutineEditPage({
+    super.key,
+    required this.db,
+    this.routine,
+    this.initialSteps = const [],
+  });
+
+  @override
+  State<RoutineEditPage> createState() => _RoutineEditPageState();
+}
+
+class _RoutineEditPageState extends State<RoutineEditPage> {
+  late final TextEditingController _name;
+  late final TextEditingController _end;
+  late final TextEditingController _pkg;
+  late final TextEditingController _url;
+
+  late String _icon;
+  late String _kind;
+  late int _ws;
+  late int _we;
+  late Set<int> _days;
+  late int _minEnergy;
+  late int _quota;
+  late String _mode;
+  late bool _material;
+  late bool _enabled;
+  late bool _quickOn;
+  late List<RoutineStep> _steps;
+  late List<RoutineStep> _quick;
+  late String _appName; // 选过的 App 名字；空＝还没选
+  List<TimePreset> _presets = kDefaultTimePresets;
+
+  List<RoutineVersion> _history = [];
+  bool _saving = false;
+
+  bool get _isNew => widget.routine == null;
+
+  @override
+  void initState() {
+    super.initState();
+    final r = widget.routine;
+    _name = TextEditingController(text: r?.name ?? '');
+    _end = TextEditingController(text: r?.endCondition ?? '');
+    _pkg = TextEditingController(text: r?.openPackage ?? '');
+    _appName = r?.openAppName ?? '';
+    _url = TextEditingController(text: r?.openUrl ?? '');
+    _icon = r?.icon ?? '🏋️';
+    _kind = r?.kind ?? 'drain';
+    _ws = r?.windowStart ?? 19 * 60;
+    _we = r?.windowEnd ?? 21 * 60;
+    _days = <int>{
+      for (final p in (r?.weekdays ?? '').split(','))
+        if (int.tryParse(p.trim()) != null) int.parse(p.trim())
+    };
+    _minEnergy = r?.minEnergy ?? 1;
+    _quota = r?.quotaPerDay ?? 1;
+    _mode = r?.mode ?? 'steps';
+    _material = r?.material == 'culture';
+    _enabled = r?.enabled ?? true;
+    _quick = List<RoutineStep>.from(r?.quickSteps ?? const []);
+    _quickOn = _quick.isNotEmpty;
+    _steps = List<RoutineStep>.from(
+        r == null ? widget.initialSteps : (widget.initialSteps.isEmpty ? const [] : widget.initialSteps));
+    if (r != null && _steps.isEmpty) _loadSteps();
+    if (r != null) _loadHistory();
+    _loadPresets();
+  }
+
+  /// 工具库只能挂在已经存在的事件上——新建时 id 还是 0，没有可挂的地方。
+  Future<void> _openTools() async {
+    final r = widget.routine;
+    if (r == null) return;
+    final name = _name.text.trim().isEmpty ? r.name : _name.text.trim();
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => RoutineToolsPage(
+        db: widget.db,
+        routineId: r.id,
+        routineName: name,
+      ),
+    ));
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _end.dispose();
+    _pkg.dispose();
+    _url.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadSteps() async {
+    final r = widget.routine;
+    if (r == null) return;
+    final map = await RoutineDb.loadVersions(widget.db, [r]);
+    if (!mounted) return;
+    setState(() => _steps = List<RoutineStep>.from(map[r.id]?.steps ?? const []));
+  }
+
+  Future<void> _loadHistory() async {
+    final r = widget.routine;
+    if (r == null) return;
+    final list = await RoutineDb.versionsOf(widget.db, r.id);
+    if (!mounted) return;
+    setState(() => _history = list);
+  }
+
+  Future<void> _loadPresets() async {
+    final list = await RoutineDb.loadPresets(widget.db);
+    if (!mounted || list == null) return;
+    setState(() => _presets = list);
+  }
+
+  Future<void> _persistPresets(List<TimePreset> list) async {
+    await RoutineDb.savePresets(widget.db, list);
+    if (!mounted) return;
+    setState(() => _presets = list);
+  }
+
+  /// 把当前这对时间存成一档。同名就覆盖——「上班」改时间不该留两行。
+  Future<void> _savePreset() async {
+    final c = TextEditingController(text: suggestPresetName(_ws, _we));
+    final v = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF151B26),
+        title: const Text('存成模板',
+            style: TextStyle(fontSize: 15, color: _kInk)),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          Text('时段 ${_hm(_ws)}–${_hm(_we)}',
+              style: const TextStyle(fontSize: 11.5, color: _kSub)),
+          const SizedBox(height: 12),
+          TextField(
+            controller: c,
+            autofocus: true,
+            style: const TextStyle(fontSize: 13.5, color: _kInk),
+            decoration: _dec('给这一档起个名，比如「上班」'),
+          ),
+        ]),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('算了', style: TextStyle(fontSize: 13, color: _kSub)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(c.text.trim()),
+            child: const Text('存下', style: TextStyle(fontSize: 13, color: _kBlue)),
+          ),
+        ],
+      ),
+    );
+    final label = (v ?? '').trim();
+    c.dispose();
+    if (label.isEmpty || !mounted) return;
+    final list = List<TimePreset>.from(_presets)
+      ..removeWhere((e) => e.label == label);
+    list.add(TimePreset(label, _ws, _we));
+    await _persistPresets(list);
+    if (mounted) _snack('存好了：$label ${_hm(_ws)}–${_hm(_we)}');
+  }
+
+  Future<void> _presetMenu(TimePreset p) async {
+    final act = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: const Color(0xFF151B26),
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(16))),
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 14, 18, 6),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text('${p.label} · ${_hm(p.start)}–${_hm(p.end)}',
+                  style: const TextStyle(fontSize: 12, color: _kSub)),
+            ),
+          ),
+          ListTile(
+            dense: true,
+            leading: const Icon(Icons.update, size: 18, color: _kBlue),
+            title: const Text('用现在的时间覆盖它',
+                style: TextStyle(fontSize: 13.5, color: _kInk)),
+            subtitle: Text('${_hm(_ws)}–${_hm(_we)}',
+                style: const TextStyle(fontSize: 10.5, color: _kSub)),
+            onTap: () => Navigator.of(ctx).pop('update'),
+          ),
+          ListTile(
+            dense: true,
+            leading: const Icon(Icons.edit, size: 18, color: _kSub),
+            title: const Text('改个名字',
+                style: TextStyle(fontSize: 13.5, color: _kInk)),
+            onTap: () => Navigator.of(ctx).pop('rename'),
+          ),
+          ListTile(
+            dense: true,
+            leading: const Icon(Icons.delete_outline, size: 18, color: _kRed),
+            title: const Text('删掉这一档',
+                style: TextStyle(fontSize: 13.5, color: _kRed)),
+            onTap: () => Navigator.of(ctx).pop('delete'),
+          ),
+          const SizedBox(height: 6),
+        ]),
+      ),
+    );
+    if (act == null || !mounted) return;
+
+    if (act == 'update') {
+      final list = [
+        for (final e in _presets)
+          e.label == p.label ? TimePreset(e.label, _ws, _we) : e
+      ];
+      await _persistPresets(list);
+      return;
+    }
+    if (act == 'delete') {
+      await _persistPresets(
+          [for (final e in _presets) if (e.label != p.label) e]);
+      return;
+    }
+    final c = TextEditingController(text: p.label);
+    final v = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF151B26),
+        title: const Text('改个名字',
+            style: TextStyle(fontSize: 15, color: _kInk)),
+        content: TextField(
+          controller: c,
+          autofocus: true,
+          style: const TextStyle(fontSize: 13.5, color: _kInk),
+          decoration: _dec('比如「上班」「带娃」'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('算了', style: TextStyle(fontSize: 13, color: _kSub)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(c.text.trim()),
+            child: const Text('改', style: TextStyle(fontSize: 13, color: _kBlue)),
+          ),
+        ],
+      ),
+    );
+    final label = (v ?? '').trim();
+    c.dispose();
+    if (label.isEmpty || !mounted) return;
+    await _persistPresets([
+      for (final e in _presets)
+        e.label == p.label ? TimePreset(label, e.start, e.end) : e
+    ]);
+  }
+
+  /// 从装了的 App 里挑一个：存包名，顺手记下名字给界面看。
+  Future<void> _pickApp() async {
+    final picked = await Navigator.of(context).push<InstalledApp>(
+      MaterialPageRoute(
+        builder: (_) => AppPickerPage(currentPackage: _pkg.text.trim()),
+      ),
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      _pkg.text = picked.package;
+      // 手填包名时 name == package，界面上就别重复显示两行一样的
+      _appName = picked.name == picked.package ? '' : picked.name;
+    });
+  }
+
+  void _snack(String s) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text(s, style: const TextStyle(fontSize: 12.5)),
+        backgroundColor: const Color(0xFF1B2230),
+        behavior: SnackBarBehavior.floating,
+        margin: const EdgeInsets.fromLTRB(14, 0, 14, 18),
+        duration: const Duration(seconds: 2),
+      ));
+  }
+
+  Future<void> _save() async {
+    if (_saving) return;
+    final name = _name.text.trim();
+    if (name.isEmpty) {
+      _snack('先给它起个名字');
+      return;
+    }
+    if (_mode == 'steps' && _steps.isEmpty) {
+      _snack('至少写一步，不然它不知道让你干什么');
+      return;
+    }
+    if (_mode == 'steps' && _end.text.trim().isEmpty) {
+      _snack('写一句「做到哪算完」，这是它和刷手机的区别');
+      return;
+    }
+    setState(() => _saving = true);
+    final def = RoutineDef(
+      id: widget.routine?.id ?? 0,
+      name: name,
+      kind: _kind,
+      icon: _icon,
+      windowStart: _ws,
+      windowEnd: _we,
+      weekdays: (_days.toList()..sort()).join(','),
+      endCondition: _end.text.trim(),
+      minEnergy: _minEnergy,
+      quotaPerDay: _quota,
+      mode: _mode,
+      openPackage: _pkg.text.trim(),
+      openAppName: _appName.trim(),
+      openUrl: _url.text.trim(),
+      activeVersion: widget.routine?.activeVersion ?? 1,
+      material: _material ? 'culture' : '',
+      enabled: _enabled,
+      quickSteps: _quickOn ? _quick : const [],
+    );
+    try {
+      final res = await RoutineDb.save(
+        widget.db,
+        def: def,
+        steps: _mode == 'steps' ? _steps : const [],
+        quickSteps: _mode == 'steps' && _quickOn ? _quick : const [],
+      );
+      if (!mounted) return;
+      final messenger = ScaffoldMessenger.of(context);
+      final msg = _isNew ? '建好了 · v${res.version}' : '存好了 · v${res.version}';
+      Navigator.of(context).pop(true);
+      messenger.showSnackBar(SnackBar(
+        content: Text(msg, style: const TextStyle(fontSize: 12.5)),
+        backgroundColor: const Color(0xFF1B2230),
+        behavior: SnackBarBehavior.floating,
+        margin: const EdgeInsets.fromLTRB(14, 0, 14, 18),
+        duration: const Duration(seconds: 2),
+      ));
+    } catch (_) {
+      if (mounted) setState(() => _saving = false);
+      _snack('没存上，再试一次');
+    }
+  }
+
+  Future<void> _delete() async {
+    final r = widget.routine;
+    if (r == null) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        backgroundColor: _kCard,
+        title: const Text('删掉这件事件？', style: TextStyle(fontSize: 16)),
+        content: Text('「${r.name}」和它的执行记录都会没。只想暂时不推的话，用上面的开关。',
+            style: const TextStyle(fontSize: 12.5, color: _kSub)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: const Text('算了', style: TextStyle(color: _kSub))),
+          TextButton(
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text('删掉', style: TextStyle(color: _kRed))),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await RoutineDb.remove(widget.db, r.id);
+    if (!mounted) return;
+    Navigator.of(context).pop(true);
+  }
+
+  Future<void> _pickTime(bool start) async {
+    final cur = start ? _ws : _we;
+    final t = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay(hour: cur ~/ 60, minute: cur % 60),
+      helpText: start ? '几点开始' : '几点结束',
+      builder: (c, child) {
+        // 系统时间选择器是浅色的，套一层深色主题，别在夜里闪一下白屏。
+        return Theme(
+          data: ThemeData.dark().copyWith(
+            colorScheme: const ColorScheme.dark(
+              primary: _kBlue,
+              surface: _kCard,
+              onSurface: _kInk,
+            ),
+            timePickerTheme: const TimePickerThemeData(backgroundColor: _kCard),
+          ),
+          child: child ?? const SizedBox(),
+        );
+      },
+    );
+    if (t == null) return;
+    setState(() {
+      final v = t.hour * 60 + t.minute;
+      if (start) {
+        _ws = v;
+      } else {
+        _we = v;
+      }
+    });
+  }
+
+  // ---------- 步骤编辑 ----------
+
+  Future<RoutineStep?> _stepDialog({RoutineStep? init, String title = '这一步做什么'}) async {
+    final text = TextEditingController(text: init?.text ?? '');
+    final secs = TextEditingController(
+        text: (init != null && init.secs > 0) ? '${init.secs}' : '');
+    final counts = TextEditingController(
+        text: (init != null && init.counts > 0) ? '${init.counts}' : '');
+    var useMaterial = (init?.ref ?? '') == 'culture';
+    final out = await showDialog<RoutineStep>(
+      context: context,
+      builder: (c) => StatefulBuilder(
+        builder: (c, setLocal) => AlertDialog(
+          backgroundColor: _kCard,
+          title: Text(title, style: const TextStyle(fontSize: 15.5)),
+          content: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              TextField(
+                controller: text,
+                autofocus: init == null,
+                maxLines: null,
+                style: const TextStyle(fontSize: 14, color: _kInk),
+                decoration: _dec('比如：深蹲 15 个'),
+              ),
+              const SizedBox(height: 10),
+              Row(children: [
+                Expanded(
+                  child: TextField(
+                    controller: secs,
+                    keyboardType: TextInputType.number,
+                    style: const TextStyle(fontSize: 13, color: _kInk),
+                    decoration: _dec('时长（秒）'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: TextField(
+                    controller: counts,
+                    keyboardType: TextInputType.number,
+                    style: const TextStyle(fontSize: 13, color: _kInk),
+                    decoration: _dec('个数'),
+                  ),
+                ),
+              ]),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                value: useMaterial,
+                onChanged: (v) => setLocal(() => useMaterial = v),
+                title: const Text('用素材库今天那条',
+                    style: TextStyle(fontSize: 12.5, color: _kInk)),
+              ),
+            ]),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(c),
+                child: const Text('取消', style: TextStyle(color: _kSub))),
+            TextButton(
+              onPressed: () {
+                final t = text.text.trim();
+                if (t.isEmpty) {
+                  Navigator.pop(c);
+                  return;
+                }
+                Navigator.pop(
+                  c,
+                  RoutineStep(
+                    t,
+                    secs: int.tryParse(secs.text.trim()) ?? 0,
+                    counts: int.tryParse(counts.text.trim()) ?? 0,
+                    ref: useMaterial ? 'culture' : '',
+                  ),
+                );
+              },
+              child: const Text('定了', style: TextStyle(color: _kBlue)),
+            ),
+          ],
+        ),
+      ),
+    );
+    text.dispose();
+    secs.dispose();
+    counts.dispose();
+    return out;
+  }
+
+  Future<void> _addStep(bool quick) async {
+    final list = quick ? _quick : _steps;
+    final max = quick ? 3 : 7;
+    if (list.length >= max) {
+      _snack('最多 $max 步，再多就没人做了');
+      return;
+    }
+    final s = await _stepDialog();
+    if (s == null) return;
+    setState(() => list.add(s));
+  }
+
+  Future<void> _editStepAt(bool quick, int i) async {
+    final list = quick ? _quick : _steps;
+    final s = await _stepDialog(init: list[i]);
+    if (s == null) return;
+    setState(() => list[i] = s);
+  }
+
+  void _moveStep(bool quick, int i, int d) {
+    final list = quick ? _quick : _steps;
+    final j = i + d;
+    if (j < 0 || j >= list.length) return;
+    setState(() {
+      final s = list.removeAt(i);
+      list.insert(j, s);
+    });
+  }
+
+  Widget _stepsBlock({required bool quick}) {
+    final list = quick ? _quick : _steps;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (var i = 0; i < list.length; i++)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Material(
+              color: Colors.white.withOpacity(0.03),
+              borderRadius: BorderRadius.circular(10),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: () => _editStepAt(quick, i),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
+                  child: Row(children: [
+                    Text('${i + 1}',
+                        style: const TextStyle(fontSize: 11, color: _kSub)),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(list[i].text,
+                              style: const TextStyle(
+                                  fontSize: 13, height: 1.4, color: _kInk)),
+                          if (list[i].detail.isNotEmpty ||
+                              list[i].ref == 'culture') ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              [
+                                if (list[i].detail.isNotEmpty) list[i].detail,
+                                if (list[i].ref == 'culture') '用素材库',
+                              ].join(' · '),
+                              style: const TextStyle(
+                                  fontSize: 10, color: _kBlue),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: i == 0 ? null : () => _moveStep(quick, i, -1),
+                      icon: const Icon(Icons.keyboard_arrow_up, size: 17),
+                      color: _kSub,
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    IconButton(
+                      onPressed: () => setState(() => list.removeAt(i)),
+                      icon: const Icon(Icons.close, size: 15),
+                      color: Colors.white24,
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ]),
+                ),
+              ),
+            ),
+          ),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            onPressed: () => _addStep(quick),
+            icon: const Icon(Icons.add, size: 16, color: _kBlue),
+            label: Text(quick ? '加一步（最多 3 步）' : '加一步（最多 7 步）',
+                style: const TextStyle(fontSize: 12, color: _kBlue)),
+          ),
+        ),
+      ],
+    );
+  }
+
+  // ---------- 小控件 ----------
+
+  InputDecoration _dec(String hint) => InputDecoration(
+        hintText: hint,
+        hintStyle: const TextStyle(fontSize: 12.5, color: Colors.white24),
+        filled: true,
+        fillColor: Colors.white.withOpacity(0.04),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(10),
+          borderSide: BorderSide.none,
+        ),
+      );
+
+  Widget _label(String s) => Padding(
+        padding: const EdgeInsets.only(bottom: 8, top: 2),
+        child: Text(s,
+            style: const TextStyle(
+                fontSize: 11.5, fontWeight: FontWeight.w600, color: _kSub)),
+      );
+
+  /// 模板比普通 chip 多一行时间：名字在上、时段在下，一行能排开四五个。
+  Widget _presetChip(TimePreset p, bool on) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+      decoration: BoxDecoration(
+        color: on ? _kBlue.withOpacity(0.14) : Colors.transparent,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+            color: on ? _kBlue.withOpacity(0.5) : Colors.white12),
+      ),
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        Text(p.label,
+            style: TextStyle(
+                fontSize: 12,
+                color: on ? _kInk : _kSub,
+                fontWeight: on ? FontWeight.w600 : FontWeight.w400)),
+        const SizedBox(height: 1),
+        Text('${_hm(p.start)}–${_hm(p.end)}',
+            style: TextStyle(fontSize: 9, color: on ? _kBlue : Colors.white30)),
+      ]),
+    );
+  }
+
+  Widget _chip(String label, bool on, VoidCallback onTap, {Color accent = _kBlue}) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        decoration: BoxDecoration(
+          color: on ? accent.withOpacity(0.14) : Colors.transparent,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: on ? accent.withOpacity(0.5) : Colors.white12),
+        ),
+        child: Text(label,
+            style: TextStyle(
+                fontSize: 12,
+                color: on ? _kInk : _kSub,
+                fontWeight: on ? FontWeight.w600 : FontWeight.w400)),
+      ),
+    );
+  }
+
+  Widget _section(String title, List<Widget> children) => Container(
+        margin: const EdgeInsets.only(bottom: 12),
+        padding: const EdgeInsets.fromLTRB(14, 14, 14, 8),
+        decoration: BoxDecoration(
+          color: _kCard,
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(title,
+                style: const TextStyle(
+                    fontSize: 11,
+                    letterSpacing: 0.6,
+                    fontWeight: FontWeight.w700,
+                    color: _kAmber)),
+            const SizedBox(height: 12),
+            ...children,
+            const SizedBox(height: 6),
+          ],
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final canDelete = widget.routine != null;
+    return Scaffold(
+      backgroundColor: _kBg,
+      appBar: AppBar(
+        backgroundColor: _kBg,
+        elevation: 0,
+        title: Text(_isNew ? '新建事件' : '编辑事件',
+            style: const TextStyle(fontSize: 15.5)),
+        actions: [
+          TextButton(
+            onPressed: _saving ? null : _save,
+            child: Text(_saving ? '存…' : '保存',
+                style: const TextStyle(
+                    fontSize: 13.5, fontWeight: FontWeight.w600, color: _kGreen)),
+          ),
+          const SizedBox(width: 6),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(14, 6, 14, 30),
+        children: [
+          _section('它是什么', [
+            TextField(
+              controller: _name,
+              style: const TextStyle(fontSize: 15, color: _kInk),
+              decoration: _dec('比如：晚上·运动'),
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final ic in _kIcons)
+                  GestureDetector(
+                    onTap: () => setState(() => _icon = ic),
+                    child: Container(
+                      width: 38,
+                      height: 38,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: _icon == ic
+                            ? _kBlue.withOpacity(0.14)
+                            : Colors.white.withOpacity(0.03),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                            color: _icon == ic
+                                ? _kBlue.withOpacity(0.5)
+                                : Colors.white10),
+                      ),
+                      child: Text(ic, style: const TextStyle(fontSize: 17)),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Row(children: [
+              _chip('耗电', _kind == 'drain', () => setState(() => _kind = 'drain')),
+              const SizedBox(width: 6),
+              _chip('回电', _kind == 'charge',
+                  () => setState(() => _kind = 'charge'), accent: _kAmber),
+              const SizedBox(width: 6),
+              _chip('中性', _kind == 'neutral',
+                  () => setState(() => _kind = 'neutral'), accent: _kSub),
+            ]),
+            const SizedBox(height: 4),
+            const Text('耗电＝要费脑子的事，累的时候不推；回电＝刷手机、散步这种，越累越推。',
+                style: TextStyle(fontSize: 10.5, height: 1.6, color: Colors.white30)),
+            const SizedBox(height: 10),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              value: _enabled,
+              activeColor: _kGreen,
+              activeTrackColor: _kGreen.withOpacity(0.4),
+              onChanged: (v) => setState(() => _enabled = v),
+              title: const Text('参与今天的排班',
+                  style: TextStyle(fontSize: 13, color: _kInk)),
+              subtitle: const Text('关掉＝留着，但不推',
+                  style: TextStyle(fontSize: 10.5, color: _kSub)),
+            ),
+          ]),
+          _section('什么时候', [
+            Row(children: [
+              Expanded(child: _timeBox('开始', _ws, () => _pickTime(true))),
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 8),
+                child: Text('–', style: TextStyle(color: _kSub)),
+              ),
+              Expanded(child: _timeBox('结束', _we, () => _pickTime(false))),
+            ]),
+            if (_ws > _we)
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: Text('结束早于开始＝跨零点（睡前那一档就该这样）',
+                    style: TextStyle(fontSize: 10.5, color: _kAmber)),
+              ),
+            const SizedBox(height: 10),
+            Wrap(spacing: 6, runSpacing: 6, children: [
+              for (final p in _presets)
+                GestureDetector(
+                  onLongPress: () => _presetMenu(p),
+                  onTap: () => setState(() {
+                    _ws = p.start;
+                    _we = p.end;
+                  }),
+                  child: _presetChip(p, _ws == p.start && _we == p.end),
+                ),
+              _chip('＋ 存这一档', false, _savePreset),
+            ]),
+            const Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: Text('点一下套用；长按能改名、用现在的时间覆盖或删掉。',
+                  style: TextStyle(fontSize: 10.5, color: Colors.white30)),
+            ),
+            const SizedBox(height: 14),
+            _label('哪几天'),
+            Wrap(spacing: 6, runSpacing: 6, children: [
+              _chip('每天', _days.isEmpty, () => setState(_days.clear)),
+              for (var d = 1; d <= 7; d++)
+                _chip(
+                  const ['一', '二', '三', '四', '五', '六', '日'][d - 1],
+                  _days.contains(d),
+                  () => setState(() {
+                    if (_days.contains(d)) {
+                      _days.remove(d);
+                    } else {
+                      _days.add(d);
+                    }
+                  }),
+                ),
+            ]),
+          ]),
+          _section('做到哪算完', [
+            TextField(
+              controller: _end,
+              style: const TextStyle(fontSize: 13.5, color: _kInk),
+              decoration: _dec('比如：玩完 1 局就停 / 做完 3 轮'),
+            ),
+            const SizedBox(height: 14),
+            Row(children: [
+              const Expanded(
+                child: Text('每天最多几次',
+                    style: TextStyle(fontSize: 13, color: _kInk)),
+              ),
+              _stepBtn(Icons.remove, () {
+                if (_quota > 1) setState(() => _quota--);
+              }),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Text('$_quota',
+                    style: const TextStyle(
+                        fontSize: 15, fontWeight: FontWeight.w600, color: _kInk)),
+              ),
+              _stepBtn(Icons.add, () {
+                if (_quota < 6) setState(() => _quota++);
+              }),
+            ]),
+            const SizedBox(height: 10),
+            _label('至少要剩多少电才推它'),
+            Row(children: [
+              _chip('累也行', _minEnergy == 0, () => setState(() => _minEnergy = 0)),
+              const SizedBox(width: 6),
+              _chip('一般以上', _minEnergy == 1,
+                  () => setState(() => _minEnergy = 1), accent: _kAmber),
+              const SizedBox(width: 6),
+              _chip('得清醒', _minEnergy == 2,
+                  () => setState(() => _minEnergy = 2), accent: _kGreen),
+            ]),
+            const SizedBox(height: 6),
+          ]),
+          _section('怎么执行', [
+            Row(children: [
+              _chip('按步骤做', _mode == 'steps', () {
+                setState(() => _mode = 'steps');
+              }),
+              const SizedBox(width: 6),
+              _chip('直接打开 App', _mode == 'open', () {
+                setState(() => _mode = 'open');
+              }, accent: _kAmber),
+            ]),
+            const SizedBox(height: 14),
+            if (_mode == 'open') ...[
+              _label('打开哪个 App'),
+              InkWell(
+                onTap: _pickApp,
+                borderRadius: BorderRadius.circular(12),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withOpacity(0.03),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                        color: _pkg.text.trim().isEmpty
+                            ? _kLine
+                            : _kAmber.withOpacity(0.35)),
+                  ),
+                  child: Row(children: [
+                    Icon(
+                        _pkg.text.trim().isEmpty
+                            ? Icons.apps_outlined
+                            : Icons.check_circle_outline,
+                        size: 17,
+                        color: _pkg.text.trim().isEmpty ? _kSub : _kAmber),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _appName.isNotEmpty
+                                ? _appName
+                                : (_pkg.text.trim().isEmpty
+                                    ? '点这里挑一个'
+                                    : _pkg.text.trim()),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                fontSize: 13.5,
+                                color: _pkg.text.trim().isEmpty
+                                    ? _kSub
+                                    : _kInk),
+                          ),
+                          if (_appName.isNotEmpty && _pkg.text.trim().isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 2),
+                              child: Text(_pkg.text.trim(),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                      fontSize: 10, color: Colors.white24)),
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      _pkg.text.trim().isEmpty ? '选择 ›' : '换一个 ›',
+                      style: const TextStyle(fontSize: 11.5, color: _kBlue),
+                    ),
+                  ]),
+                ),
+              ),
+              if (_pkg.text.trim().isNotEmpty)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton(
+                    onPressed: () => setState(() {
+                      _pkg.clear();
+                      _appName = '';
+                    }),
+                    style: TextButton.styleFrom(
+                        padding: EdgeInsets.zero,
+                        minimumSize: const Size(0, 30),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+                    child: const Text('不用 App，只开网页',
+                        style: TextStyle(fontSize: 11, color: _kSub)),
+                  ),
+                ),
+              const SizedBox(height: 12),
+              _label('打不开 App 时退到网页（可选）'),
+              TextField(
+                controller: _url,
+                style: const TextStyle(fontSize: 12.5, color: _kInk),
+                decoration: _dec('https://…'),
+              ),
+              const SizedBox(height: 10),
+              const Text('点了「去打开」会先试包名，没装就开网页；玩完回来点一下就算完成。',
+                  style: TextStyle(fontSize: 10.5, height: 1.6, color: Colors.white30)),
+            ] else ...[
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                value: _material,
+                activeColor: _kGreen,
+                activeTrackColor: _kGreen.withOpacity(0.4),
+                onChanged: (v) => setState(() => _material = v),
+                title: const Text('用素材库今天那条',
+                    style: TextStyle(fontSize: 13, color: _kInk)),
+                subtitle: const Text('比如「早上·学习」，第一步会带出今天该看的那条',
+                    style: TextStyle(fontSize: 10.5, color: _kSub)),
+              ),
+              const SizedBox(height: 6),
+              _label('步骤'),
+              _stepsBlock(quick: false),
+              const Divider(height: 22, color: _kLine),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                value: _quickOn,
+                activeColor: _kGreen,
+                activeTrackColor: _kGreen.withOpacity(0.4),
+                onChanged: (v) => setState(() => _quickOn = v),
+                title: const Text('准备一个 2 分钟版',
+                    style: TextStyle(fontSize: 13, color: _kInk)),
+                subtitle: const Text('累到做不完时，用缩水版顶一下，别整天归零',
+                    style: TextStyle(fontSize: 10.5, color: _kSub)),
+              ),
+              if (_quickOn) ...[
+                const SizedBox(height: 4),
+                _stepsBlock(quick: true),
+              ],
+            ],
+          ]),
+          if (!_isNew) _toolsSection(),
+          if (canDelete) _historySection(),
+          if (canDelete)
+            TextButton(
+              onPressed: _delete,
+              child: const Text('删掉这件事件',
+                  style: TextStyle(fontSize: 12.5, color: _kRed)),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _timeBox(String label, int minutes, VoidCallback onTap) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+        decoration: BoxDecoration(
+          color: Colors.white.withOpacity(0.04),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(label, style: const TextStyle(fontSize: 9.5, color: _kSub)),
+          const SizedBox(height: 3),
+          Text(_hm(minutes),
+              style: const TextStyle(
+                  fontSize: 17, fontWeight: FontWeight.w600, color: _kInk)),
+        ]),
+      ),
+    );
+  }
+
+  Widget _stepBtn(IconData icon, VoidCallback onTap) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: 30,
+        height: 30,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          border: Border.all(color: Colors.white12),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Icon(icon, size: 15, color: _kSub),
+      ),
+    );
+  }
+
+  Widget _toolsSection() {
+    return _section('工具库', [
+      InkWell(
+        onTap: _openTools,
+        borderRadius: BorderRadius.circular(9),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 3),
+          child: Row(children: [
+            const Text('🧰', style: TextStyle(fontSize: 16)),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('地图、攻略、今天要刷的',
+                        style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: _kInk)),
+                    const SizedBox(height: 3),
+                    const Text('主程序还是上面那个 App，这些是围着它转的',
+                        style: TextStyle(fontSize: 10.5, color: _kSub)),
+                  ]),
+            ),
+            const Text('管理 ›',
+                style: TextStyle(fontSize: 11.5, color: _kBlue)),
+          ]),
+        ),
+      ),
+    ]);
+  }
+
+  Widget _historySection() {
+    if (_history.isEmpty) return const SizedBox.shrink();
+    return _section('版本记录', [
+      for (final v in _history.take(6))
+        InkWell(
+          onTap: () => _showVersion(v),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 7),
+            child: Row(children: [
+              Text('v${v.version}',
+                  style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: v.version == widget.routine?.activeVersion
+                          ? _kGreen
+                          : _kSub)),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                    '${_dateOf(v.createdAt)}  ${v.note}'.trim(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 11, color: _kSub)),
+              ),
+              Text('${v.steps.length} 步',
+                  style: const TextStyle(fontSize: 10, color: Colors.white24)),
+            ]),
+          ),
+        ),
+      const Padding(
+        padding: EdgeInsets.only(top: 6),
+        child: Text('改步骤才会升版本；改时间/配额不算。',
+            style: TextStyle(fontSize: 10, color: Colors.white24)),
+      ),
+    ]);
+  }
+
+  void _showVersion(RoutineVersion v) {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: _kCard,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
+      builder: (c) => SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('v${v.version} · ${v.note}',
+                  style: const TextStyle(
+                      fontSize: 14, fontWeight: FontWeight.w600, color: _kInk)),
+              const SizedBox(height: 12),
+              for (var i = 0; i < v.steps.length; i++)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text('${i + 1}. ${v.steps[i].text}',
+                      style: const TextStyle(
+                          fontSize: 12.5, height: 1.4, color: _kInk)),
+                ),
+              if (v.steps.isEmpty)
+                const Text('这一版没有步骤（直接打开 App 那种）',
+                    style: TextStyle(fontSize: 12, color: _kSub)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
