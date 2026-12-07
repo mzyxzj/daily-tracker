@@ -44,6 +44,15 @@ class AppUpdate {
   });
 }
 
+/// 手机上装的一个能点开的 App。
+class InstalledApp {
+  final String name;
+  final String package;
+  const InstalledApp(this.name, this.package);
+
+  bool get ok => package.trim().isNotEmpty;
+}
+
 class AppNative {
   static const MethodChannel _ch = MethodChannel('daily_tracker/app');
 
@@ -89,6 +98,26 @@ class AppNative {
       return await _ch.invokeMethod<bool>('openUrl', {'url': url}) ?? false;
     } catch (_) {
       return false;
+    }
+  }
+
+  /// 列出手机上能点开的 App。拿不到就返回空列表，调用方退回手填包名。
+  static Future<List<InstalledApp>> listApps() async {
+    try {
+      final raw = await _ch.invokeListMethod<dynamic>('listApps');
+      if (raw == null) return const [];
+      final out = <InstalledApp>[];
+      for (final e in raw) {
+        if (e is Map) {
+          final pkg = '${e['package'] ?? ''}'.trim();
+          if (pkg.isEmpty) continue;
+          final n = '${e['name'] ?? ''}'.trim();
+          out.add(InstalledApp(n.isEmpty ? pkg : n, pkg));
+        }
+      }
+      return out;
+    } catch (_) {
+      return const [];
     }
   }
 

@@ -9,6 +9,8 @@
 import 'package:flutter/material.dart';
 import 'package:sqflite/sqflite.dart';
 
+import 'app_picker.dart';
+import 'app_update.dart';
 import 'routine.dart';
 
 const Color _kBg = Color(0xFF0B0F17);
@@ -105,6 +107,7 @@ class _RoutineListPageState extends State<RoutineListPage> {
           quotaPerDay: old.quotaPerDay,
           mode: old.mode,
           openPackage: old.openPackage,
+          openAppName: old.openAppName,
           openUrl: old.openUrl,
           activeVersion: old.activeVersion,
           material: old.material,
@@ -306,6 +309,8 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
   late bool _quickOn;
   late List<RoutineStep> _steps;
   late List<RoutineStep> _quick;
+  late String _appName; // 选过的 App 名字；空＝还没选
+  List<TimePreset> _presets = kDefaultTimePresets;
 
   List<RoutineVersion> _history = [];
   bool _saving = false;
@@ -319,6 +324,7 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
     _name = TextEditingController(text: r?.name ?? '');
     _end = TextEditingController(text: r?.endCondition ?? '');
     _pkg = TextEditingController(text: r?.openPackage ?? '');
+    _appName = r?.openAppName ?? '';
     _url = TextEditingController(text: r?.openUrl ?? '');
     _icon = r?.icon ?? '🏋️';
     _kind = r?.kind ?? 'drain';
@@ -339,6 +345,7 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
         r == null ? widget.initialSteps : (widget.initialSteps.isEmpty ? const [] : widget.initialSteps));
     if (r != null && _steps.isEmpty) _loadSteps();
     if (r != null) _loadHistory();
+    _loadPresets();
   }
 
   @override
@@ -364,6 +371,167 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
     final list = await RoutineDb.versionsOf(widget.db, r.id);
     if (!mounted) return;
     setState(() => _history = list);
+  }
+
+  Future<void> _loadPresets() async {
+    final list = await RoutineDb.loadPresets(widget.db);
+    if (!mounted || list == null) return;
+    setState(() => _presets = list);
+  }
+
+  Future<void> _persistPresets(List<TimePreset> list) async {
+    await RoutineDb.savePresets(widget.db, list);
+    if (!mounted) return;
+    setState(() => _presets = list);
+  }
+
+  /// 把当前这对时间存成一档。同名就覆盖——「上班」改时间不该留两行。
+  Future<void> _savePreset() async {
+    final c = TextEditingController(text: suggestPresetName(_ws, _we));
+    final v = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF151B26),
+        title: const Text('存成模板',
+            style: TextStyle(fontSize: 15, color: _kInk)),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          Text('时段 ${_hm(_ws)}–${_hm(_we)}',
+              style: const TextStyle(fontSize: 11.5, color: _kSub)),
+          const SizedBox(height: 12),
+          TextField(
+            controller: c,
+            autofocus: true,
+            style: const TextStyle(fontSize: 13.5, color: _kInk),
+            decoration: _dec('给这一档起个名，比如「上班」'),
+          ),
+        ]),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('算了', style: TextStyle(fontSize: 13, color: _kSub)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(c.text.trim()),
+            child: const Text('存下', style: TextStyle(fontSize: 13, color: _kBlue)),
+          ),
+        ],
+      ),
+    );
+    final label = (v ?? '').trim();
+    c.dispose();
+    if (label.isEmpty || !mounted) return;
+    final list = List<TimePreset>.from(_presets)
+      ..removeWhere((e) => e.label == label);
+    list.add(TimePreset(label, _ws, _we));
+    await _persistPresets(list);
+    if (mounted) _snack('存好了：$label ${_hm(_ws)}–${_hm(_we)}');
+  }
+
+  Future<void> _presetMenu(TimePreset p) async {
+    final act = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: const Color(0xFF151B26),
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(16))),
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 14, 18, 6),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text('${p.label} · ${_hm(p.start)}–${_hm(p.end)}',
+                  style: const TextStyle(fontSize: 12, color: _kSub)),
+            ),
+          ),
+          ListTile(
+            dense: true,
+            leading: const Icon(Icons.update, size: 18, color: _kBlue),
+            title: const Text('用现在的时间覆盖它',
+                style: TextStyle(fontSize: 13.5, color: _kInk)),
+            subtitle: Text('${_hm(_ws)}–${_hm(_we)}',
+                style: const TextStyle(fontSize: 10.5, color: _kSub)),
+            onTap: () => Navigator.of(ctx).pop('update'),
+          ),
+          ListTile(
+            dense: true,
+            leading: const Icon(Icons.edit, size: 18, color: _kSub),
+            title: const Text('改个名字',
+                style: TextStyle(fontSize: 13.5, color: _kInk)),
+            onTap: () => Navigator.of(ctx).pop('rename'),
+          ),
+          ListTile(
+            dense: true,
+            leading: const Icon(Icons.delete_outline, size: 18, color: _kRed),
+            title: const Text('删掉这一档',
+                style: TextStyle(fontSize: 13.5, color: _kRed)),
+            onTap: () => Navigator.of(ctx).pop('delete'),
+          ),
+          const SizedBox(height: 6),
+        ]),
+      ),
+    );
+    if (act == null || !mounted) return;
+
+    if (act == 'update') {
+      final list = [
+        for (final e in _presets)
+          e.label == p.label ? TimePreset(e.label, _ws, _we) : e
+      ];
+      await _persistPresets(list);
+      return;
+    }
+    if (act == 'delete') {
+      await _persistPresets(
+          [for (final e in _presets) if (e.label != p.label) e]);
+      return;
+    }
+    final c = TextEditingController(text: p.label);
+    final v = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF151B26),
+        title: const Text('改个名字',
+            style: TextStyle(fontSize: 15, color: _kInk)),
+        content: TextField(
+          controller: c,
+          autofocus: true,
+          style: const TextStyle(fontSize: 13.5, color: _kInk),
+          decoration: _dec('比如「上班」「带娃」'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('算了', style: TextStyle(fontSize: 13, color: _kSub)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(c.text.trim()),
+            child: const Text('改', style: TextStyle(fontSize: 13, color: _kBlue)),
+          ),
+        ],
+      ),
+    );
+    final label = (v ?? '').trim();
+    c.dispose();
+    if (label.isEmpty || !mounted) return;
+    await _persistPresets([
+      for (final e in _presets)
+        e.label == p.label ? TimePreset(label, e.start, e.end) : e
+    ]);
+  }
+
+  /// 从装了的 App 里挑一个：存包名，顺手记下名字给界面看。
+  Future<void> _pickApp() async {
+    final picked = await Navigator.of(context).push<InstalledApp>(
+      MaterialPageRoute(
+        builder: (_) => AppPickerPage(currentPackage: _pkg.text.trim()),
+      ),
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      _pkg.text = picked.package;
+      // 手填包名时 name == package，界面上就别重复显示两行一样的
+      _appName = picked.name == picked.package ? '' : picked.name;
+    });
   }
 
   void _snack(String s) {
@@ -408,6 +576,7 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
       quotaPerDay: _quota,
       mode: _mode,
       openPackage: _pkg.text.trim(),
+      openAppName: _appName.trim(),
       openUrl: _url.text.trim(),
       activeVersion: widget.routine?.activeVersion ?? 1,
       material: _material ? 'culture' : '',
@@ -705,6 +874,29 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
                 fontSize: 11.5, fontWeight: FontWeight.w600, color: _kSub)),
       );
 
+  /// 模板比普通 chip 多一行时间：名字在上、时段在下，一行能排开四五个。
+  Widget _presetChip(TimePreset p, bool on) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+      decoration: BoxDecoration(
+        color: on ? _kBlue.withOpacity(0.14) : Colors.transparent,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+            color: on ? _kBlue.withOpacity(0.5) : Colors.white12),
+      ),
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        Text(p.label,
+            style: TextStyle(
+                fontSize: 12,
+                color: on ? _kInk : _kSub,
+                fontWeight: on ? FontWeight.w600 : FontWeight.w400)),
+        const SizedBox(height: 1),
+        Text('${_hm(p.start)}–${_hm(p.end)}',
+            style: TextStyle(fontSize: 9, color: on ? _kBlue : Colors.white30)),
+      ]),
+    );
+  }
+
   Widget _chip(String label, bool on, VoidCallback onTap, {Color accent = _kBlue}) {
     return GestureDetector(
       onTap: onTap,
@@ -847,31 +1039,22 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
               ),
             const SizedBox(height: 10),
             Wrap(spacing: 6, runSpacing: 6, children: [
-              _chip('早上 7–10', _ws == 7 * 60 && _we == 10 * 60, () {
-                setState(() {
-                  _ws = 7 * 60;
-                  _we = 10 * 60;
-                });
-              }),
-              _chip('白天 9–18', _ws == 9 * 60 && _we == 18 * 60, () {
-                setState(() {
-                  _ws = 9 * 60;
-                  _we = 18 * 60;
-                });
-              }),
-              _chip('晚上 19–23', _ws == 19 * 60 && _we == 23 * 60, () {
-                setState(() {
-                  _ws = 19 * 60;
-                  _we = 23 * 60;
-                });
-              }),
-              _chip('睡前 21:30–00:30', _ws == 21 * 60 + 30 && _we == 30, () {
-                setState(() {
-                  _ws = 21 * 60 + 30;
-                  _we = 30;
-                });
-              }),
+              for (final p in _presets)
+                GestureDetector(
+                  onLongPress: () => _presetMenu(p),
+                  onTap: () => setState(() {
+                    _ws = p.start;
+                    _we = p.end;
+                  }),
+                  child: _presetChip(p, _ws == p.start && _we == p.end),
+                ),
+              _chip('＋ 存这一档', false, _savePreset),
             ]),
+            const Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: Text('点一下套用；长按能改名、用现在的时间覆盖或删掉。',
+                  style: TextStyle(fontSize: 10.5, color: Colors.white30)),
+            ),
             const SizedBox(height: 14),
             _label('哪几天'),
             Wrap(spacing: 6, runSpacing: 6, children: [
@@ -940,12 +1123,83 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
             ]),
             const SizedBox(height: 14),
             if (_mode == 'open') ...[
-              _label('App 包名（可选）'),
-              TextField(
-                controller: _pkg,
-                style: const TextStyle(fontSize: 12.5, color: _kInk),
-                decoration: _dec('com.phoenix.read'),
+              _label('打开哪个 App'),
+              InkWell(
+                onTap: _pickApp,
+                borderRadius: BorderRadius.circular(12),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withOpacity(0.03),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                        color: _pkg.text.trim().isEmpty
+                            ? _kLine
+                            : _kAmber.withOpacity(0.35)),
+                  ),
+                  child: Row(children: [
+                    Icon(
+                        _pkg.text.trim().isEmpty
+                            ? Icons.apps_outlined
+                            : Icons.check_circle_outline,
+                        size: 17,
+                        color: _pkg.text.trim().isEmpty ? _kSub : _kAmber),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _appName.isNotEmpty
+                                ? _appName
+                                : (_pkg.text.trim().isEmpty
+                                    ? '点这里挑一个'
+                                    : _pkg.text.trim()),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                fontSize: 13.5,
+                                color: _pkg.text.trim().isEmpty
+                                    ? _kSub
+                                    : _kInk),
+                          ),
+                          if (_appName.isNotEmpty && _pkg.text.trim().isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 2),
+                              child: Text(_pkg.text.trim(),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                      fontSize: 10, color: Colors.white24)),
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      _pkg.text.trim().isEmpty ? '选择 ›' : '换一个 ›',
+                      style: const TextStyle(fontSize: 11.5, color: _kBlue),
+                    ),
+                  ]),
+                ),
               ),
+              if (_pkg.text.trim().isNotEmpty)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton(
+                    onPressed: () => setState(() {
+                      _pkg.clear();
+                      _appName = '';
+                    }),
+                    style: TextButton.styleFrom(
+                        padding: EdgeInsets.zero,
+                        minimumSize: const Size(0, 30),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+                    child: const Text('不用 App，只开网页',
+                        style: TextStyle(fontSize: 11, color: _kSub)),
+                  ),
+                ),
               const SizedBox(height: 12),
               _label('打不开 App 时退到网页（可选）'),
               TextField(

@@ -170,6 +170,7 @@ class MainActivity : FlutterActivity() {
                     val pkg = call.argument<String>("package") ?: ""
                     result.success(openApp(pkg))
                 }
+                "listApps" -> result.success(listApps())
                 else -> result.notImplemented()
             }
         }
@@ -256,6 +257,39 @@ class MainActivity : FlutterActivity() {
         } catch (e: Exception) {
             false
         }
+    }
+
+    // 列出能从桌面点开的 App（名字 + 包名），给「选 App」那个搜索页用。
+    // 只靠 manifest 里 <queries> 的 MAIN/LAUNCHER，不申请 QUERY_ALL_PACKAGES；
+    // 真拿不到的，用户还能手填包名兜底。
+    private fun listApps(): List<Map<String, String>> {
+        val out = ArrayList<Map<String, String>>()
+        try {
+            val main = Intent(Intent.ACTION_MAIN)
+            main.addCategory(Intent.CATEGORY_LAUNCHER)
+            val list = packageManager.queryIntentActivities(main, 0)
+            val seen = HashSet<String>()
+            for (ri in list) {
+                val pkg = ri.activityInfo?.packageName ?: continue
+                // 自己不用出现在「选 App」里
+                if (pkg == packageName) continue
+                if (!seen.add(pkg)) continue
+                val label = try {
+                    ri.loadLabel(packageManager).toString().trim()
+                } catch (e: Exception) {
+                    ""
+                }
+                val m = HashMap<String, String>()
+                m["name"] = if (label.isEmpty()) pkg else label
+                m["package"] = pkg
+                out.add(m)
+            }
+            val coll = java.text.Collator.getInstance(java.util.Locale.CHINA)
+            out.sortWith { a, b -> coll.compare(a["name"], b["name"]) }
+        } catch (e: Exception) {
+            // 拿不到就返回空，Flutter 那边会提示手填
+        }
+        return out
     }
 
     // 按包名拉起 App。没装就退到应用市场，别让用户卡在「点了没反应」。

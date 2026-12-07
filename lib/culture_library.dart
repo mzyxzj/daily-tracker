@@ -36,6 +36,10 @@ class CultureLibraryPage extends StatefulWidget {
   /// 只读预览时可以先把「哪些条目已有工具包」传进来，省一次查询。
   final Set<int>? kitIds;
 
+  /// 「今天 / 昨天 / 3 天前」按哪天算。默认取真实时间；
+  /// 快照测试传一个固定值，否则过了零点截图就变色，天天报假失败。
+  final DateTime? now;
+
   const CultureLibraryPage({
     super.key,
     this.db,
@@ -44,6 +48,7 @@ class CultureLibraryPage extends StatefulWidget {
     this.items,
     this.onChanged,
     this.kitIds,
+    this.now,
   });
 
   @override
@@ -51,6 +56,7 @@ class CultureLibraryPage extends StatefulWidget {
 }
 
 class _CultureLibraryPageState extends State<CultureLibraryPage> {
+  DateTime get _now => widget.now ?? DateTime.now();
   static const Color _accent = Color(0xFF7DD3FC);
 
   List<Map<String, dynamic>> _items = [];
@@ -389,7 +395,7 @@ class _CultureLibraryPageState extends State<CultureLibraryPage> {
     if (raw.isEmpty) return _sort == 'opened' ? '还没打开过' : '日期未知';
     final d = DateTime.tryParse(raw);
     if (d == null) return raw;
-    final now = DateTime.now();
+    final now = _now;
     final today = DateTime(now.year, now.month, now.day);
     final diff = today.difference(DateTime(d.year, d.month, d.day)).inDays;
     if (diff == 0) return '今天';
@@ -407,7 +413,7 @@ class _CultureLibraryPageState extends State<CultureLibraryPage> {
     final d = DateTime.tryParse(raw);
     if (d == null) return '';
     const wd = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
-    final now = DateTime.now();
+    final now = _now;
     final date = d.year == now.year
         ? '${d.month}月${d.day}日'
         : '${d.year}年${d.month}月${d.day}日';

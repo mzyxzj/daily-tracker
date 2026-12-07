@@ -25,6 +25,57 @@ RoutineKind kindOf(String s) {
   }
 }
 
+/// 时间模板：「上班 08:30–17:30」这种，用户自己攒。
+///
+/// 内置的四档只是个起点——真实作息里「上班」不在 9 点整开始，
+/// 所以模板必须能改、能加、能删。存 ui_states，不占表。
+class TimePreset {
+  final String label;
+  final int start; // 从 0:00 起的分钟数
+  final int end;
+  const TimePreset(this.label, this.start, this.end);
+
+  Map<String, dynamic> toJson() => {'label': label, 'start': start, 'end': end};
+
+  static TimePreset? fromJson(dynamic m) {
+    if (m is! Map) return null;
+    final label = '${m['label'] ?? ''}'.trim();
+    final s = (m['start'] as num?)?.toInt();
+    final e = (m['end'] as num?)?.toInt();
+    if (label.isEmpty || s == null || e == null) return null;
+    if (s < 0 || s > 1439 || e < 0 || e > 1439) return null;
+    return TimePreset(label, s, e);
+  }
+}
+
+String hhmm(int minutes) {
+  final m = minutes % 1440;
+  final h = (m ~/ 60).toString().padLeft(2, '0');
+  return '$h:${(m % 60).toString().padLeft(2, '0')}';
+}
+
+const List<TimePreset> kDefaultTimePresets = [
+  TimePreset('早上', 7 * 60, 10 * 60),
+  TimePreset('白天', 9 * 60, 18 * 60),
+  TimePreset('上班', 8 * 60 + 30, 17 * 60 + 30),
+  TimePreset('晚上', 19 * 60, 23 * 60),
+  TimePreset('睡前', 21 * 60 + 30, 30),
+];
+
+/// 给新存的模板起个名。认得出来的给中文，认不出来就退回「08:30–17:30」。
+String suggestPresetName(int start, int end) {
+  bool near(int v, int t, int tol) => (v - t).abs() <= tol;
+  if (near(start, 8 * 60 + 30, 40) && near(end, 17 * 60 + 30, 40)) return '上班';
+  if (start >= 11 * 60 && start < 13 * 60 && end <= 15 * 60) return '午休';
+  if (start >= 6 * 60 && start < 9 * 60 && end <= 11 * 60) return '早上';
+  if (start >= 9 * 60 && start < 12 * 60 && end >= 17 * 60 && end <= 19 * 60) {
+    return '白天';
+  }
+  if (start >= 21 * 60 && end <= 2 * 60) return '睡前';
+  if (start >= 18 * 60 && start < 22 * 60 && end <= 24 * 60) return '晚上';
+  return '${hhmm(start)}–${hhmm(end)}';
+}
+
 class RoutineStep {
   final String text;
   final int secs;
@@ -76,6 +127,7 @@ class RoutineDef {
   final int quotaPerDay;
   final String mode; // steps / open
   final String openPackage;
+  final String openAppName; // 给人看的名字（「蓝色星原：旅谣」），包名只给系统
   final String openUrl;
   final int activeVersion;
   final String material; // '' / 'culture'：这条事件要不要从文化库里取素材
@@ -95,6 +147,7 @@ class RoutineDef {
     required this.quotaPerDay,
     required this.mode,
     required this.openPackage,
+    this.openAppName = '',
     required this.openUrl,
     required this.activeVersion,
     required this.material,
@@ -360,6 +413,8 @@ class RoutineDb {
     // v18：事件要能编辑——停用开关 + 2 分钟版脚本。
     await _ensureColumn(db, 'routines', 'enabled', 'INTEGER DEFAULT 1');
     await _ensureColumn(db, 'routines', 'quick_json', "TEXT DEFAULT ''");
+    // v19：包名之外再存一个显示名，列表里不该出现「com.xxx.yyy」。
+    await _ensureColumn(db, 'routines', 'open_app_name', "TEXT DEFAULT ''");
   }
 
   static Future<void> _ensureColumn(
@@ -515,6 +570,7 @@ class RoutineDb {
               quotaPerDay: (r['quota_per_day'] as num?)?.toInt() ?? 1,
               mode: '${r['mode'] ?? 'steps'}',
               openPackage: '${r['open_package'] ?? ''}',
+              openAppName: '${r['open_app_name'] ?? ''}',
               openUrl: '${r['open_url'] ?? ''}',
               activeVersion: (r['active_version'] as num?)?.toInt() ?? 1,
               material: '${r['material'] ?? ''}',
@@ -625,6 +681,7 @@ class RoutineDb {
         'quota_per_day': def.quotaPerDay,
         'mode': def.mode,
         'open_package': def.openPackage,
+        'open_app_name': def.openAppName,
         'open_url': def.openUrl,
         'material': def.material,
         'sort_order': sort + 1,
@@ -676,6 +733,7 @@ class RoutineDb {
             'quota_per_day': def.quotaPerDay,
             'mode': def.mode,
             'open_package': def.openPackage,
+            'open_app_name': def.openAppName,
             'open_url': def.openUrl,
             'material': def.material,
             'active_version': version,
@@ -763,8 +821,29 @@ class RoutineDb {
         whereArgs: [id]);
   }
 
-  static Future<String?> getState(Database db, String key) async {
-    final rows = await db.query('ui_states',
+  // ---- 时间模板 ----
+  static const String _presetKey = 'routine_time_presets';
+
+  /// 返回 null 表示「从没存过」，交给调用方塞默认值；
+  /// 返回空列表表示用户自己把模板全删了，不要再塞回去。
+  static Future<List<TimePreset>?> loadPresets(Database db) async {
+    try {
+      final raw = await getState(db, _presetKey);
+      if (raw == null || raw.trim().isEmpty) return null;
+      final d = jsonDecode(raw);
+      if (d is! List) return null;
+      return d.map(TimePreset.fromJson).whereType<TimePreset>().toList();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> savePresets(Database db, List<TimePreset> list) async {
+    await setState(
+        db, _presetKey, jsonEncode(list.map((e) => e.toJson()).toList()));
+  }
+
+  static Future<String?> getState(Database db, String key) async {    final rows = await db.query('ui_states',
         where: 'state_key = ?', whereArgs: [key], limit: 1);
     if (rows.isEmpty) return null;
     return '${rows.first['state_val'] ?? ''}';

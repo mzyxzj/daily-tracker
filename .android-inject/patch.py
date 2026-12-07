@@ -185,6 +185,33 @@ def main():
             changed = True
             print("added permission " + perm)
 
+    # Android 11+ 不看 <queries> 就一个 App 都列不出来（queryIntentActivities 返回空）。
+    # 只声明 MAIN/LAUNCHER 这一类，等价于「桌面能点开的」，不碰 QUERY_ALL_PACKAGES。
+    #
+    # 坑：flutter create 生成的壳里本来就有个 <queries>（PROCESS_TEXT，给复制粘贴用的）。
+    # 早先按「有 <queries> 就跳过」写，结果 MAIN/LAUNCHER 永远加不上，
+    # 装到手机上「选 App」一列空白。所以这里认的是 action，不是 <queries> 这个标签。
+    qm = re.search(r"<queries>([\s\S]*?)</queries>", mf)
+    if qm is None or "android.intent.category.LAUNCHER" not in qm.group(1):
+        our = """    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+"""
+        if qm is not None:
+            # 壳里已有 PROCESS_TEXT 那一块：整块重排，我们的放最前，别的原样留着
+            inner = qm.group(1).rstrip()
+            mf = mf[:qm.start()] + our + inner + "\n    </queries>" + mf[qm.end():]
+            print("added MAIN/LAUNCHER into existing <queries>")
+        else:
+            idx = mf.find("<application")
+            if idx < 0:
+                fail("<application 没找到，没法插 <queries>")
+            mf = mf[:idx] + our + "    </queries>\n" + mf[idx:]
+            print("added <queries> for listApps")
+        changed = True
+
     if 'android:name=".ClipWatchService"' not in mf:
         service = """        <service
             android:name=".ClipWatchService"

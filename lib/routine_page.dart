@@ -566,6 +566,18 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
     var ok = false;
     if (r.openPackage.isNotEmpty) {
       ok = await AppNative.openApp(r.openPackage);
+      // V5.1 之前包名是手填的，很多人填的是「蓝色星原：旅谣」这种中文名。
+      // 打不开就去装了的 App 里按名字认一次，别让人重新配。
+      if (!ok) {
+        final apps = await AppNative.listApps();
+        final key = (r.openAppName.isNotEmpty ? r.openAppName : r.openPackage).trim();
+        for (final a in apps) {
+          if (a.name == key || a.package == key) {
+            ok = await AppNative.openApp(a.package);
+            break;
+          }
+        }
+      }
     }
     if (!ok && r.openUrl.isNotEmpty) {
       ok = await AppNative.openUrl(r.openUrl);
