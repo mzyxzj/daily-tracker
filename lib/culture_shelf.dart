@@ -9,6 +9,7 @@
 import 'package:flutter/material.dart';
 import 'package:sqflite/sqflite.dart';
 
+import 'app_update.dart';
 import 'content_fetch.dart';
 import 'content_intake.dart';
 import 'culture_focus.dart';
@@ -278,6 +279,7 @@ class _CultureShelfPageState extends State<CultureShelfPage> {
               if (v == 'sync') _syncTree();
               if (v == 'hidden') _openHidden();
               if (v == 'clip') _toggleClip();
+              if (v == 'update') showUpdateDialog(context);
             },
             itemBuilder: (_) => [
               const PopupMenuItem(
@@ -302,6 +304,15 @@ class _CultureShelfPageState extends State<CultureShelfPage> {
                     value: 'hidden',
                     child: Text('不在树上的库',
                         style: TextStyle(fontSize: 13, color: _kInk))),
+              const PopupMenuDivider(),
+              PopupMenuItem(
+                  value: 'update',
+                  child: Row(children: const [
+                    Icon(Icons.system_update_alt, size: 15, color: _kSub),
+                    SizedBox(width: 10),
+                    Text('检查更新',
+                        style: TextStyle(fontSize: 13, color: _kInk)),
+                  ])),
             ],
           ),
         ],

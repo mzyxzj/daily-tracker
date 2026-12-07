@@ -51,10 +51,31 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
   Set<int> _skipped = {};
   Map<String, dynamic>? _material; // 「学习」事件今天要用的那条
 
+  /// 有新版才显示的那个图标。空＝当前是最新（或者没查出来）。
+  String _newTag = '';
+  // 一次进程只探一次，别把 GitHub 的匿名额度烧完，也别每次回首页都卡一下。
+  static bool _updateProbed = false;
+
   @override
   void initState() {
     super.initState();
     _load();
+    _probeUpdate();
+  }
+
+  /// 静默问一次有没有新版。不弹窗、不打扰，有就给个图标。
+  Future<void> _probeUpdate() async {
+    if (_updateProbed) return;
+    _updateProbed = true;
+    try {
+      final r = await checkAppUpdate();
+      final u = r.update;
+      if (u == null) return;
+      final cur = await AppNative.version();
+      if (compareVersion(u.version, cur.name) <= 0) return;
+      if (!mounted) return;
+      setState(() => _newTag = u.tag);
+    } catch (_) {}
   }
 
   Future<void> _load() async {
@@ -246,6 +267,13 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
                       color: _kInk,
                       letterSpacing: -0.4)),
               const Spacer(),
+              if (_newTag.isNotEmpty)
+                IconButton(
+                  onPressed: () => showUpdateDialog(context),
+                  icon: const Icon(Icons.system_update_alt, size: 19),
+                  color: _kAmber,
+                  tooltip: '有新版本 $_newTag',
+                ),
               if (widget.onOpenShelf != null)
                 IconButton(
                   onPressed: widget.onOpenShelf,
