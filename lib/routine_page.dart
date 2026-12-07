@@ -6,6 +6,7 @@
 // 长按卡片可以换一条（会计数），因为「换」这个动作本身就是推荐准不准的成绩单。
 
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:sqflite/sqflite.dart';
@@ -14,16 +15,19 @@ import 'app_update.dart';
 import 'player_target.dart';
 import 'routine.dart';
 import 'routine_edit.dart';
+import 'routine_tool.dart';
+import 'routine_tools.dart';
 
 const Color _kBg = Color(0xFF0B0F17);
 const Color _kInk = Color(0xFFF8FAFC);
 const Color _kSub = Color(0xFF94A3B8);
 const Color _kCard = Color(0xFF151B26);
+const Color _kLine = Color(0xFF243044);
 const Color _kAmber = Color(0xFFFBBF24);
 const Color _kBlue = Color(0xFF7DD3FC);
 
-String _todayKey() {
-  final n = DateTime.now();
+String _todayKey([DateTime? at]) {
+  final n = at ?? DateTime.now();
   return '${n.year}-${n.month.toString().padLeft(2, '0')}-${n.day.toString().padLeft(2, '0')}';
 }
 
@@ -31,11 +35,15 @@ class RoutineHomePage extends StatefulWidget {
   final Database db;
   final VoidCallback? onOpenShelf; // 素材库
   final VoidCallback? onManage; // 事件列表
+
+  /// 「现在」。测试注入固定时刻，否则快照会随时钟漂。
+  final DateTime? now;
   const RoutineHomePage({
     super.key,
     required this.db,
     this.onOpenShelf,
     this.onManage,
+    this.now,
   });
 
   @override
@@ -43,6 +51,7 @@ class RoutineHomePage extends StatefulWidget {
 }
 
 class _RoutineHomePageState extends State<RoutineHomePage> {
+  DateTime get _now => widget.now ?? DateTime.now();
   bool _loading = true;
   int _energy = 1;
   Map<int, RoutineVersion> _versions = {};
@@ -85,9 +94,9 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
       await RoutineDb.seed(db);
       final defs = await RoutineDb.load(db);
       final versions = await RoutineDb.loadVersions(db, defs);
-      final runs = await RoutineDb.runsToday(db, DateTime.now());
-      final e = await RoutineDb.energy(db, DateTime.now());
-      final skipRaw = await RoutineDb.getState(db, 'routine_skip_${_todayKey()}');
+      final runs = await RoutineDb.runsToday(db, _now);
+      final e = await RoutineDb.energy(db, _now);
+      final skipRaw = await RoutineDb.getState(db, 'routine_skip_${_todayKey(_now)}');
       final skipped = <int>{};
       if (skipRaw != null && skipRaw.isNotEmpty) {
         for (final p in skipRaw.split(',')) {
@@ -101,7 +110,7 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
         versions: versions,
         runsToday: runs,
         energy: e,
-        now: DateTime.now(),
+        now: _now,
       );
       final material = await _pickMaterial(db);
       if (!mounted) return;
@@ -137,7 +146,7 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
   }
 
   Future<void> _setEnergy(int v) async {
-    await RoutineDb.setEnergy(widget.db, v, DateTime.now());
+    await RoutineDb.setEnergy(widget.db, v, _now);
     setState(() => _energy = v);
     await _load();
   }
@@ -147,7 +156,7 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
     if (p == null) return;
     _skipped.add(p.routine.id);
     await RoutineDb.setState(
-        widget.db, 'routine_skip_${_todayKey()}', _skipped.join(','));
+        widget.db, 'routine_skip_${_todayKey(_now)}', _skipped.join(','));
     await _load();
   }
 
@@ -192,7 +201,7 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
     );
     if (picked == null) return;
     // 记一次「换」，用来判断推荐准不准。
-    final key = 'routine_swaps_${_todayKey()}';
+    final key = 'routine_swaps_${_todayKey(_now)}';
     final raw = await RoutineDb.getState(widget.db, key);
     final n = (int.tryParse('${raw ?? ''}') ?? 0) + 1;
     await RoutineDb.setState(widget.db, key, '$n');
@@ -361,7 +370,7 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
           onPressed: () async {
             // 放开今天的跳过记录，重新排一遍
             await RoutineDb.setState(
-                widget.db, 'routine_skip_${_todayKey()}', '');
+                widget.db, 'routine_skip_${_todayKey(_now)}', '');
             await _load();
           },
           child: const Text('重排今天的',
@@ -557,6 +566,7 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
   bool _finished = false; // 走到收尾面板
   bool _openStarted = false;
   int? _runId;
+  List<RoutineTool> _tools = const [];
 
   List<RoutineStep> get _steps =>
       widget.quick ? widget.routine.quickSteps : widget.version.steps;
@@ -567,6 +577,66 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
   void initState() {
     super.initState();
     _begin();
+    _loadTools();
+  }
+
+  /// 配件架。加载失败就当没有，不能因为一张表把执行页拖白。
+  Future<void> _loadTools() async {
+    try {
+      final list = await ToolDb.list(widget.db, widget.routine.id);
+      if (mounted) setState(() => _tools = list);
+    } catch (_) {}
+  }
+
+  Future<void> _openTools() async {
+    if (widget.routine.id == 0) return;
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => RoutineToolsPage(
+        db: widget.db,
+        routineId: widget.routine.id,
+        routineName: widget.routine.name,
+      ),
+    ));
+    await _loadTools();
+  }
+
+  /// 点开一个工具就算它被用过一次——排序全靠这个数。
+  ///
+  /// 文本和图片是「打开即算」：不等页面关掉，看两眼就退也不算白点。
+  /// 链接和 App 得真跳成功了才算，跳失败不该给它加分。
+  Future<void> _useTool(RoutineTool t) async {
+    if (t.isNote) {
+      await ToolDb.touch(widget.db, t.id);
+      await _loadTools();
+      if (!mounted) return;
+      await Navigator.of(context).push(MaterialPageRoute(
+          builder: (_) => ToolNoteReadPage(
+              tool: t, routineName: widget.routine.name)));
+      return;
+    }
+    if (t.isImage) {
+      await ToolDb.touch(widget.db, t.id);
+      await _loadTools();
+      if (!mounted) return;
+      await Navigator.of(context).push(MaterialPageRoute(
+          builder: (_) => ToolImageViewer(path: t.target, title: t.title)));
+      return;
+    }
+    var ok = true;
+    if (t.isUrl) {
+      ok = await AppNative.openUrl(t.target);
+    } else if (t.isApp) {
+      ok = await AppNative.openApp(t.target);
+    }
+    if (!ok) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('这个现在打不开，去工具库里改一下地址'),
+          duration: Duration(seconds: 2)));
+      return;
+    }
+    await ToolDb.touch(widget.db, t.id);
+    await _loadTools();
   }
 
   Future<void> _begin() async {
@@ -667,6 +737,13 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
         title: Text(widget.quick ? '${r.name} · 2 分钟版' : r.name,
             style: const TextStyle(fontSize: 14, color: _kInk)),
         actions: [
+          if (widget.routine.id > 0)
+            IconButton(
+              icon: const Icon(Icons.widgets_outlined, size: 18),
+              color: _kSub,
+              tooltip: '工具库',
+              onPressed: _openTools,
+            ),
           Padding(
             padding: const EdgeInsets.only(right: 14),
             child: Center(
@@ -825,69 +902,222 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
     );
   }
 
-  // ---- 跳 App 的事件：只有开始和结束 ----
+  // ---- 跳 App 的事件：主程序 + 配件架 ----
+  //
+  // 上半屏还是「打开 App」，下半屏是这一个场景的配件：
+  // 地图在哪、今天刷什么、上次的配装截图。进游戏前扫一眼，卡住时切回来看。
   Widget _openBody() {
     final r = widget.routine;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 26),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(r.icon, style: const TextStyle(fontSize: 40)),
-          const SizedBox(height: 16),
-          Text(r.name,
-              style: const TextStyle(
-                  fontSize: 26,
-                  fontWeight: FontWeight.w700,
-                  color: _kInk,
-                  letterSpacing: -0.5)),
-          const SizedBox(height: 12),
-          Text('到这就停：${r.endCondition}',
-              style: const TextStyle(fontSize: 14, height: 1.6, color: _kAmber)),
-          const SizedBox(height: 6),
-          const Text('不用记账时长，玩完点一下就行',
-              style: TextStyle(fontSize: 11, color: _kSub)),
-          const SizedBox(height: 30),
-          SizedBox(
-            width: double.infinity,
-            child: FilledButton(
-              onPressed: _openTarget,
-              style: FilledButton.styleFrom(
-                backgroundColor: Colors.white,
-                foregroundColor: Colors.black87,
-                padding: const EdgeInsets.symmetric(vertical: 15),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12)),
+    return LayoutBuilder(builder: (context, box) {
+      return SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 26),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: box.maxHeight),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(r.icon, style: const TextStyle(fontSize: 40)),
+              const SizedBox(height: 16),
+              Text(r.name,
+                  style: const TextStyle(
+                      fontSize: 26,
+                      fontWeight: FontWeight.w700,
+                      color: _kInk,
+                      letterSpacing: -0.5)),
+              const SizedBox(height: 12),
+              Text('到这就停：${r.endCondition}',
+                  style: const TextStyle(
+                      fontSize: 14, height: 1.6, color: _kAmber)),
+              const SizedBox(height: 6),
+              const Text('不用记账时长，玩完点一下就行',
+                  style: TextStyle(fontSize: 11, color: _kSub)),
+              const SizedBox(height: 26),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  onPressed: _openTarget,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: Colors.white,
+                    foregroundColor: Colors.black87,
+                    padding: const EdgeInsets.symmetric(vertical: 15),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
+                  ),
+                  child: const Text('打开 App',
+                      style: TextStyle(
+                          fontSize: 14, fontWeight: FontWeight.w700)),
+                ),
               ),
-              child: const Text('打开 App',
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton(
+                  onPressed: () => setState(() => _finished = true),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: _kInk,
+                    side: const BorderSide(color: Colors.white24),
+                    padding: const EdgeInsets.symmetric(vertical: 15),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
+                  ),
+                  child: const Text('做完了 / 到点了',
+                      style: TextStyle(fontSize: 13)),
+                ),
+              ),
+              if (_openStarted)
+                const Padding(
+                  padding: EdgeInsets.only(top: 14),
+                  child: Text('已经送你去 App 了，回来点上面那个就是',
+                      style: TextStyle(fontSize: 10.5, color: _kSub)),
+                ),
+              if (_tools.isNotEmpty) ...[
+                const SizedBox(height: 28),
+                _toolShelf(),
+              ] else
+                Padding(
+                  padding: const EdgeInsets.only(top: 20),
+                  child: GestureDetector(
+                    onTap: _openTools,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 11),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: Colors.white12),
+                      ),
+                      child: const Row(children: [
+                        Icon(Icons.widgets_outlined,
+                            size: 15, color: _kSub),
+                        SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            '给它配个工具库：地图、攻略、今天要刷的',
+                            style: TextStyle(fontSize: 11, color: _kSub),
+                          ),
+                        ),
+                        Icon(Icons.chevron_right, size: 16, color: _kSub),
+                      ]),
+                    ),
+                  ),
+                ),
+              const SizedBox(height: 24),
+            ],
+          ),
+        ),
+      );
+    });
+  }
+
+  Widget _toolShelf() {
+    final shown = _tools.take(6).toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(children: [
+          const Text('辅助工具',
+              style: TextStyle(
+                  fontSize: 11,
+                  letterSpacing: 0.6,
+                  fontWeight: FontWeight.w600,
+                  color: _kSub)),
+          const SizedBox(width: 8),
+          Text('${_tools.length}',
+              style: const TextStyle(fontSize: 10, color: Colors.white24)),
+          const Spacer(),
+          if (_tools.length > shown.length)
+            GestureDetector(
+              onTap: _openTools,
+              child: Text('全部 ${_tools.length} 个 ›',
+                  style: const TextStyle(fontSize: 10.5, color: _kBlue)),
+            )
+          else
+            GestureDetector(
+              onTap: _openTools,
+              child: const Icon(Icons.tune, size: 14, color: Colors.white24),
+            ),
+        ]),
+        const SizedBox(height: 10),
+        LayoutBuilder(builder: (context, c) {
+          final w = (c.maxWidth - 9) / 2;
+          return Wrap(
+            spacing: 9,
+            runSpacing: 9,
+            children: [
+              for (final t in shown)
+                SizedBox(width: w, child: _toolCard(t)),
+            ],
+          );
+        }),
+      ],
+    );
+  }
+
+  Widget _toolCard(RoutineTool t) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(11),
+      onTap: () => _useTool(t),
+      child: Container(
+        height: 54,
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
+        decoration: BoxDecoration(
+          color: _kCard,
+          borderRadius: BorderRadius.circular(11),
+          border: Border.all(color: _kLine),
+        ),
+        child: Row(children: [
+          _toolBadge(t),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(t.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: _kInk)),
+                const SizedBox(height: 2),
+                Text(
+                    t.useCount > 0
+                        ? '${t.kindLabel} · ${t.useCount} 次'
+                        : t.kindLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 9, color: _kSub)),
+              ],
             ),
           ),
-          const SizedBox(height: 8),
-          SizedBox(
-            width: double.infinity,
-            child: OutlinedButton(
-              onPressed: () => setState(() => _finished = true),
-              style: OutlinedButton.styleFrom(
-                foregroundColor: _kInk,
-                side: const BorderSide(color: Colors.white24),
-                padding: const EdgeInsets.symmetric(vertical: 15),
-                shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12)),
-              ),
-              child: const Text('做完了 / 到点了',
-                  style: TextStyle(fontSize: 13)),
-            ),
-          ),
-          if (_openStarted)
-            const Padding(
-              padding: EdgeInsets.only(top: 14),
-              child: Text('已经送你去 App 了，回来点上面那个就是',
-                  style: TextStyle(fontSize: 10.5, color: _kSub)),
-            ),
-          const Spacer(flex: 2),
-        ],
+        ]),
+      ),
+    );
+  }
+
+  Widget _toolBadge(RoutineTool t) {
+    final fallback = Container(
+      width: 28,
+      height: 28,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: Colors.white.withOpacity(0.05),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(toolKindIcon(t.kind),
+          style: const TextStyle(fontSize: 14)),
+    );
+    if (!t.isImage) return fallback;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(8),
+      child: Image.file(
+        File(t.target),
+        width: 28,
+        height: 28,
+        fit: BoxFit.cover,
+        cacheWidth: 84,
+        errorBuilder: (_, __, ___) => fallback,
       ),
     );
   }

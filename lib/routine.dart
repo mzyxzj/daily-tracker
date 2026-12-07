@@ -10,6 +10,8 @@ import 'dart:convert';
 
 import 'package:sqflite/sqflite.dart';
 
+import 'routine_tool.dart';
+
 /// 事件类型。用「耗电 / 回电」而不是「学习 / 娱乐」，
 /// 因为这两个词能直接对上「前额叶电量」，不会出现「累的时候被推深蹲」。
 enum RoutineKind { drain, charge, neutral }
@@ -415,6 +417,8 @@ class RoutineDb {
     await _ensureColumn(db, 'routines', 'quick_json', "TEXT DEFAULT ''");
     // v19：包名之外再存一个显示名，列表里不该出现「com.xxx.yyy」。
     await _ensureColumn(db, 'routines', 'open_app_name', "TEXT DEFAULT ''");
+    // v20：事件下面挂一个工具库（链接 / 文本 / 别的 App / 图片）。
+    await ToolDb.ensureTables(db);
   }
 
   static Future<void> _ensureColumn(
@@ -752,6 +756,7 @@ class RoutineDb {
   }
 
   static Future<void> remove(Database db, int id) async {
+    await ToolDb.removeAllOf(db, id);
     await db.delete('routine_versions', where: 'routine_id = ?', whereArgs: [id]);
     await db.delete('routine_runs', where: 'routine_id = ?', whereArgs: [id]);
     await db.delete('routines', where: 'id = ?', whereArgs: [id]);

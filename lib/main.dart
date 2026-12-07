@@ -66,7 +66,7 @@ class AppDatabase {
     final dir = await getApplicationDocumentsDirectory();
     return openDatabase(
       p.join(dir.path, 'daily_tracker.db'),
-      version: 19,
+      version: 20,
       onCreate: (db, v) async {
         await db.execute('CREATE TABLE status_items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, type TEXT NOT NULL, allow_inherit INTEGER DEFAULT 1, sort_order INTEGER DEFAULT 0)');
         await db.execute('CREATE TABLE status_records (id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, date TEXT NOT NULL, value TEXT DEFAULT "", UNIQUE(item_id, date))');
@@ -86,6 +86,10 @@ class AppDatabase {
         await RoutineDb.seed(db);
       },
       onUpgrade: (db, oldV, newV) async {
+        if (oldV.compareTo(20) == -1) {
+          // v20：事件下面挂工具库——链接 / 文本 / 别的 App / 图片。
+          try { await RoutineDb.ensureTables(db); } catch (_) {}
+        }
         if (oldV.compareTo(19) == -1) {
           // v19：事件能「选 App」打开——多存一个给人看的名字。
           try { await RoutineDb.ensureTables(db); } catch (_) {}

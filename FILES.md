@@ -1,42 +1,37 @@
-# Empire-V5.3 覆盖清单（5.3.0）
+# Empire-V5.4 覆盖清单（5.4.0）
 
 整包必须**全量覆盖**：`lib/` + `pubspec.yaml` + `.github/workflows/build.yml` + `.android-inject/`。
 `lib/culture_feed.dart` 在 5.1 已删除，若你的工程里还有，先删掉。
 
-> 5.3 只改一处：把「检查更新」补回来（5.1 删视频流时把它一起删了）。
-> 首页右上角「有新版才亮」的图标 + 素材库 ⋮ 菜单里的常驻项。
-> 其余文件与 5.2 相同，仍然要全量覆盖（清单里是本版实测的 MD5）。
+> 5.4 只做一件事：给事件加**工具库**——主程序还是「打开 App」，
+> 但地图工具、今日规划、配装截图这些「次程序」收到同一个页面里。
 >
-> 5.2 的两件事（选 App、时间模板可编辑）尚未装过的，这一版一并带上。
+> 1. **新文件 `lib/routine_tool.dart`**：`RoutineTool` 模型 + `ToolDb`
+>    （增删改查、`touch` 记用量、`copyTo` 跨事件搬、`counts` 统计）+
+>    `ToolImages`（图片存 `tool_images/` 的一份副本，原图删了也不裂）。
+>    新表 `routine_tools`，排序 `pinned DESC, use_count DESC, sort ASC`。
+> 2. **新文件 `lib/routine_tools.dart`**：管理页。四类条目（链接 / 文本 /
+>    另一个 App / 图片）、长按菜单（改名、钉住、复制到别的事件、删除）、
+>    「从别的事件搬」批量勾选、空库时「按名字搜攻略」一键生成 B 站搜索链接。
+>    另含只读文本页、文本编辑页、图片查看页。
+> 3. `lib/routine.dart`：`ensureTables` 里建 `routine_tools`；`remove` 事件时
+>    连工具带图片一起清（`ToolDb.removeAllOf`）。
+> 4. `lib/routine_page.dart`：执行页（mode=open）下半屏加「辅助工具」2 列格子，
+>    最多 6 个、超出折叠；`_useTool` 打开即计数（链接/App 要真跳成功才算）；
+>    右上角加工具库入口；没配时给一条引导。首页 `RoutineHomePage` 接受可选
+>    `now`（快照测试用，避免随时钟漂）。
+> 5. `lib/routine_edit.dart`：「工具库」段落，点进管理页；事件列表的副标题
+>    多一项「N 个工具」。
+> 6. `lib/main.dart`：数据库 19 → **20**，补建 `routine_tools`。
 >
-> 1. **新文件 `lib/app_picker.dart`**：选 App 页。列出手机里能点开的应用，
->    搜索框输名字即可，点一条返回「名字 + 包名」。右上角保留手填包名兜底。
-> 2. **新文件里没有新表**：模板存 `ui_states` 的 `routine_time_presets`，
->    没存过给内置五档（含「上班 08:30–17:30」），全删了不会再塞回默认。
-> 3. `lib/routine.dart`：新增 `TimePreset` / `hhmm` / `kDefaultTimePresets` /
->    `suggestPresetName`；`RoutineDb.loadPresets` / `savePresets`；
->    `RoutineDef` 加 `openAppName`（数据库多一列 `open_app_name`）。
-> 4. `lib/routine_edit.dart`：「App 包名（可选）」输入框换成选择器行；
->    时间预设从写死四档改成可编辑的五档 + 「＋ 存这一档」，长按能改名 /
->    覆盖 / 删除。只改时间不升版本，改步骤才升。
-> 5. `lib/routine_page.dart`：执行时包名打不开，会去已装列表按名字再认一次
->    （救回以前手填成中文名的老数据）。
-> 6. `lib/app_update.dart`：新增 `InstalledApp` 与 `AppNative.listApps()`。
-> 7. `lib/main.dart`：数据库 18 → **19**，补 `routines.open_app_name`。
-> 8. `lib/culture_library.dart`：`CultureLibraryPage` 加可选 `now`，
->    快照测试注入固定时间，不再隔天报假失败。
-> 9. `.android-inject/MainActivity.kt`：新增 `listApps`（MAIN/LAUNCHER，
->    中文 Collator 排序，排除自己）。
-> 10. `.android-inject/patch.py`：manifest 注入 `<queries>`（只声明 MAIN/LAUNCHER，
->     **不申请 QUERY_ALL_PACKAGES**）。已注入过的会跳过。
-> 11. 版本号 5.1.0+20 → **5.2.0+21**；依赖不变。
-> 12. 测试 123 条全绿；`flutter analyze` 无 error。
+> **没有新的原生改动**：图片走已有的 `image_picker` + `path_provider`，
+> 链接和 App 走 5.2/5.3 已有的 `openUrl` / `openApp` / `listApps`。
+> `.android-inject/` 六个文件与 5.3 完全一致，可以不动。
+
+## 文件指纹（本版实测）
 
 | 文件 | 字节 | MD5 |
-|---|---|---|
-| `pubspec.yaml` | 558 | `6442768fe04f2432c6cef904308af54c` |
-| `README.md` | 53,957 | `44d7d1e75825c9a52fbb22b86a32bd00` |
-| `.github/workflows/build.yml` | 9,510 | `8bf57bcb3475baac480584878f35875b` |
+|---|---:|---|
 | `lib/app_picker.dart` | 8,012 | `2b6eab75f257009918fe16379eb9033b` |
 | `lib/app_update.dart` | 19,846 | `55a2527f92f9727491b9116792616502` |
 | `lib/content_feed.dart` | 14,941 | `c477ce3b9f98a85a1099be539f3337a1` |
@@ -52,14 +47,16 @@
 | `lib/empire_assets.dart` | 897,977 | `61e06d9173a85e0dc101524597d8acc6` |
 | `lib/empire_data.dart` | 19,564 | `aaca4183f71cc53fce9777e9181e76c2` |
 | `lib/empire_page.dart` | 71,718 | `9bab00fac714fa2db5694fe15d00041d` |
-| `lib/main.dart` | 139,867 | `c1cff9bf896d5f7ee99fe95438d27d4c` |
+| `lib/main.dart` | 140,072 | `97fa944d98bbe8ee66891abceecdb1b4` |
 | `lib/medical_page.dart` | 66,637 | `cac60111718de4e5939b357a29719d6c` |
 | `lib/native_clip.dart` | 7,430 | `0b36583f1fd34fff83a2e5020db0f2fa` |
 | `lib/pages_extra.dart` | 138,365 | `b0f000e5b91e1c8b3575c3cefb5712e6` |
 | `lib/player_target.dart` | 6,822 | `89994578d532502da9d6ceac81320087` |
-| `lib/routine.dart` | 29,466 | `3447eeec132d3e6b407e0bd938d6892e` |
-| `lib/routine_edit.dart` | 50,595 | `347f17de16e135876ea707e85e8ad8d1` |
-| `lib/routine_page.dart` | 35,166 | `b690bfcdcfcd7b8b2c77beb27b071d7a` |
+| `lib/routine.dart` | 29,658 | `ae45b7c3819b9473dadb34bf520f525f` |
+| `lib/routine_edit.dart` | 52,590 | `f92240b59acde9386adbc9c273fac54e` |
+| `lib/routine_page.dart` | 43,211 | `cbf85854ae1c3da13fe7f858cd3055b3` |
+| `lib/routine_tool.dart` | 10,512 | `bf99d32bb7f576a38ff85a6f6d9a9ff8` |
+| `lib/routine_tools.dart` | 38,096 | `b2fb3054f339d1efb7382ab525efda65` |
 | `.android-inject/MainActivity.kt` | 14,399 | `8e8aa94354eb566cf872d5f989faa77b` |
 | `.android-inject/ClipWatchService.kt` | 30,140 | `6d26333b7226dbbb0e3813907f79cc18` |
 | `.android-inject/ClipPromptActivity.kt` | 7,346 | `7bb2d5f83cbfafeb33ccab85619b3e22` |

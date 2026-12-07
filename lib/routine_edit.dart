@@ -12,6 +12,8 @@ import 'package:sqflite/sqflite.dart';
 import 'app_picker.dart';
 import 'app_update.dart';
 import 'routine.dart';
+import 'routine_tool.dart';
+import 'routine_tools.dart';
 
 const Color _kBg = Color(0xFF0B0F17);
 const Color _kInk = Color(0xFFF8FAFC);
@@ -51,6 +53,7 @@ class RoutineListPage extends StatefulWidget {
 class _RoutineListPageState extends State<RoutineListPage> {
   List<RoutineDef> _defs = [];
   Map<int, RoutineVersion> _versions = {};
+  Map<int, int> _toolCounts = {};
   List<RoutineRun> _week = [];
   bool _loading = true;
 
@@ -65,10 +68,15 @@ class _RoutineListPageState extends State<RoutineListPage> {
       final defs = await RoutineDb.load(widget.db);
       final versions = await RoutineDb.loadVersions(widget.db, defs);
       final week = await RoutineDb.recentRuns(widget.db, days: 7);
+      Map<int, int> tools = const {};
+      try {
+        tools = await ToolDb.counts(widget.db);
+      } catch (_) {}
       if (!mounted) return;
       setState(() {
         _defs = defs;
         _versions = versions;
+        _toolCounts = tools;
         _week = week;
         _loading = false;
       });
@@ -203,6 +211,7 @@ class _RoutineListPageState extends State<RoutineListPage> {
       '每天 ${r.quotaPerDay} 次',
       'v$version',
     ];
+    if ((_toolCounts[r.id] ?? 0) > 0) sub.add('${_toolCounts[r.id]} 个工具');
     if (done > 0) sub.add('本周完成 $done 次');
     if (last != null && last.feel == 2) sub.add('上次：太难');
     if (last != null && last.abortedAt > 0) sub.add('上次断在第 ${last.abortedAt} 步');
@@ -346,6 +355,20 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
     if (r != null && _steps.isEmpty) _loadSteps();
     if (r != null) _loadHistory();
     _loadPresets();
+  }
+
+  /// 工具库只能挂在已经存在的事件上——新建时 id 还是 0，没有可挂的地方。
+  Future<void> _openTools() async {
+    final r = widget.routine;
+    if (r == null) return;
+    final name = _name.text.trim().isEmpty ? r.name : _name.text.trim();
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => RoutineToolsPage(
+        db: widget.db,
+        routineId: r.id,
+        routineName: name,
+      ),
+    ));
   }
 
   @override
@@ -1245,6 +1268,7 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
               ],
             ],
           ]),
+          if (!_isNew) _toolsSection(),
           if (canDelete) _historySection(),
           if (canDelete)
             TextButton(
@@ -1291,6 +1315,38 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
         child: Icon(icon, size: 15, color: _kSub),
       ),
     );
+  }
+
+  Widget _toolsSection() {
+    return _section('工具库', [
+      InkWell(
+        onTap: _openTools,
+        borderRadius: BorderRadius.circular(9),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 3),
+          child: Row(children: [
+            const Text('🧰', style: TextStyle(fontSize: 16)),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('地图、攻略、今天要刷的',
+                        style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: _kInk)),
+                    const SizedBox(height: 3),
+                    const Text('主程序还是上面那个 App，这些是围着它转的',
+                        style: TextStyle(fontSize: 10.5, color: _kSub)),
+                  ]),
+            ),
+            const Text('管理 ›',
+                style: TextStyle(fontSize: 11.5, color: _kBlue)),
+          ]),
+        ),
+      ),
+    ]);
   }
 
   Widget _historySection() {
