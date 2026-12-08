@@ -55,7 +55,7 @@
 | `lib/empire_assets.dart` | 897,977 | `61e06d9173a85e0dc101524597d8acc6` |
 | `lib/empire_data.dart` | 21,015 | `f3c696ded3b8507f4cfcf3f712f80d27` |
 | `lib/empire_page.dart` | 72,777 | `3d4e276226dde40f36deae7392598a57` |
-| `lib/main.dart` | 151,083 | `7747967f2755247aeb0397122af99ca7` |
+| `lib/main.dart` | 151,564 | `3798776c88f882d38c18e166148e5a7f` |
 | `lib/medical_page.dart` | 77,573 | `46242bd0317321cff18f6fbecdf26207` |
 | `lib/modules_drawer.dart` | 8,284 | `42220f66aa62c0ffbac4fb5f6b28c9d5` |
 | `lib/native_clip.dart` | 7,430 | `0b36583f1fd34fff83a2e5020db0f2fa` |
