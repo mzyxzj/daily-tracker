@@ -14,6 +14,7 @@ import 'package:sqflite/sqflite.dart';
 
 import 'app_picker.dart';
 import 'app_update.dart';
+import 'nav_intent.dart';
 import 'routine.dart';
 import 'routine_tool.dart';
 
@@ -118,6 +119,8 @@ class _RoutineToolsPageState extends State<RoutineToolsPage> {
           _sheetItem(ctx, 'app', '📱', '另一个 App',
               '从装了的应用里选，当作辅助程序'),
           _sheetItem(ctx, 'image', '🖼', '图片', '地图截图、路线图，存在本地'),
+          _sheetItem(ctx, 'go', '➡️', '跳到 App 里',
+              '家庭某个人、今日某个板块、医疗急救、某条素材'),
           _sheetItem(ctx, 'search', '🔍', '按名字搜攻略',
               '用「${toolKeywordOf(widget.routineName)}」生成一条搜索链接'),
           const SizedBox(height: 8),
@@ -137,6 +140,9 @@ class _RoutineToolsPageState extends State<RoutineToolsPage> {
         break;
       case 'image':
         await _addImage();
+        break;
+      case 'go':
+        await _addGo();
         break;
       case 'search':
         await _addSearch();
@@ -287,6 +293,130 @@ class _RoutineToolsPageState extends State<RoutineToolsPage> {
       title: '${toolKeywordOf(widget.routineName)} 攻略',
       target: url,
       note: 'bilibili 搜索',
+    );
+    await _refresh();
+  }
+
+  /// 第 5 类：跳到本 App 里。
+  ///
+  /// 这一类的价值和别的工具不一样：链接/App 是「跳出去」，
+  /// 它是「跳回来」——把这条事件需要的那个东西，从别的模块直接拿过来。
+  /// 比如「睡前复盘」挂一个「今日 · 战略聚焦」，做到这一步就不用自己翻。
+  Future<void> _addGo() async {
+    // 先查好候选，再弹窗。在 sheet 里现查会让列表闪一下空。
+    final rows = <Map<String, String>>[];
+    // 家庭：成员
+    try {
+      final members = await widget.db.query('modules',
+          where: 'is_member = 1', orderBy: 'sort_order ASC, id ASC');
+      for (final m in members) {
+        rows.add({
+          'label': '家庭 · ${m['title']}',
+          'target': 'family:${m['id']}',
+          'icon': '🏠',
+        });
+      }
+    } catch (_) {}
+    // 今日：四个板块
+    for (final s in const [
+      ['summary', '今日小结'],
+      ['status', '每日状态'],
+      ['focus', '战略聚焦'],
+      ['schedule', '日程打卡'],
+    ]) {
+      rows.add({
+        'label': '今日 · ${s[1]}',
+        'target': 'today:${s[0]}',
+        'icon': '📅',
+      });
+    }
+    // 医疗：三个 tab
+    for (final s in const [
+      ['emergency', '急救'],
+      ['treat', '治疗'],
+      ['prevent', '预防'],
+    ]) {
+      rows.add({
+        'label': '医疗 · ${s[1]}',
+        'target': 'medical:${s[0]}',
+        'icon': '🩺',
+      });
+    }
+    // 文化：最近 8 条素材
+    try {
+      final items = await widget.db.query('culture_items',
+          columns: ['id', 'title'],
+          orderBy: 'COALESCE(last_open_at, created_at) DESC, id DESC',
+          limit: 8);
+      for (final i in items) {
+        final title = '${i['title'] ?? ''}'.trim();
+        if (title.isEmpty) continue;
+        rows.add({
+          'label': '文化 · $title',
+          'target': 'culture:${i['id']}',
+          'icon': '📚',
+        });
+      }
+    } catch (_) {}
+    rows.add({'label': '帝国 · 总览', 'target': 'empire', 'icon': '🏛'});
+    rows.add({'label': '规划 · 科技树', 'target': 'plan', 'icon': '🌳'});
+
+    if (!mounted) return;
+    final picked = await showModalBottomSheet<Map<String, String>>(
+      context: context,
+      backgroundColor: _kCard,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(ctx).size.height * 0.7),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const SizedBox(height: 14),
+            const Text('跳到 App 里的某一处',
+                style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: _kInk)),
+            const SizedBox(height: 2),
+            const Text('只列能直接落到具体位置的地方',
+                style: TextStyle(fontSize: 10.5, color: _kSub)),
+            const SizedBox(height: 8),
+            Flexible(
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: rows.length,
+                itemBuilder: (c, i) {
+                  final r = rows[i];
+                  return ListTile(
+                    dense: true,
+                    leading: Text(r['icon'] ?? '•',
+                        style: const TextStyle(fontSize: 17)),
+                    title: Text(r['label'] ?? '',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            fontSize: 13, color: _kInk)),
+                    onTap: () => Navigator.pop(c, r),
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: 8),
+          ]),
+        ),
+      ),
+    );
+    if (picked == null || !mounted) return;
+    await ToolDb.add(
+      widget.db,
+      routineId: widget.routineId,
+      kind: kToolGo,
+      title: picked['label'] ?? '跳转',
+      target: picked['target'] ?? '',
+      note: 'App 内跳转',
     );
     await _refresh();
   }
@@ -582,6 +712,13 @@ class _RoutineToolsPageState extends State<RoutineToolsPage> {
         await Navigator.of(context).push(MaterialPageRoute(
             builder: (_) => ToolImageViewer(path: t.target, title: t.title)));
         break;
+      case kToolGo:
+        final it = NavIntent.parse(t.target);
+        await ToolDb.touch(widget.db, t.id);
+        if (!mounted) return;
+        Navigator.of(context).pop();
+        if (it != null) requestNav(it);
+        return;
     }
     await ToolDb.touch(widget.db, t.id);
     await _refresh();

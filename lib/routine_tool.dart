@@ -15,12 +15,15 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 
-/// url / note / app / image。
+/// url / note / app / image / go。
 /// 用字符串而不是 enum：DB 里存的就是它，跨版本加类型不用迁移。
 const String kToolUrl = 'url';
 const String kToolNote = 'note';
 const String kToolApp = 'app';
 const String kToolImage = 'image';
+
+/// V5.7：跳到本 App 的某个地方。target 形如 `family:12`、`today:focus`。
+const String kToolGo = 'go';
 
 String toolKindLabel(String kind) {
   switch (kind) {
@@ -32,6 +35,8 @@ String toolKindLabel(String kind) {
       return 'App';
     case kToolImage:
       return '图片';
+    case kToolGo:
+      return '跳转';
     default:
       return '条目';
   }
@@ -47,6 +52,8 @@ String toolKindIcon(String kind) {
       return '📱';
     case kToolImage:
       return '🖼';
+    case kToolGo:
+      return '➡️';
     default:
       return '•';
   }
@@ -101,6 +108,7 @@ class RoutineTool {
   bool get isNote => kind == kToolNote;
   bool get isApp => kind == kToolApp;
   bool get isImage => kind == kToolImage;
+  bool get isGo => kind == kToolGo;
 
   String get kindLabel => toolKindLabel(kind);
 

@@ -14,9 +14,11 @@ import 'pages_extra.dart';
 import 'deepseek_sheet.dart';
 import 'empire_page.dart';
 import 'culture_page.dart';
+import 'battery.dart';
 import 'routine.dart';
 import 'culture_techtree.dart';
 import 'medical_page.dart';
+import 'nav_intent.dart';
 import 'content_fetch.dart';
 import 'content_intake.dart';
 import 'native_clip.dart';
@@ -66,7 +68,7 @@ class AppDatabase {
     final dir = await getApplicationDocumentsDirectory();
     return openDatabase(
       p.join(dir.path, 'daily_tracker.db'),
-      version: 22,
+      version: 23,
       onCreate: (db, v) async {
         await db.execute('CREATE TABLE status_items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, type TEXT NOT NULL, allow_inherit INTEGER DEFAULT 1, sort_order INTEGER DEFAULT 0)');
         await db.execute('CREATE TABLE status_records (id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, date TEXT NOT NULL, value TEXT DEFAULT "", UNIQUE(item_id, date))');
@@ -83,9 +85,17 @@ class AppDatabase {
         await CultureDb.ensureTables(db);
         await MedicalDb.ensureTables(db);
         await RoutineDb.ensureTables(db);
+        await BatteryDb.ensureTables(db);
         await RoutineDb.seed(db);
       },
       onUpgrade: (db, oldV, newV) async {
+        if (oldV.compareTo(23) == -1) {
+          // v23：电量收成一份（battery_logs），推荐开始学（routine_feedback）。
+          // 老库先把医疗/事件表补齐，battery_logs 才不会在首次写入时缺表。
+          try { await MedicalDb.ensureTables(db); } catch (_) {}
+          try { await RoutineDb.ensureTables(db); } catch (_) {}
+          try { await BatteryDb.ensureTables(db); } catch (_) {}
+        }
         if (oldV.compareTo(22) == -1) {
           // v22：电量改三档，治疗改成「一个动作 + 计时」，只记管不管用。
           try { await MedicalDb.ensureTables(db); } catch (_) {}
@@ -427,9 +437,18 @@ class MainShell extends StatefulWidget {
 }
 
 class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
-  int _idx = 2;
+  /// V5.7：打开 App 落在「现在」——先回答「现在干什么」，
+  /// 而不是先看昨天的记录。
+  int _idx = 0;
   int _empireTick = 0;
   int _cultureTick = 0;
+
+  /// 深链参数：切到某个 tab 之后，那一页要知道自己被叫去干什么。
+  /// 例如「今日 · 战略聚焦」、 「医疗 · 急救」。
+  String? _navArg;
+
+  /// 每次深链递增。目标页用它判断「是又来了一次」，而不是上一次的残留。
+  int _navTick = 0;
 
   ClipboardIntakeWatcher? _clip;
   ParsedShare? _pending;
@@ -445,6 +464,22 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     _clip = ClipboardIntakeWatcher(db: widget.db, onFound: _onShareFound);
     _clip!.start();
     _wireNative();
+    navIntent.addListener(_onNavIntent);
+  }
+
+  void _onNavIntent() {
+    final it = navIntent.value;
+    if (it == null || !mounted) return;
+    navIntent.value = null;
+    final i = NavIntent.tabs.indexOf(it.tab);
+    if (i < 0) return;
+    setState(() {
+      _idx = i;
+      _navArg = it.arg;
+      _navTick++;
+      if (it.tab == NavIntent.kEmpire) _empireTick++;
+      if (it.tab == NavIntent.kCulture) _cultureTick++;
+    });
   }
 
   /// 两条路一起用：
@@ -480,6 +515,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    navIntent.removeListener(_onNavIntent);
     WidgetsBinding.instance.removeObserver(this);
     _pendingTimer?.cancel();
     _nativeSub?.cancel();
@@ -571,7 +607,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       _clip?.remember(share.url);
       if (ok == true && mounted) {
         setState(() {
-          _idx = 5;
+          _idx = 6; // 文化（素材库 / 事件管理）
           _cultureTick++;
         });
       }
@@ -586,14 +622,16 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       future: AppDatabase.instance.database,
       builder: (ctx, snap) {
         final activeDb = (snap.data as Database?) ?? widget.db;
+        // V5.7 的顺序：先回答「现在干什么」，其余按「记录 / 找东西 / 人 / 战略 / 规划 / 原料 / 急救」排。
         final pages = [
-          SearchPage(db: activeDb),
-          FamilyPage(db: activeDb),
-          TodayPage(db: activeDb),
+          CulturePage(db: activeDb, reloadToken: _cultureTick),
+          TodayPage(db: activeDb, section: _navArg, intentTick: _navTick),
+          SearchPage(db: activeDb, initialQuery: _navArg, intentTick: _navTick),
+          FamilyPage(db: activeDb, initialMemberId: _navArg, intentTick: _navTick),
           EmpirePage(db: activeDb, reloadToken: _empireTick),
           PlanPage(db: activeDb),
-          CulturePage(db: activeDb, reloadToken: _cultureTick),
-          MedicalPage(db: activeDb),
+          CultureHubPage(db: activeDb),
+          MedicalPage(db: activeDb, initialTab: _navArg, intentTick: _navTick),
         ];
         return Scaffold(
           body: Stack(children: [
@@ -612,20 +650,27 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
               ),
           ]),
           bottomNavigationBar: NavigationBar(
-            height: 62,
+            height: 60,
+            labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
             selectedIndex: _idx,
             onDestinationSelected: (i) {
               setState(() {
                 _idx = i;
-                if (i == 3) _empireTick++;
+                _navArg = null; // 手动切 tab 就不再带着上一次的深链参数
+                if (i == 4) _empireTick++;
+                if (i == 6) _cultureTick++;
               });
-              // 点开文化时顺手查一次剪贴板：用户可能刚在别的 App 复制完就切过来。
-              if (i == 5) _clip?.checkNow();
+              // 切到文化/现在时顺手查一次剪贴板：用户可能刚在别的 App 复制完就切过来。
+              if (i == 6) _clip?.checkNow();
             },
             destinations: const [
+              NavigationDestination(
+                  icon: Icon(Icons.bolt_outlined),
+                  selectedIcon: Icon(Icons.bolt),
+                  label: '现在'),
+              NavigationDestination(icon: Icon(Icons.calendar_today), label: '今日'),
               NavigationDestination(icon: Icon(Icons.search), label: '查找'),
               NavigationDestination(icon: Icon(Icons.home_outlined), label: '家庭'),
-              NavigationDestination(icon: Icon(Icons.calendar_today), label: '今日'),
               NavigationDestination(
                   icon: Icon(Icons.account_balance_outlined),
                   selectedIcon: Icon(Icons.account_balance),
@@ -649,7 +694,19 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
 
 class TodayPage extends StatefulWidget {
   final Database db;
-  const TodayPage({super.key, required this.db});
+
+  /// 深链：summary / status / focus / schedule。
+  /// 事件里挂「去今天的战略聚焦」，跳过来时只展开那一块，其余收起来——
+  /// 一屏四块，不折叠的话跳过来还要自己找。
+  final String? section;
+  final int intentTick;
+
+  const TodayPage({
+    super.key,
+    required this.db,
+    this.section,
+    this.intentTick = 0,
+  });
   @override
   State createState() => _TodayPageState();
 }
@@ -676,7 +733,26 @@ class _TodayPageState extends State<TodayPage> {
   @override
   void initState() {
     super.initState();
+    _focusSection(widget.section);
     _restoreTodayUiState();
+  }
+
+  @override
+  void didUpdateWidget(covariant TodayPage old) {
+    super.didUpdateWidget(old);
+    if (old.intentTick != widget.intentTick) {
+      setState(() => _focusSection(widget.section));
+      _saveTodayUiState();
+    }
+  }
+
+  /// 只留一块展开。section 为空时什么也不做（保留用户自己的折叠偏好）。
+  void _focusSection(String? s) {
+    if (s == null || s.isEmpty) return;
+    _foldSummary = s != 'summary';
+    _foldStatusSection = s != 'status';
+    _foldFocusSection = s != 'focus';
+    _foldSchedSection = s != 'schedule';
   }
 
   Future _restoreTodayUiState() async {
@@ -684,10 +760,13 @@ class _TodayPageState extends State<TodayPage> {
     if (raw != null && (raw as String).isNotEmpty) {
       try {
         final map = jsonDecode(raw) as Map;
-        _foldSummary = map['foldSummary'] == true;
-        _foldStatusSection = map['foldStatusSection'] == true;
-        _foldSchedSection = map['foldSchedSection'] == true;
-        _foldFocusSection = map['foldFocusSection'] == true;
+        // 深链过来时以「展开哪一块」为准，别被上次存下的折叠偏好盖掉。
+        if (widget.section == null || widget.section!.isEmpty) {
+          _foldSummary = map['foldSummary'] == true;
+          _foldStatusSection = map['foldStatusSection'] == true;
+          _foldSchedSection = map['foldSchedSection'] == true;
+          _foldFocusSection = map['foldFocusSection'] == true;
+        }
         if (map['sectionOrder'] is List) {
           final loadedOrder = (map['sectionOrder'] as List).map((e) => '$e').toList();
           for (final k in ['summary', 'status', 'focus', 'schedule']) {
@@ -1012,14 +1091,117 @@ class _TodayPageState extends State<TodayPage> {
     return null;
   }
 
+  /// 反思要读的不只是「今天记了什么」，还有「这一周这套系统到底有没有用」。
+  ///
+  /// 只发汇总，不发全量：素材几百条、事件几百次执行，全塞进去既贵又糊。
+  /// 三条信息就够：电量跌到哪、被什么打穿、推荐到底准不准。
+  Future<String> _reflectExtra() async {
+    final db = await AppDatabase.instance.database;
+    final now = DateTime.now();
+    final today = DateFormat('yyyy-MM-dd').format(now);
+    final from = DateFormat('yyyy-MM-dd')
+        .format(now.subtract(const Duration(days: 7)));
+    final buf = StringBuffer();
+
+    // ---- 医疗：这周被打穿几次、因为什么、什么管用 ----
+    try {
+      final ev = await db.rawQuery(
+          "SELECT kind, COUNT(*) c FROM medical_events "
+          "WHERE date >= ? AND date <= ? GROUP BY kind",
+          [from, today]);
+      var emergency = 0, treat = 0;
+      for (final r in ev) {
+        final c = (r['c'] as num?)?.toInt() ?? 0;
+        if (r['kind'] == 'emergency') emergency = c;
+        if (r['kind'] == 'treat') treat = c;
+      }
+      final causes = await db.rawQuery(
+          "SELECT note, COUNT(*) c FROM medical_events "
+          "WHERE kind = 'cause' AND date >= ? AND date <= ? "
+          "AND TRIM(COALESCE(note,'')) <> '' "
+          "GROUP BY note ORDER BY c DESC LIMIT 3",
+          [from, today]);
+      final causeText = causes
+          .map((r) => '${r['note']}（${r['c']} 次）')
+          .join('、');
+      final treats = await db.rawQuery(
+          "SELECT p.title t, COUNT(*) n, "
+          "SUM(CASE WHEN e.result = 1 THEN 1 ELSE 0 END) good "
+          "FROM medical_events e JOIN medical_plans p ON p.id = e.plan_id "
+          "WHERE e.kind = 'treat' AND e.date >= ? AND e.date <= ? "
+          "GROUP BY e.plan_id ORDER BY n DESC LIMIT 3",
+          [from, today]);
+      final treatText = treats
+          .map((r) =>
+              '${r['t']} ${r['n']} 次里 ${r['good'] ?? 0} 次说好一点')
+          .join('；');
+      final low = await db.rawQuery(
+          "SELECT COUNT(*) c FROM medical_logs "
+          "WHERE date >= ? AND date <= ? AND battery < 15",
+          [from, today]);
+      final lowN = (low.first['c'] as num?)?.toInt() ?? 0;
+
+      if (emergency + treat + lowN > 0 || causeText.isNotEmpty) {
+        buf.writeln('【近 7 天医疗】');
+        buf.writeln('- 跌到「见底」$lowN 次，进急救 $emergency 次，走治疗 $treat 次');
+        if (causeText.isNotEmpty) buf.writeln('- 最常见的原因：$causeText');
+        if (treatText.isNotEmpty) buf.writeln('- 治疗动作：$treatText');
+      }
+    } catch (_) {}
+
+    // ---- 事件：推了多少、做了多少、换掉多少 ----
+    try {
+      final rows = await db.rawQuery(
+          'SELECT signal, COUNT(*) c FROM routine_feedback '
+          'WHERE at >= ? GROUP BY signal',
+          [DateTime.now()
+              .subtract(const Duration(days: 7))
+              .toIso8601String()]);
+      var shown = 0, rejected = 0, done = 0, doneUp = 0, quit = 0;
+      for (final r in rows) {
+        final c = (r['c'] as num?)?.toInt() ?? 0;
+        switch ((r['signal'] as num?)?.toInt()) {
+          case 0:
+            shown = c;
+            break;
+          case 1:
+            rejected = c;
+            break;
+          case 2:
+            quit = c;
+            break;
+          case 3:
+            done = c;
+            break;
+          case 4:
+            doneUp = c;
+            break;
+        }
+      }
+      if (shown + rejected + done > 0) {
+        final rate = shown == 0
+            ? 0
+            : ((done + doneUp) * 100 / shown).round();
+        buf.writeln('【近 7 天事件】');
+        buf.writeln('- 推出 $shown 次，完成 ${done + doneUp} 件（$rate%），'
+            '换掉 $rejected 次，中途退出 $quit 次');
+        if (doneUp > 0) buf.writeln('- 其中 $doneUp 次做完电量升了一档');
+      }
+    } catch (_) {}
+
+    return buf.toString().trim();
+  }
+
   /// 打开 DeepSeek 反思面板；返回的正文由面板负责组织，这里只负责落库。
   Future _openDeepSeekAnalyzerSheet(String summaryText, List focusRows) async {
     final db = await AppDatabase.instance.database;
+    final extra = await _reflectExtra();
     final res = await showDeepSeekSheet(
       context: context,
       db: db,
       date: _date,
-      summaryText: summaryText,
+      summaryText:
+          extra.isEmpty ? summaryText : '$summaryText\n\n$extra',
       focusRows: focusRows,
       defaultTarget: '反思',
     );

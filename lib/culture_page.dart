@@ -723,9 +723,11 @@ class CultureDb {
 /// 文化模块的入口。
 ///
 /// V5.1：视频流删掉了。首页只回答「现在干什么」——一屏一条事件，
-/// 由时间窗 + 电量 + 今日配额算出来。素材退到右上角「素材库」，
+/// 由时间窗 + 电量 + 今日配额算出来。素材退到「文化」tab 的素材库，
 /// 它只服务事件（比如「早上·学习」的第一步），不再自己抢注意力。
-/// 事件本身从「今天」或右上角「管理事件」进，可新建 / 改 / 删。
+///
+/// V5.7：这一页整个搬到第一个 tab，改名「现在」。
+/// 素材库入口从首页挪走——首页只留一件事：开始，或者换一个。
 class CulturePage extends StatelessWidget {
   final Database db;
   final int reloadToken;
@@ -735,11 +737,173 @@ class CulturePage extends StatelessWidget {
   Widget build(BuildContext context) => RoutineHomePage(
         key: ValueKey(reloadToken),
         db: db,
-        onOpenShelf: () => Navigator.of(context).push(MaterialPageRoute(
-            builder: (_) => CultureShelfPage(db: db))),
         onManage: () => Navigator.of(context).push(MaterialPageRoute(
             builder: (_) => RoutineListPage(db: db))),
       );
+}
+
+// ==================== 文化入口页（V5.7）====================
+
+/// 事件推荐搬到「现在」之后，文化只剩两件事：
+///   - 素材库：事件里 `material = 'culture'` 取的那条内容；
+///   - 事件管理：新建 / 改步骤 / 挂工具。
+///
+/// 这一页故意不出现「今天做什么」——那属于「现在」。
+/// 一个模块同时干两件事，最后两件都干不好。
+class CultureHubPage extends StatefulWidget {
+  final Database db;
+  const CultureHubPage({super.key, required this.db});
+  @override
+  State<CultureHubPage> createState() => _CultureHubPageState();
+}
+
+class _CultureHubPageState extends State<CultureHubPage> {
+  int _items = 0;
+  int _routines = 0;
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    var items = 0, routines = 0;
+    try {
+      final a =
+          await widget.db.rawQuery('SELECT COUNT(*) c FROM culture_items');
+      items = (a.first['c'] as num?)?.toInt() ?? 0;
+    } catch (_) {}
+    try {
+      final b = await widget.db.rawQuery('SELECT COUNT(*) c FROM routines');
+      routines = (b.first['c'] as num?)?.toInt() ?? 0;
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      _items = items;
+      _routines = routines;
+      _loading = false;
+    });
+  }
+
+  Future<void> _go(Widget page) async {
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => page));
+    await _load();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFFF8FAFC),
+      appBar: AppBar(
+        backgroundColor: const Color(0xFFF8FAFC),
+        elevation: 0,
+        title: const Text('文化',
+            style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
+                color: kCultureInk)),
+      ),
+      body: _loading
+          ? const Center(
+              child: SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(
+                      strokeWidth: 2, color: kCultureSub)))
+          : ListView(
+              padding: const EdgeInsets.fromLTRB(14, 6, 14, 24),
+              children: [
+                _entry(
+                  icon: Icons.library_books_outlined,
+                  title: '素材库',
+                  sub: '视频、文章、课，按库和科技树分好，做事件时直接取',
+                  badge: '$_items 条',
+                  color: kCultureAccent,
+                  onTap: () => _go(CultureShelfPage(db: widget.db)),
+                ),
+                const SizedBox(height: 12),
+                _entry(
+                  icon: Icons.event_note_outlined,
+                  title: '事件管理',
+                  sub: '新建、改步骤、挂工具和跳转。推荐由「现在」页负责，这里只管编辑',
+                  badge: '$_routines 件',
+                  color: const Color(0xFFBE185D),
+                  onTap: () => _go(RoutineListPage(db: widget.db)),
+                ),
+                const SizedBox(height: 22),
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 4),
+                  child: Text(
+                    '这两块是「现在」页的原料：\n'
+                    '素材库决定学习事件能用哪条内容，事件决定推荐池里有什么。',
+                    style: TextStyle(
+                        fontSize: 11, height: 1.7, color: kCultureSub),
+                  ),
+                ),
+              ],
+            ),
+    );
+  }
+
+  Widget _entry({
+    required IconData icon,
+    required String title,
+    required String sub,
+    required String badge,
+    required Color color,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(16),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(16, 16, 14, 16),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: kCultureLine),
+        ),
+        child: Row(children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              color: color.withOpacity(0.10),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(icon, size: 21, color: color),
+          ),
+          const SizedBox(width: 13),
+          Expanded(
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(children: [
+                    Text(title,
+                        style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                            color: kCultureInk)),
+                    const SizedBox(width: 8),
+                    Text(badge,
+                        style: TextStyle(
+                            fontSize: 10.5,
+                            color: color,
+                            fontWeight: FontWeight.w600)),
+                  ]),
+                  const SizedBox(height: 5),
+                  Text(sub,
+                      style: const TextStyle(
+                          fontSize: 11, height: 1.5, color: kCultureSub)),
+                ]),
+          ),
+          const Icon(Icons.chevron_right, size: 18, color: Color(0xFFCBD5E1)),
+        ]),
+      ),
+    );
+  }
 }
 
 // ==================== 添加 / 编辑内容 ====================

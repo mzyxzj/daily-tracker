@@ -12,6 +12,8 @@ import 'package:flutter/material.dart';
 import 'package:sqflite/sqflite.dart';
 
 import 'app_update.dart';
+import 'battery.dart';
+import 'nav_intent.dart';
 import 'player_target.dart';
 import 'routine.dart';
 import 'routine_edit.dart';
@@ -58,6 +60,8 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
   List<RoutineRun> _runs = [];
   RoutinePick? _pick;
   Set<int> _skipped = {};
+  /// 今天点了几次「不是这个」。到 3 次就改成三选一。
+  int _swaps = 0;
   Map<String, dynamic>? _material; // 「学习」事件今天要用的那条
 
   /// 有新版才显示的那个图标。空＝当前是最新（或者没查出来）。
@@ -104,15 +108,22 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
           if (v != null) skipped.add(v);
         }
       }
+      final swapRaw =
+          await RoutineDb.getState(db, 'routine_swaps_${_todayKey(_now)}');
+      final swaps = int.tryParse('${swapRaw ?? ''}') ?? 0;
       final pool = defs.where((d) => !skipped.contains(d.id)).toList();
+      final learn = await RoutineDb.learnScores(db, e, energySlot(_now), now: _now);
       final pick = pickRoutine(
         all: pool,
         versions: versions,
         runsToday: runs,
         energy: e,
         now: _now,
+        learn: learn,
       );
       final material = await _pickMaterial(db);
+      // 推出去就记一次曝光，同一天只记一次。
+      if (pick != null) await RoutineDb.recordShown(db, pick.routine.id, now: _now);
       if (!mounted) return;
       setState(() {
         _versions = versions;
@@ -120,6 +131,7 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
         _energy = e;
         _pick = pick;
         _skipped = skipped;
+        _swaps = swaps;
         _material = material;
         _loading = false;
       });
@@ -160,6 +172,10 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
     await _load();
   }
 
+  /// 长按卡片：把剩下的全列出来，我自己挑。
+  ///
+  /// 和「不是这个」不是一回事——那是快速跳过（一次负反馈），
+  /// 这是「我想看看还有什么」。两个都算换，但只有前者进学习分。
   Future<void> _swap() async {
     final p = _pick;
     if (p == null) return;
@@ -168,7 +184,84 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
       _snack('这个点只有这一件，别挑了');
       return;
     }
-    final picked = await showModalBottomSheet<RoutineDef>(
+    final picked = await _sheetPick(
+      pool,
+      title: '换一条',
+      sub: '换得越多，说明推荐越不准',
+    );
+    if (picked == null) return;
+    await _countSwap();
+    await RoutineDb.recordFeedback(widget.db, p.routine.id, kFbRejected,
+        now: _now);
+    if (!mounted) return;
+    setState(() {
+      _pick = RoutinePick(
+        routine: picked,
+        version: _versions[picked.id] ??
+            RoutineVersion(routineId: picked.id, version: 1, steps: const []),
+        reason: '你自己换的',
+        others: [p.routine, ...p.others.where((e) => e.id != picked.id)],
+      );
+    });
+  }
+
+  /// 卡片上那个「不是这个」。
+  ///
+  /// 连续拒三次就不再一条一条换了——那说明不是某条不准，
+  /// 是「只给一条」这个形式不适用了，直接给三条挑。
+  Future<void> _reject() async {
+    final p = _pick;
+    if (p == null) return;
+    await RoutineDb.recordFeedback(widget.db, p.routine.id, kFbRejected,
+        now: _now);
+    await _countSwap();
+    if (!mounted) return;
+    if (_swaps >= 3) {
+      await _pickFromThree(p);
+      return;
+    }
+    if (p.others.isEmpty) {
+      _snack('这个点只剩这一件了，要不先做两分钟版？');
+      return;
+    }
+    final next = p.others.first;
+    setState(() {
+      _pick = RoutinePick(
+        routine: next,
+        version: _versions[next.id] ??
+            RoutineVersion(routineId: next.id, version: 1, steps: const []),
+        reason: '上一条你不想要',
+        others: [...p.others.skip(1), p.routine],
+      );
+    });
+  }
+
+  Future<void> _pickFromThree(RoutinePick p) async {
+    final pool = <RoutineDef>[...p.others];
+    if (pool.isEmpty) {
+      _snack('真的只剩这一件了');
+      return;
+    }
+    final picked = await _sheetPick(
+      pool.take(3).toList(),
+      title: '换了三次了，从这几条里挑',
+      sub: '我不猜了，你更清楚现在能做哪件',
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      _pick = RoutinePick(
+        routine: picked,
+        version: _versions[picked.id] ??
+            RoutineVersion(routineId: picked.id, version: 1, steps: const []),
+        reason: '你自己挑的',
+        others: [p.routine, ...p.others.where((e) => e.id != picked.id)],
+      );
+    });
+  }
+
+  Future<RoutineDef?> _sheetPick(List<RoutineDef> pool,
+      {required String title, required String sub}) {
+    return showModalBottomSheet<RoutineDef>(
       context: context,
       backgroundColor: _kCard,
       shape: const RoundedRectangleBorder(
@@ -177,12 +270,12 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
         top: false,
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           const SizedBox(height: 14),
-          const Text('换一条',
-              style: TextStyle(
+          Text(title,
+              style: const TextStyle(
                   fontSize: 13, fontWeight: FontWeight.w700, color: _kInk)),
           const SizedBox(height: 2),
-          const Text('换得越多，说明推荐越不准',
-              style: TextStyle(fontSize: 10.5, color: _kSub)),
+          Text(sub,
+              style: const TextStyle(fontSize: 10.5, color: _kSub)),
           const SizedBox(height: 8),
           for (final r in pool)
             ListTile(
@@ -199,27 +292,19 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
         ]),
       ),
     );
-    if (picked == null) return;
-    // 记一次「换」，用来判断推荐准不准。
-    final key = 'routine_swaps_${_todayKey(_now)}';
-    final raw = await RoutineDb.getState(widget.db, key);
-    final n = (int.tryParse('${raw ?? ''}') ?? 0) + 1;
-    await RoutineDb.setState(widget.db, key, '$n');
-    if (!mounted) return;
-    setState(() {
-      _pick = RoutinePick(
-        routine: picked,
-        version: _versions[picked.id] ??
-            RoutineVersion(routineId: picked.id, version: 1, steps: const []),
-        reason: '你自己换的',
-        others: [p.routine, ...p.others.where((e) => e.id != picked.id)],
-      );
-    });
+  }
+
+  /// 今天换了几次。到 3 就换一种形式，不再一条条试。
+  Future<void> _countSwap() async {
+    _swaps++;
+    await RoutineDb.setState(
+        widget.db, 'routine_swaps_${_todayKey(_now)}', '$_swaps');
   }
 
   Future<void> _start({bool quick = false}) async {
     final p = _pick;
     if (p == null) return;
+    final before = _energy;
     final done = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         builder: (_) => RoutineRunPage(
@@ -231,7 +316,19 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
         ),
       ),
     );
-    if (done == true) _snack('记下了');
+    if (done == true) {
+      // 「做完」是弱正反馈，「做完且电量升了」才是这件事有用的证据。
+      final after = await BatteryDb.current(widget.db, DateTime.now());
+      final up = after > before;
+      await RoutineDb.recordFeedback(
+        widget.db,
+        p.routine.id,
+        up ? kFbDoneUp : kFbDone,
+        energy: before,
+        now: _now,
+      );
+      _snack(up ? '记下了，电量好像回来一点' : '记下了');
+    }
     await _load();
   }
 
@@ -259,6 +356,49 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
         .showSnackBar(SnackBar(content: Text(s), duration: const Duration(seconds: 2)));
   }
 
+  /// 卡片右上角那个「⋮」。三个动作原来都挤在卡片上，现在收起来，
+  /// 卡片正面只剩「开始」和「不是这个」——正面越干净，越不用做决定。
+  Future<void> _cardMenu(RoutineDef r, RoutineVersion v) async {
+    final act = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: _kCard,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
+      builder: (c) => SafeArea(
+        top: false,
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const SizedBox(height: 12),
+          ListTile(
+            dense: true,
+            leading: const Icon(Icons.edit_outlined, size: 18, color: _kSub),
+            title: const Text('改这条',
+                style: TextStyle(fontSize: 13.5, color: _kInk)),
+            onTap: () => Navigator.pop(c, 'edit'),
+          ),
+          ListTile(
+            dense: true,
+            leading: const Icon(Icons.list_alt, size: 18, color: _kSub),
+            title: const Text('看看还有什么能做的',
+                style: TextStyle(fontSize: 13.5, color: _kInk)),
+            onTap: () => Navigator.pop(c, 'swap'),
+          ),
+          ListTile(
+            dense: true,
+            leading: const Icon(Icons.visibility_off_outlined,
+                size: 18, color: _kSub),
+            title: const Text('今天不看了',
+                style: TextStyle(fontSize: 13.5, color: _kInk)),
+            onTap: () => Navigator.pop(c, 'skip'),
+          ),
+          const SizedBox(height: 8),
+        ]),
+      ),
+    );
+    if (act == 'edit') await _edit(r, v);
+    if (act == 'swap') await _swap();
+    if (act == 'skip') await _skipToday();
+  }
+
   @override
   Widget build(BuildContext context) {
     final completed = _runs.where((e) => e.completed).length;
@@ -269,7 +409,7 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
           Padding(
             padding: const EdgeInsets.fromLTRB(18, 12, 10, 0),
             child: Row(children: [
-              const Text('今天',
+              const Text('现在',
                   style: TextStyle(
                       fontSize: 24,
                       fontWeight: FontWeight.w700,
@@ -326,7 +466,7 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
             child: Text(
               _pick == null
                   ? ''
-                  : '今天完成 $completed 件 · 长按换一条 · 点右上角可以改',
+                  : '今天完成 $completed 件 · 不对就换 · ⋮ 里可以改',
               textAlign: TextAlign.center,
               style: const TextStyle(fontSize: 10, color: Colors.white24),
             ),
@@ -426,7 +566,7 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
                   style: const TextStyle(fontSize: 10, color: _kSub)),
               const Spacer(),
               InkWell(
-                onTap: () => _edit(r, p.version),
+                onTap: () => _cardMenu(r, p.version),
                 borderRadius: BorderRadius.circular(6),
                 child: Padding(
                   padding:
@@ -436,8 +576,8 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
                         style:
                             const TextStyle(fontSize: 9.5, color: Colors.white24)),
                     const SizedBox(width: 3),
-                    const Icon(Icons.edit_outlined,
-                        size: 11, color: Colors.white24),
+                    const Icon(Icons.more_horiz,
+                        size: 13, color: Colors.white30),
                   ]),
                 ),
               ),
@@ -524,8 +664,8 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
                   ),
                   const SizedBox(width: 8),
                   TextButton(
-                    onPressed: _skipToday,
-                    child: const Text('今天不看了',
+                    onPressed: _reject,
+                    child: const Text('不是这个',
                         style: TextStyle(fontSize: 12, color: _kSub)),
                   ),
                 ]),
@@ -620,6 +760,16 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
       if (!mounted) return;
       await Navigator.of(context).push(MaterialPageRoute(
           builder: (_) => ToolImageViewer(path: t.target, title: t.title)));
+      return;
+    }
+    if (t.isGo) {
+      // 跳到本 App 的别处：先关掉执行页，再投递意图。
+      // 不关的话回来还停在这一步，人以为没跳成功。
+      await ToolDb.touch(widget.db, t.id);
+      final it = NavIntent.parse(t.target);
+      if (!mounted) return;
+      Navigator.of(context).pop(false);
+      if (it != null) requestNav(it);
       return;
     }
     var ok = true;
