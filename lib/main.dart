@@ -1276,6 +1276,31 @@ class _TodayPageState extends State<TodayPage> {
       }
     } catch (_) {}
 
+    // ---- 素材：这周翻了几条、集中在哪几个库 ----
+    //
+    // 只发条数和库名，不发标题。素材是「原料」，它的价值在比例不在内容：
+    // 「这周翻了 23 条，18 条在游戏那个库」比列一串标题有用得多。
+    try {
+      final since = now.subtract(const Duration(days: 7)).toIso8601String();
+      final opened = await db.rawQuery(
+          'SELECT COUNT(*) c FROM culture_items WHERE last_open_at >= ?',
+          [since]);
+      final n = (opened.first['c'] as num?)?.toInt() ?? 0;
+      final byLib = await db.rawQuery(
+          'SELECT l.name nm, COUNT(*) c FROM culture_items i '
+          'JOIN culture_libraries l ON l.id = i.lib_id '
+          'WHERE i.last_open_at >= ? GROUP BY i.lib_id '
+          'ORDER BY c DESC LIMIT 3',
+          [since]);
+      if (n > 0) {
+        final where = byLib
+            .map((r) => '${r['nm']} ${r['c']} 条')
+            .join('、');
+        buf.writeln('【近 7 天素材】');
+        buf.writeln('- 翻开 $n 条${where.isEmpty ? '' : '：$where'}');
+      }
+    } catch (_) {}
+
     return buf.toString().trim();
   }
 

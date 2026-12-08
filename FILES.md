@@ -55,7 +55,7 @@
 | `lib/empire_assets.dart` | 897,977 | `61e06d9173a85e0dc101524597d8acc6` |
 | `lib/empire_data.dart` | 21,015 | `f3c696ded3b8507f4cfcf3f712f80d27` |
 | `lib/empire_page.dart` | 72,777 | `3d4e276226dde40f36deae7392598a57` |
-| `lib/main.dart` | 151,564 | `3798776c88f882d38c18e166148e5a7f` |
+| `lib/main.dart` | 152,667 | `625ce6391d8ec45bccbca740232f1b80` |
 | `lib/medical_page.dart` | 77,573 | `46242bd0317321cff18f6fbecdf26207` |
 | `lib/modules_drawer.dart` | 8,284 | `42220f66aa62c0ffbac4fb5f6b28c9d5` |
 | `lib/native_clip.dart` | 7,430 | `0b36583f1fd34fff83a2e5020db0f2fa` |
@@ -67,7 +67,7 @@
 | `lib/routine_edit.dart` | 52,590 | `f92240b59acde9386adbc9c273fac54e` |
 | `lib/routine_page.dart` | 57,120 | `d43ad8129904c9e64e16885c936b749e` |
 | `lib/routine_tool.dart` | 11,902 | `c6f72d014cdbeab79b9d5acaa810fc0c` |
-| `lib/routine_tools.dart` | 47,047 | `74da88b8f54333916770fc6094dd57e1` |
+| `lib/routine_tools.dart` | 48,597 | `1a353d6325006efb5cf0bdc8e2153bbd` |
 | `pubspec.yaml` | 558 | `154c5c8456b650fc85b120a8c0ad2713` |
 | `.github/workflows/build.yml` | 9,510 | `8bf57bcb3475baac480584878f35875b` |
 | `.android-inject/ApkProvider.kt` | 1,937 | `7c62fa727307282c4ac3b31494cd6b2b` |

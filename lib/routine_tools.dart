@@ -371,6 +371,7 @@ class _RoutineToolsPageState extends State<RoutineToolsPage> {
     } catch (_) {}
     rows.add({'label': '帝国 · 总览', 'target': 'empire', 'icon': '🏛'});
     rows.add({'label': '规划 · 科技树', 'target': 'plan', 'icon': '🌳'});
+    rows.add({'label': '查找 · 搜一个词…', 'target': 'search', 'icon': '🔍'});
 
     if (!mounted) return;
     final picked = await showModalBottomSheet<Map<String, String>>(
@@ -421,6 +422,16 @@ class _RoutineToolsPageState extends State<RoutineToolsPage> {
       ),
     );
     if (picked == null || !mounted) return;
+    // 「查找」没有具体条目可列——要搜的词得当场问。
+    var title = picked['label'] ?? '跳转';
+    var target = picked['target'] ?? '';
+    if (target == 'search') {
+      final kw = await _askKeyword();
+      if (kw == null || kw.trim().isEmpty) return;
+      final k = kw.trim();
+      target = 'search:$k';
+      title = '查找 · $k';
+    }
     // 跳到哪里定了，再定「什么时候去」。同一件事里，点开地图和跟人深聊
     // 不是一回事——前者累了也行，后者得清醒。
     final minTier = await _pickMinTier();
@@ -429,12 +440,44 @@ class _RoutineToolsPageState extends State<RoutineToolsPage> {
       widget.db,
       routineId: widget.routineId,
       kind: kToolGo,
-      title: picked['label'] ?? '跳转',
-      target: picked['target'] ?? '',
+      title: title,
+      target: target,
       note: 'App 内跳转',
       minTier: minTier,
     );
     await _refresh();
+  }
+
+  /// 搜什么词。返回 null 是「算了」。
+  Future<String?> _askKeyword() async {
+    final ctrl = TextEditingController();
+    final v = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: _kCard,
+        title: const Text('搜什么', style: TextStyle(fontSize: 15)),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          style: const TextStyle(fontSize: 14, color: _kInk),
+          decoration: const InputDecoration(
+            hintText: '比如「地图」「开局」',
+            hintStyle: TextStyle(fontSize: 12.5, color: _kSub),
+          ),
+          onSubmitted: (s) => Navigator.pop(ctx, s),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('算了', style: TextStyle(color: _kSub))),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, ctrl.text),
+              child: const Text('用这个', style: TextStyle(color: _kBlue))),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    return v;
   }
 
   /// 三档，和事件的「至少要剩多少电才推它」同一套词。
