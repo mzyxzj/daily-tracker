@@ -16,6 +16,8 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import 'package:sqflite/sqflite.dart';
 
+import 'battery.dart';
+
 // ==================== 常量与纯函数 ====================
 
 const Color kMedInk = Color(0xFF1E293B);
@@ -430,11 +432,13 @@ class MedicalDb {
     final logs = await db.query('medical_logs',
         where: 'date = ?', whereArgs: [today], orderBy: 'id DESC');
     final events = await db.query('medical_events', where: 'date = ?', whereArgs: [today]);
-    int? now;
+    // 「今天记过没有」看 medical_logs；「现在几档」看统一表。
+    // 两件事分开，才不会把「按时间猜的默认值」显示成「刚刚记的」。
+    final now = logs.isEmpty ? null : (logs.first['battery'] as num?)?.toInt();
+    final tier = await BatteryDb.current(db, DateTime.now());
     int? minB;
     for (final l in logs) {
       final b = (l['battery'] as num?)?.toInt() ?? 0;
-      now ??= b;
       minB = minB == null ? b : math.min(minB, b);
     }
     final preventIds = <int>{};
@@ -446,6 +450,8 @@ class MedicalDb {
     }
     return {
       'now': now,
+      'tier': tier,
+      'lastAt': await BatteryDb.lastAt(db),
       'min': minB,
       'count': logs.length,
       'preventDone': preventIds,
@@ -578,7 +584,19 @@ class MedicalDb {
 
 class MedicalPage extends StatefulWidget {
   final Database db;
-  const MedicalPage({super.key, required this.db});
+
+  /// 深链：'emergency' / 'treat' / 'prevent'。事件里的「去急救」跳过来时用。
+  final String? initialTab;
+
+  /// 每次深链过来都要换页——用同一个 widget 的话 initState 不会再跑。
+  final int intentTick;
+
+  const MedicalPage({
+    super.key,
+    required this.db,
+    this.initialTab,
+    this.intentTick = 0,
+  });
   @override
   State createState() => _MedicalPageState();
 }
@@ -593,12 +611,39 @@ class _MedicalPageState extends State<MedicalPage> {
   Map<String, dynamic> _stats = {};
   bool _loading = true;
 
-  int get _battery => (_stats['now'] as int?) ?? 50;
+  /// 当前档位，用事件侧的语义：0 累 / 1 一般 / 2 清醒。
+  /// 首页和医疗页现在读的是同一张表（battery.dart），
+  /// 不会再出现「医疗页点了见底、首页还写着一般」。
+  int get _tier => (_stats['tier'] as int?) ?? 1;
+
+  /// 100 分制的代表值，只给那些还写着「< 15 就该急救」的旧逻辑用。
+  int get _battery => batteryRep(_tier);
 
   @override
   void initState() {
     super.initState();
+    _applyIntent();
     _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant MedicalPage old) {
+    super.didUpdateWidget(old);
+    if (old.intentTick != widget.intentTick) _applyIntent();
+  }
+
+  void _applyIntent() {
+    switch (widget.initialTab) {
+      case 'emergency':
+        _tab = 1;
+        break;
+      case 'treat':
+        _tab = 0;
+        break;
+      case 'prevent':
+        _tab = 2;
+        break;
+    }
   }
 
   Future _load() async {
@@ -975,26 +1020,39 @@ class _MedicalPageState extends State<MedicalPage> {
   // ---------- 电量：三档 ----------
 
   Widget _tierCard() {
-    final now = _stats['now'] as int?;
-    final tier = now == null ? -1 : medicalTierIndex(now);
+    final logged = _stats['now'] as int?;
+    // 医疗页按钮的顺序是「够用 / 吃紧 / 见底」，和档位 0/1/2（累/一般/清醒）相反。
+    // 混乱是第 3 种值，不在轴上：既不选中任何一档，也直接给急救入口。
+    final chaos = _tier == kChaosTier;
+    final tier = chaos ? -1 : 2 - _tier;
+    final lastAt = _stats['lastAt'] as DateTime?;
     return Container(
       margin: const EdgeInsets.fromLTRB(12, 10, 12, 4),
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: kMedLine),
+        border: Border.all(
+            color: chaos ? const Color(0xFFFCA5A5) : kMedLine),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
-          const Icon(Icons.battery_charging_full, size: 15, color: kMedSub),
+          Icon(chaos ? Icons.bolt : Icons.battery_charging_full,
+              size: 15,
+              color: chaos ? const Color(0xFFDC2626) : kMedSub),
           const SizedBox(width: 5),
-          const Text('现在',
+          Text(chaos ? '混乱中' : '现在',
               style: TextStyle(
-                  fontSize: 11.5, fontWeight: FontWeight.w700, color: kMedSub)),
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  color: chaos ? const Color(0xFFDC2626) : kMedSub)),
           const Spacer(),
-          if (now != null)
-            const Text('刚刚记的',
+          if (lastAt != null)
+            Text(_agoText(lastAt),
+                style: const TextStyle(fontSize: 10, color: Color(0xFF94A3B8)))
+          else if (logged != null)
+            // 老版本只往 medical_logs 写，没有统一表的记录。别装没看见。
+            const Text('今天记过',
                 style: TextStyle(fontSize: 10, color: Color(0xFF94A3B8))),
         ]),
         const SizedBox(height: 10),
@@ -1006,10 +1064,14 @@ class _MedicalPageState extends State<MedicalPage> {
         ]),
         const SizedBox(height: 9),
         Text(
-          now == null ? '选一档就行，不用估百分比' : '${kMedicalTiers[tier]['hint']}',
-          style: const TextStyle(fontSize: 11, color: kMedSub),
+          chaos
+              ? '很乱的时候不用估电量——先把急救里那件事做了'
+              : (logged == null ? '选一档就行，不用估百分比' : '${kMedicalTiers[tier]['hint']}'),
+          style: TextStyle(
+              fontSize: 11,
+              color: chaos ? const Color(0xFFB91C1C) : kMedSub),
         ),
-        if (tier == 2) ...[
+        if (tier == 2 || chaos) ...[
           const SizedBox(height: 10),
           SizedBox(
             width: double.infinity,
@@ -1057,9 +1119,19 @@ class _MedicalPageState extends State<MedicalPage> {
   }
 
   /// 点一档就记一次。没有滑块，也就没有「43 还是 47」这种问题。
+  ///
+  /// 写的是全 App 共用的那一份（battery.dart），首页立刻能看到。
   Future<void> _setTier(int i) async {
-    await MedicalDb.addLog(widget.db, kMedicalTiers[i]['rep'] as int);
+    await BatteryDb.set(widget.db, 2 - i, source: 'medical');
     await _load();
+  }
+
+  String _agoText(DateTime at) {
+    final m = DateTime.now().difference(at).inMinutes;
+    if (m < 1) return '刚刚记的';
+    if (m < 60) return '$m 分钟前记的';
+    if (m < 60 * 24) return '${m ~/ 60} 小时前记的';
+    return '${m ~/ (60 * 24)} 天前记的';
   }
 
   Widget _tabBar() {

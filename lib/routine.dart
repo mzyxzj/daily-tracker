@@ -10,6 +10,7 @@ import 'dart:convert';
 
 import 'package:sqflite/sqflite.dart';
 
+import 'battery.dart';
 import 'routine_tool.dart';
 
 /// 事件类型。用「耗电 / 回电」而不是「学习 / 娱乐」，
@@ -288,12 +289,142 @@ String _dateKey(DateTime t) =>
 
 /// 没手动选过电量时，按时间段猜一个。
 /// 100 分制没人测得准，三档才是人真实的感受粒度。
-int guessEnergy(DateTime now) {
-  final h = now.hour;
-  if (h >= 6 && h < 11) return 2; // 早上：清醒
-  if (h >= 11 && h < 19) return 1; // 白天：一般
-  if (h >= 19 && h < 23) return 1; // 晚上：一般（够运动，不够攻坚）
-  return 0; // 深夜：累
+///
+/// V5.7 起真正的默认值在 battery.dart（首页和医疗页读同一份），
+/// 这里保留转发是为了不打断既有测试和调用方。
+int guessEnergy(DateTime now) => guessEnergyTier(now);
+
+// ==================== 反馈与学习 ====================
+//
+// 推荐要能「越用越准」，前提是把体验记下来。这里只记原始流
+// （routine_feedback 一张表），分数是查的时候现算的——
+// 想换算法，历史还在，重算就行。
+//
+// 三个信号比一个「完成」值钱：
+//   - 换掉：唯一纯粹的负反馈（做完可能是因为习惯，换掉只因为此刻不想）；
+//   - 推了没点：连续一个月不碰，比换一次更能说明问题；
+//   - 做完且电量升档：唯一能证明「这件事真的有用」的证据。
+
+/// 推了但没点。弱负反馈：可能没看见，也可能看见了不想做。
+const int kFbShown = 0;
+/// 点了「不是这个」。
+const int kFbRejected = 1;
+/// 开始了又退出。
+const int kFbQuit = 2;
+/// 做完了。
+const int kFbDone = 3;
+/// 做完且之后电量升了一档。
+const int kFbDoneUp = 4;
+
+/// 时段：早 / 午 / 晚 / 夜。和电量档一起组成 12 个桶。
+///
+/// 不按星期几分：一年三百个样本摊到 84 个桶里，每桶十几条，全是噪声。
+int energySlot(DateTime t) {
+  final h = t.hour;
+  if (h >= 6 && h < 11) return 0;
+  if (h >= 11 && h < 17) return 1;
+  if (h >= 17 && h < 22) return 2;
+  return 3;
+}
+
+/// 一个事件的学习结果：加分 + 一句能看懂的理由。
+class LearnScore {
+  final double score;
+  final String why;
+  /// 这个结论用了几个样本（0 表示纯粹是探索，没有数据）。
+  final int n;
+  const LearnScore(this.score, {this.why = '', this.n = 0});
+}
+
+class _FbAcc {
+  double good = 0;
+  double bad = 0;
+  int count = 0;
+
+  void add(int signal) {
+    switch (signal) {
+      case kFbRejected:
+        bad += 1.0;
+        break;
+      case kFbQuit:
+        bad += 0.5;
+        break;
+      case kFbDone:
+        good += 1.0;
+        break;
+      case kFbDoneUp:
+        // 证明「有用」的强信号，比单纯做完更值钱。
+        good += 1.5;
+        break;
+      case kFbShown:
+        // 推了没反应：按 0.15 记，一个月天天推都不碰大约是 -4。
+        bad += 0.15;
+        break;
+    }
+    count++;
+  }
+
+  /// 拉普拉斯平滑，先验 0.5。样本为 0 时正好输出 0（中性），
+  /// 所以新事件不会被罚，也不会被抬。
+  double get rate => (good + 1.5) / (good + bad + 3);
+}
+
+/// 纯函数：从反馈流算出每个事件的学习分。测试直接喂行，不用建库。
+///
+/// 回退顺序：精确桶（同电量档 + 同时段）→ 同电量档 → 全局。
+/// 阈值 5 / 5 / 3：一条事件一个月在某个桶里通常只有几次，
+/// 要求太高就永远学不到，太低就会被一次倒霉定终身。
+Map<int, LearnScore> computeLearnScores(
+    List rows, int energy, int slot) {
+  final exact = <int, _FbAcc>{};
+  final byEnergy = <int, _FbAcc>{};
+  final all = <int, _FbAcc>{};
+
+  for (final r in rows) {
+    final id = (r['routine_id'] as num?)?.toInt();
+    final sig = (r['signal'] as num?)?.toInt();
+    if (id == null || sig == null) continue;
+    final e = (r['energy'] as num?)?.toInt() ?? 1;
+    final s = (r['slot'] as num?)?.toInt() ?? 0;
+    all.putIfAbsent(id, _FbAcc.new).add(sig);
+    if (e == energy) {
+      byEnergy.putIfAbsent(id, _FbAcc.new).add(sig);
+      if (s == slot) exact.putIfAbsent(id, _FbAcc.new).add(sig);
+    }
+  }
+
+  final out = <int, LearnScore>{};
+  for (final id in all.keys) {
+    final ex = exact[id];
+    final en = byEnergy[id];
+    final gl = all[id]!;
+    _FbAcc? use;
+    String where;
+    if (ex != null && ex.count >= 5) {
+      use = ex;
+      where = '这个时段';
+    } else if (en != null && en.count >= 5) {
+      use = en;
+      where = '这种状态下';
+    } else if (gl.count >= 3) {
+      use = gl;
+      where = '';
+    } else {
+      // 样本太少：不给分，但让它有机会被探索到。
+      out[id] = const LearnScore(15, why: '还没怎么试过', n: 0);
+      continue;
+    }
+
+    final p = use.rate;
+    final score = 24 * (p - 0.5);
+    final goodN = (use.good).round();
+    final total = use.count;
+    final why = goodN > 0 && total >= 3
+        ? '$where $total 次里成 $goodN 次'
+        : (p < 0.4 ? '$where 试过几次，都不了了之' : '');
+    out[id] = LearnScore(score, why: why, n: total);
+  }
+  return out;
 }
 
 /// 挑一条。返回 null 表示这个点没有安排。
@@ -303,6 +434,7 @@ RoutinePick? pickRoutine({
   required List<RoutineRun> runsToday,
   required int energy,
   required DateTime now,
+  Map<int, LearnScore> learn = const {},
 }) {
   final candidates = <RoutineDef>[];
   final scores = <int, double>{};
@@ -332,8 +464,11 @@ RoutinePick? pickRoutine({
     }
     if (used == 0) s += 8;
     if (r.minutesLeft(now) <= 90) s += 12; // 窗口快关了，加急
+    final lb = learn[r.id];
+    if (lb != null) s += lb.score;
 
     final bits = <String>[];
+    if (lb != null && lb.why.isNotEmpty) bits.add(lb.why);
     bits.add('${r.windowLabel} 这一档');
     if (used == 0) {
       bits.add('今天还没做');
@@ -419,6 +554,21 @@ class RoutineDb {
     await _ensureColumn(db, 'routines', 'open_app_name', "TEXT DEFAULT ''");
     // v20：事件下面挂一个工具库（链接 / 文本 / 别的 App / 图片）。
     await ToolDb.ensureTables(db);
+    // v23：推荐要能学。这里只记原始流，不存聚合分——
+    // 以后改算法（改权重、改窗口、改分桶）都能把历史重算一遍。
+    await db.execute('''CREATE TABLE IF NOT EXISTS routine_feedback (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      routine_id INTEGER NOT NULL,
+      at TEXT NOT NULL,
+      signal INTEGER NOT NULL,
+      energy INTEGER NOT NULL DEFAULT 1,
+      slot INTEGER NOT NULL DEFAULT 0,
+      note TEXT DEFAULT ''
+    )''');
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_fb_routine '
+        'ON routine_feedback(routine_id, at)');
+    await db.execute(
+        'CREATE INDEX IF NOT EXISTS idx_fb_at ON routine_feedback(at)');
   }
 
   static Future<void> _ensureColumn(
@@ -859,23 +1009,73 @@ class RoutineDb {
         conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
-  /// 手动选的电量只管 90 分钟，过期就回到按时间猜。
-  static Future<int> energy(Database db, DateTime now) async {
+  /// 当前的档位。V5.7 起不再读 ui_states 里的旧值——
+  /// 那份只有首页知道，医疗页写的是另一套，两边永远对不上。
+  static Future<int> energy(Database db, DateTime now) =>
+      BatteryDb.current(db, now);
+
+  static Future<void> setEnergy(Database db, int v, DateTime now) =>
+      BatteryDb.set(db, v, source: 'home', at: now);
+
+  // ---------- 反馈流 ----------
+
+  /// 记一次反馈。所有信号都走这里，避免各处写法不一致。
+  ///
+  /// [energy] / [slot] 记录下来是为了以后能按上下文分桶重算，
+  /// 而不是把当时的判断冻结进分数里。
+  static Future<void> recordFeedback(Database db, int routineId, int signal,
+      {int? energy, DateTime? now, String note = ''}) async {
+    if (routineId <= 0) return;
+    final t = now ?? DateTime.now();
     try {
-      final v = await getState(db, 'routine_energy');
-      final ts = await getState(db, 'routine_energy_ts');
-      if (v != null && v.isNotEmpty && ts != null && ts.isNotEmpty) {
-        final t = DateTime.tryParse(ts);
-        if (t != null && now.difference(t).inMinutes < 90) {
-          return int.tryParse(v) ?? guessEnergy(now);
-        }
-      }
-    } catch (_) {}
-    return guessEnergy(now);
+      final e = energy ?? await BatteryDb.current(db, t);
+      await db.insert('routine_feedback', {
+        'routine_id': routineId,
+        'at': t.toIso8601String(),
+        'signal': signal,
+        'energy': e.clamp(0, 2),
+        'slot': energySlot(t),
+        'note': note,
+      });
+    } catch (_) {
+      // 记不上不该影响主流程：推荐退化成纯规则也比崩强。
+    }
   }
 
-  static Future<void> setEnergy(Database db, int v, DateTime now) async {
-    await setState(db, 'routine_energy', '$v');
-    await setState(db, 'routine_energy_ts', now.toIso8601String());
+  /// 推出去就记一次曝光，但同一天只记一次。
+  ///
+  /// 首页每次 _load 都会重新挑，不去重的话一天能记几十条，
+  /// 「推了不点」这个信号就被灌水灌到没意义。
+  static Future<void> recordShown(Database db, int routineId,
+      {DateTime? now}) async {
+    if (routineId <= 0) return;
+    final t = now ?? DateTime.now();
+    final day = _dateKey(t);
+    try {
+      final rows = await db.query('routine_feedback',
+          columns: ['id'],
+          where: "routine_id = ? AND signal = ? AND at LIKE ?",
+          whereArgs: [routineId, kFbShown, '$day%'],
+          limit: 1);
+      if (rows.isNotEmpty) return;
+    } catch (_) {}
+    await recordFeedback(db, routineId, kFbShown, now: t);
+  }
+
+  /// 近 [days] 天算出来的学习分。查不到就返回空表（纯规则推荐）。
+  static Future<Map<int, LearnScore>> learnScores(
+      Database db, int energy, int slot,
+      {DateTime? now, int days = 28}) async {
+    final until = now ?? DateTime.now();
+    final from = until.subtract(Duration(days: days)).toIso8601String();
+    try {
+      final rows = await db.query('routine_feedback',
+          columns: ['routine_id', 'signal', 'energy', 'slot'],
+          where: 'at >= ?',
+          whereArgs: [from]);
+      return computeLearnScores(rows, energy, slot);
+    } catch (_) {
+      return const {};
+    }
   }
 }

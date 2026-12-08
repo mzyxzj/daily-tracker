@@ -29,6 +29,13 @@ const int kChaosLoss = 100;
 /// 修养生息：两者仅发生其一 → 建设度 -10
 const int kRestLoss = 10;
 
+/// 行动：完整执行完一次事件（routine_runs.completed = 1）→ +10
+///
+/// 这条和上面四条不一样：前四条按「天」结算，这条按「次」。
+/// 它奖励的是「真的动了一次」，所以一天做三件就是三次，不封顶。
+/// 同样吃科技复利——乘数是全局的，没道理只在打卡上生效。
+const int kRoutineGain = 10;
+
 /// 系统修补上限
 const int kRepairMax = 5;
 
@@ -46,6 +53,7 @@ class EmpireDay {
   final bool reviewDone; // 当日是否复盘
   final int focusCount; // 当日完成的战略聚焦条数
   final double focusMult; // 当日突破的科技乘数连乘
+  final int routineDone; // 当日完整执行完的事件次数
   const EmpireDay({
     required this.date,
     required this.schedTotal,
@@ -54,6 +62,7 @@ class EmpireDay {
     required this.reviewDone,
     required this.focusCount,
     required this.focusMult,
+    this.routineDone = 0,
   });
 
   /// 当天全部打卡
@@ -186,6 +195,8 @@ class EmpireState {
   final int repairUsed; // 系统修补次数 0..5
   final double techMult; // 当前科技复利连乘
   final int focusDone; // 已完成战略聚焦总数
+  final int routineGain; // 事件执行累计获取
+  final int routineDone; // 完整执行完的事件总次数
 
   const EmpireState({
     required this.levels,
@@ -214,6 +225,8 @@ class EmpireState {
     this.repairUsed = 0,
     this.techMult = 1.0,
     this.focusDone = 0,
+    this.routineGain = 0,
+    this.routineDone = 0,
   });
 
   /// 打卡率
@@ -298,6 +311,7 @@ class EmpireState {
     int gainTotal = 0, lossTotal = 0;
     int warTotalGain = 0, techTotalGain = 0;
     int chaosTotalLoss = 0, restTotalLoss = 0;
+    int routineTotalGain = 0, routineDoneTotal = 0;
     int lastIdx = 0;
     final List<EmpireEvent> events = [];
 
@@ -336,13 +350,23 @@ class EmpireState {
         g += v;
         techTotalGain += v;
       }
+      // 行动：完整做完一次事件算一次，不按天封顶。
+      // 乘数一样生效——不然「往深里做」的复利就只奖励打卡，不奖励动手。
+      if (d.routineDone > 0) {
+        final int v = (kRoutineGain * d.routineDone * mult).round();
+        g += v;
+        routineTotalGain += v;
+        routineDoneTotal += d.routineDone;
+      }
 
-      if (!anyCheck && !anyStatus) {
+      // 内政混乱要算上「今天动过手」：只做了事件、没打卡也没记状态的日子，
+      // 不该按「一整天什么都没干」罚 100。那会让人做完一件事反而净亏。
+      if (!anyCheck && !anyStatus && d.routineDone == 0) {
         final int v = (kChaosLoss * mult).round();
         g -= v;
         chaosTotalLoss += v;
         chaosDays++;
-      } else if (!anyCheck || !anyStatus) {
+      } else if ((!anyCheck || !anyStatus) && d.routineDone == 0) {
         final int v = (kRestLoss * mult).round();
         g -= v;
         restTotalLoss += v;
@@ -485,6 +509,8 @@ class EmpireState {
       repairUsed: repairUsed,
       techMult: mult,
       focusDone: done.length,
+      routineGain: routineTotalGain,
+      routineDone: routineDoneTotal,
     );
   }
 
@@ -514,7 +540,9 @@ class EmpireState {
         restLoss = 0,
         repairUsed = 0,
         techMult = 1,
-        focusDone = 0;
+        focusDone = 0,
+        routineGain = 0,
+        routineDone = 0;
 
   /// 示例数据（本地库还没有「已突破」的下一步时用来撑起界面）
   ///

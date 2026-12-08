@@ -15,7 +15,17 @@ import 'main.dart';
 // ==================== 1. 查找与备份页面 (零尖括号防吞版) ====================
 class SearchPage extends StatefulWidget {
   final Database db;
-  const SearchPage({super.key, required this.db});
+
+  /// 深链：带着关键词跳进来（事件里的「按这个名字搜攻略」）。
+  final String? initialQuery;
+  final int intentTick;
+
+  const SearchPage({
+    super.key,
+    required this.db,
+    this.initialQuery,
+    this.intentTick = 0,
+  });
   @override
   State createState() => _SearchPageState();
 }
@@ -24,6 +34,27 @@ class _SearchPageState extends State<SearchPage> {
   String _kw = '';
   bool _busy = false;
   final TextEditingController _searchCtrl = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _applyQuery(widget.initialQuery);
+  }
+
+  @override
+  void didUpdateWidget(covariant SearchPage old) {
+    super.didUpdateWidget(old);
+    if (old.intentTick != widget.intentTick) {
+      setState(() => _applyQuery(widget.initialQuery));
+    }
+  }
+
+  void _applyQuery(String? q) {
+    final s = (q ?? '').trim();
+    if (s.isEmpty) return;
+    _kw = s;
+    _searchCtrl.text = s;
+  }
 
   static const List _allTables = [
     'status_items',
@@ -909,7 +940,17 @@ class _MemberPalette {
 
 class FamilyPage extends StatefulWidget {
   final Database db;
-  const FamilyPage({super.key, required this.db});
+
+  /// 深链：直接展开某个人（modules.id，is_member = 1）。
+  final String? initialMemberId;
+  final int intentTick;
+
+  const FamilyPage({
+    super.key,
+    required this.db,
+    this.initialMemberId,
+    this.intentTick = 0,
+  });
   @override
   State createState() => _FamilyPageState();
 }
@@ -982,17 +1023,34 @@ class _FamilyPageState extends State<FamilyPage> {
   @override
   void initState() {
     super.initState();
+    _applyMember(widget.initialMemberId);
     _restoreFamilyUiState();
+  }
+
+  @override
+  void didUpdateWidget(covariant FamilyPage old) {
+    super.didUpdateWidget(old);
+    if (old.intentTick != widget.intentTick) {
+      setState(() => _applyMember(widget.initialMemberId));
+      _saveFamilyUiState();
+    }
+  }
+
+  /// 深链过来就把这个人展开。家庭页没有独立的详情页，
+  /// 「展开他的卡」已经是这一页能给到的最具体的位置。
+  void _applyMember(String? raw) {
+    final id = int.tryParse('${raw ?? ''}'.trim());
+    if (id == null || id <= 0) return;
+    _expandedMods.add(id);
   }
 
   Future _restoreFamilyUiState() async {
     try {
       final raw = await AppDatabase.getUiState(widget.db, 'family_expanded_mods');
       if (raw != null && raw.isNotEmpty) {
-        final list = (jsonDecode(raw) as List).map((e) => int.parse('$e')).toList();
-        _expandedMods
-          ..clear()
-          ..addAll(list);
+      final list = (jsonDecode(raw) as List).map((e) => int.parse('$e')).toList();
+      // 不清空：深链可能已经先展开了一个人，别把它盖掉。
+      _expandedMods.addAll(list);
       }
     } catch (_) {}
     if (mounted) setState(() => _uiLoaded = true);
