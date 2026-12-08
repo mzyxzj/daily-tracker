@@ -20,6 +20,7 @@ import 'routine.dart';
 import 'routine_tool.dart';
 import 'culture_techtree.dart';
 import 'medical_page.dart';
+import 'event_domain.dart';
 import 'modules_drawer.dart';
 import 'module_peek.dart';
 import 'module_pick.dart';
@@ -76,7 +77,7 @@ class AppDatabase {
     final dir = await getApplicationDocumentsDirectory();
     return openDatabase(
       p.join(dir.path, 'daily_tracker.db'),
-      version: 24,
+      version: 25,
       onCreate: (db, v) async {
         await db.execute('CREATE TABLE status_items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, type TEXT NOT NULL, allow_inherit INTEGER DEFAULT 1, sort_order INTEGER DEFAULT 0)');
         await db.execute('CREATE TABLE status_records (id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, date TEXT NOT NULL, value TEXT DEFAULT "", UNIQUE(item_id, date))');
@@ -108,6 +109,13 @@ class AppDatabase {
           // v24：工具也能标「什么电量才用」。routine_tools 补一列 min_tier，
           // 老工具一律按「累也行」——它们以前就是一直摆在那儿的。
           try { await ToolDb.ensureTables(db); } catch (_) {}
+        }
+        if (oldV.compareTo(25) == -1) {
+          // v25：事件带来源，医疗的「治疗」搬进事件表。
+          // 两张表都要先补齐：routines 加 domain/gain/minutes，
+          // medical_plans 加 to_event（迁移过的打标记，不重复搬）。
+          try { await MedicalDb.ensureTables(db); } catch (_) {}
+          try { await RoutineDb.ensureTables(db); } catch (_) {}
         }
         if (oldV.compareTo(22) == -1) {
           // v22：电量改三档，治疗改成「一个动作 + 计时」，只记管不管用。
@@ -518,8 +526,10 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       case NavIntent.kPlan:
         return PlanPage(db: db);
       case NavIntent.kCulture:
-        // 文化下面两块：素材库是原料，事件管理是脚本。
-        if (it.arg == 'routines') return RoutineListPage(db: db);
+        // 文化下面两块：素材库是原料，文化事件是脚本。
+        if (it.arg == 'routines') {
+          return RoutineListPage(db: db, domain: kDomCulture);
+        }
         if (it.arg == 'shelf') return CultureShelfPage(db: db);
         return CultureHubPage(db: db);
       case NavIntent.kMedical:

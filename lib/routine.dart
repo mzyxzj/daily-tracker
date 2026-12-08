@@ -1,8 +1,11 @@
-// 事件（routine）：文化模块的新单位。
+// 事件（routine）：整个 App 的调度单位。
 //
 // 原来的推荐单位是「一条视频」，但人纠结的是「现在干什么」，不是「看哪条视频」。
-// 所以单位改成事件（运动 / 短剧 / 手游 / 学习），内容退化成事件里的素材。
+// 所以单位改成事件（运动 / 短剧 / 手游 / 学习 / 治疗），内容退化成事件里的素材。
 // 每个事件带三样东西：时间窗、结束条件、每日配额——这三样是抖音给不了的东西。
+//
+// V6.1 起事件带「来源」（domain）：文化的事件归文化页管，治疗的归医疗页管，
+// 「现在」页不分来源，全部都能推。事件表只有一张，各模块是它的过滤视图。
 //
 // 工具包 = 事件的执行脚本，有版本号；执行记录决定下一版怎么改。
 
@@ -11,6 +14,7 @@ import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 
 import 'battery.dart';
+import 'event_domain.dart';
 import 'routine_tool.dart';
 
 /// 事件类型。用「耗电 / 回电」而不是「学习 / 娱乐」，
@@ -157,6 +161,12 @@ class RoutineDef {
   final String openUrl;
   final int activeVersion;
   final String material; // '' / 'culture'：这条事件要不要从文化库里取素材
+  /// 属于哪个模块（见 event_domain.dart）。文化页只列 culture，医疗页只列 medical。
+  final String domain;
+  /// 医疗类事件：预计回多少电。别的来源不用，留 0。
+  final int gain;
+  /// 医疗类事件：预计要多久。治疗卡片上写「开始 N 分钟」。
+  final int minutes;
   final bool enabled; // 关掉只是不推，历史还在
   final List<RoutineStep> quickSteps; // 2 分钟版：累的时候只做这几步
 
@@ -177,9 +187,43 @@ class RoutineDef {
     required this.openUrl,
     required this.activeVersion,
     required this.material,
+    this.domain = kDomSelf,
+    this.gain = 0,
+    this.minutes = 0,
     this.enabled = true,
     this.quickSteps = const [],
   });
+
+  /// 复制一份、改几个字段。列表里就地改开关时用它，比手写 20 个参数稳。
+  RoutineDef copyWith({
+    bool? enabled,
+    String? domain,
+    int? gain,
+    int? minutes,
+  }) =>
+      RoutineDef(
+        id: id,
+        name: name,
+        kind: kind,
+        icon: icon,
+        windowStart: windowStart,
+        windowEnd: windowEnd,
+        weekdays: weekdays,
+        endCondition: endCondition,
+        minEnergy: minEnergy,
+        quotaPerDay: quotaPerDay,
+        mode: mode,
+        openPackage: openPackage,
+        openAppName: openAppName,
+        openUrl: openUrl,
+        activeVersion: activeVersion,
+        material: material,
+        domain: domain ?? this.domain,
+        gain: gain ?? this.gain,
+        minutes: minutes ?? this.minutes,
+        enabled: enabled ?? this.enabled,
+        quickSteps: quickSteps,
+      );
 
   RoutineKind get k => kindOf(kind);
   bool get isOpen => mode == 'open';
@@ -592,6 +636,30 @@ class RoutineDb {
         'ON routine_feedback(routine_id, at)');
     await db.execute(
         'CREATE INDEX IF NOT EXISTS idx_fb_at ON routine_feedback(at)');
+    // v25：事件带来源。以前所有事件都在文化页下面，等于默认「文化」；
+    // 现在按来源分开，文化页只列文化类，医疗页只列治疗类。
+    await _ensureColumn(db, 'routines', 'domain', "TEXT DEFAULT 'self'");
+    await _ensureColumn(db, 'routines', 'gain', 'INTEGER DEFAULT 0');
+    await _ensureColumn(db, 'routines', 'minutes', 'INTEGER DEFAULT 0');
+    await _backfillDomain(db);
+    try {
+      await migrateMedicalTreats(db);
+    } catch (_) {}
+  }
+
+  /// 老库里 `material = 'culture'` 的事件，本来就是从文化素材库取料的那几条，
+  /// 一次性标成文化事件。用 ui_states 打标记，避免以后把用户手动改过的又改回去。
+  static Future<void> _backfillDomain(Database db) async {
+    const key = 'mig_domain_v25';
+    try {
+      final got = await db.query('ui_states',
+          where: 'state_key = ?', whereArgs: [key], limit: 1);
+      if (got.isNotEmpty) return;
+      await db.update('routines', {'domain': kDomCulture},
+          where: "material = 'culture' AND (domain IS NULL OR domain = '' OR domain = 'self')");
+      await db.insert('ui_states', {'state_key': key, 'state_val': '1'},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+    } catch (_) {}
   }
 
   static Future<void> _ensureColumn(
@@ -603,10 +671,154 @@ class RoutineDb {
     } catch (_) {}
   }
 
+  /// V6.1：医疗的「治疗」并进事件表。
+  ///
+  /// 以前治疗是 medical_plans 里 `kind='treat'` 的一组行，只有医疗页看得见。
+  /// 现在它是事件：有步骤、有版本、能被「现在」页推、能进学习排序。
+  /// 原行保留但停用，`to_event = 1` 打标记——迁移只跑一次，
+  /// 旧的 medical_events 还按 plan_id 对得上。
+  static Future<int> migrateMedicalTreats(Database db) async {
+    final info = await db.rawQuery('PRAGMA table_info(medical_plans)');
+    if (info.isEmpty) return 0;
+    await _ensureColumn(db, 'medical_plans', 'to_event', 'INTEGER DEFAULT 0');
+    final rows = await db.query('medical_plans',
+        where: "kind = 'treat' AND COALESCE(to_event, 0) = 0",
+        orderBy: 'sort_order ASC, id ASC');
+    if (rows.isEmpty) return 0;
+    final now = DateTime.now().toIso8601String();
+    var n = 0;
+    for (final p in rows) {
+      final title = '${p['title'] ?? ''}'.trim();
+      if (title.isEmpty) continue;
+      final minutes = (p['minutes'] as num?)?.toInt() ?? 0;
+      final gain = (p['gain'] as num?)?.toInt() ?? 0;
+      final steps = _treatSteps('${p['steps'] ?? ''}', title, minutes);
+      final id = await db.insert('routines', {
+        'name': title,
+        'kind': 'charge',
+        'icon': '🩹',
+        'window_start': 0,
+        'window_end': 0,
+        'weekdays': '',
+        'end_condition': '到点就停',
+        'min_energy': 0,
+        'quota_per_day': 3,
+        'mode': 'steps',
+        'open_package': '',
+        'open_app_name': '',
+        'open_url': '',
+        'material': '',
+        'domain': kDomMedical,
+        'gain': gain,
+        'minutes': minutes,
+        'sort_order': 2000 + n,
+        'active_version': 1,
+        'enabled': ((p['active'] as num?)?.toInt() ?? 1) == 0 ? 0 : 1,
+        'quick_json': '[]',
+        'created_at': now,
+      });
+      await db.insert('routine_versions', {
+        'routine_id': id,
+        'version': 1,
+        'steps_json': jsonEncode(steps.map((e) => e.toJson()).toList()),
+        'source': 'import',
+        'note': '从医疗的治疗搬过来',
+        'created_at': now,
+      });
+      await db.update('medical_plans', {'to_event': 1, 'active': 0},
+          where: 'id = ?', whereArgs: [p['id']]);
+      n++;
+    }
+    return n;
+  }
+
+  /// 治疗预案的步骤以前是「一行一句」的字符串数组，转成事件步骤。
+  /// 没写步骤的，就用标题 + 时长当唯一一步——总比空脚本强。
+  static List<RoutineStep> _treatSteps(String raw, String title, int minutes) {
+    final out = <RoutineStep>[];
+    try {
+      final d = jsonDecode(raw);
+      if (d is List) {
+        for (final e in d) {
+          final t = '$e'.trim();
+          if (t.isNotEmpty) out.add(RoutineStep(t));
+        }
+      }
+    } catch (_) {}
+    if (out.isEmpty) {
+      out.add(RoutineStep(title, secs: (minutes > 0 ? minutes : 10) * 60));
+    }
+    return out;
+  }
+
+  /// 把医学默认的那几条治疗补回事件表。只在用户删光了医疗事件之后手动用。
+  static const List<Map<String, Object>> kDefaultTreatEvents = [
+    {'title': '闭眼放空', 'minutes': 10, 'gain': 10},
+    {'title': '户外快走', 'minutes': 20, 'gain': 20},
+    {'title': '力量训练', 'minutes': 30, 'gain': 25},
+    {'title': '晒太阳', 'minutes': 15, 'gain': 12},
+    {'title': '冷水洗脸 / 冲个澡', 'minutes': 5, 'gain': 8},
+    {'title': '23:00 前上床', 'minutes': 30, 'gain': 30},
+    {'title': '和人聊 15 分钟（不谈工作）', 'minutes': 15, 'gain': 15},
+    {'title': '断网 30 分钟', 'minutes': 30, 'gain': 15},
+  ];
+
+  static Future<int> restoreDefaultTreats(Database db) async {
+    final have = await db.query('routines',
+        columns: ['name'], where: 'domain = ?', whereArgs: [kDomMedical]);
+    final names = have.map((e) => '${e['name'] ?? ''}').toSet();
+    final now = DateTime.now().toIso8601String();
+    var n = 0;
+    for (final t in kDefaultTreatEvents) {
+      final title = '${t['title']}';
+      if (names.contains(title)) continue;
+      final minutes = (t['minutes'] as num).toInt();
+      final id = await db.insert('routines', {
+        'name': title,
+        'kind': 'charge',
+        'icon': '🩹',
+        'window_start': 0,
+        'window_end': 0,
+        'weekdays': '',
+        'end_condition': '到点就停',
+        'min_energy': 0,
+        'quota_per_day': 3,
+        'mode': 'steps',
+        'open_package': '',
+        'open_app_name': '',
+        'open_url': '',
+        'material': '',
+        'domain': kDomMedical,
+        'gain': (t['gain'] as num).toInt(),
+        'minutes': minutes,
+        'sort_order': 2000 + n,
+        'active_version': 1,
+        'enabled': 1,
+        'quick_json': '[]',
+        'created_at': now,
+      });
+      await db.insert('routine_versions', {
+        'routine_id': id,
+        'version': 1,
+        'steps_json': jsonEncode([
+          RoutineStep(title, secs: minutes * 60).toJson()
+        ]),
+        'source': 'seed',
+        'note': '恢复内置治疗',
+        'created_at': now,
+      });
+      n++;
+    }
+    return n;
+  }
+
   /// 首次进来落四条种子事件。只在「一条都没有」的时候插，之后用户删了也不会复活。
+  ///
+  /// 迁移来的治疗事件不算——否则新装时先搬了 8 条医疗事件，
+  /// 这里一看「非空」就走了，运动和睡前那几条永远不会出现。
   static Future<void> seed(Database db) async {
-    final c = Sqflite.firstIntValue(
-            await db.rawQuery('SELECT COUNT(*) FROM routines')) ??
+    final c = Sqflite.firstIntValue(await db.rawQuery(
+            "SELECT COUNT(*) FROM routines WHERE COALESCE(domain, 'self') <> 'medical'")) ??
         0;
     if (c > 0) return;
     final now = DateTime.now().toIso8601String();
@@ -624,6 +836,7 @@ class RoutineDb {
       String pkg = '',
       String url = '',
       String material = '',
+      String domain = kDomSelf,
       List<RoutineStep> steps = const [],
       List<RoutineStep> quick = const [],
     }) async {
@@ -641,6 +854,7 @@ class RoutineDb {
         'open_package': pkg,
         'open_url': url,
         'material': material,
+        'domain': domain,
         'sort_order': 0,
         'active_version': 1,
         'enabled': 1,
@@ -720,6 +934,7 @@ class RoutineDb {
       quota: 1,
       mode: 'steps',
       material: 'culture',
+      domain: kDomCulture,
       steps: const [
         RoutineStep('打开今天推的那条，看完', ref: 'culture'),
         RoutineStep('写 3 行：学到什么 / 不同意什么 / 要改什么'),
@@ -751,6 +966,9 @@ class RoutineDb {
               openUrl: '${r['open_url'] ?? ''}',
               activeVersion: (r['active_version'] as num?)?.toInt() ?? 1,
               material: '${r['material'] ?? ''}',
+              domain: normalizeDomain('${r['domain'] ?? ''}'),
+              gain: (r['gain'] as num?)?.toInt() ?? 0,
+              minutes: (r['minutes'] as num?)?.toInt() ?? 0,
               enabled: (r['enabled'] as num?)?.toInt() != 0,
               quickSteps: _parseSteps('${r['quick_json'] ?? ''}'),
             ))
@@ -861,6 +1079,9 @@ class RoutineDb {
         'open_app_name': def.openAppName,
         'open_url': def.openUrl,
         'material': def.material,
+        'domain': def.domain,
+        'gain': def.gain,
+        'minutes': def.minutes,
         'sort_order': sort + 1,
         'active_version': 1,
         'enabled': def.enabled ? 1 : 0,
@@ -913,6 +1134,9 @@ class RoutineDb {
             'open_app_name': def.openAppName,
             'open_url': def.openUrl,
             'material': def.material,
+            'domain': def.domain,
+            'gain': def.gain,
+            'minutes': def.minutes,
             'active_version': version,
             'enabled': def.enabled ? 1 : 0,
             'quick_json': quickJson,
@@ -926,6 +1150,37 @@ class RoutineDb {
   static Future<void> setEnabled(Database db, int id, bool on) async {
     await db.update('routines', {'enabled': on ? 1 : 0},
         where: 'id = ?', whereArgs: [id]);
+  }
+
+  /// 医疗类事件做完了，往医疗流水补一条。
+  ///
+  /// 放在这里而不是 medical_page，是因为「现在」页也会推医疗事件——
+  /// 执行完得记一笔，但 routine_page 不能反过来 import 医疗页（会成环）。
+  /// helped：1 好一点 / -1 没用 / 0 没评价。只记录，不动电量。
+  static Future<void> recordMedicalDone(
+    Database db,
+    RoutineDef r, {
+    int helped = 0,
+    int battery = 0,
+  }) async {
+    if (r.domain != kDomMedical) return;
+    try {
+      final now = DateTime.now();
+      final d = '${now.year.toString().padLeft(4, '0')}-'
+          '${now.month.toString().padLeft(2, '0')}-'
+          '${now.day.toString().padLeft(2, '0')}';
+      await db.insert('medical_events', {
+        'date': d,
+        'kind': 'treat',
+        'plan_id': 0,
+        'routine_id': r.id,
+        'before_b': battery,
+        'after_b': 0,
+        'result': helped,
+        'note': '',
+        'created_at': now.toIso8601String(),
+      });
+    } catch (_) {}
   }
 
   static Future<void> remove(Database db, int id) async {

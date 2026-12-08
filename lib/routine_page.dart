@@ -14,6 +14,7 @@ import 'package:sqflite/sqflite.dart';
 import 'active_routine.dart';
 import 'app_update.dart';
 import 'battery.dart';
+import 'event_domain.dart';
 import 'module_pick.dart';
 import 'nav_intent.dart';
 import 'overlay_bubble.dart';
@@ -345,7 +346,14 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
         energy: before,
         now: _now,
       );
-      _snack(up ? '记下了，电量好像回来一点' : '记下了');
+      // 医疗类事件顺手记一条医疗流水（只记做过，不改电量）。
+      if (p.routine.domain == kDomMedical) {
+        await RoutineDb.recordMedicalDone(widget.db, p.routine,
+            battery: before);
+      }
+      _snack(p.routine.domain == kDomMedical
+          ? '记下了，已进医疗流水'
+          : (up ? '记下了，电量好像回来一点' : '记下了'));
     }
     await _load();
   }
@@ -453,7 +461,7 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
                   onPressed: widget.onManage,
                   icon: const Icon(Icons.tune, size: 19),
                   color: _kSub,
-                  tooltip: '管理事件',
+                  tooltip: '全部事件',
                 ),
               if (widget.onOpenMenu != null)
                 IconButton(
@@ -685,6 +693,19 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
                         fontWeight: FontWeight.w700,
                         letterSpacing: 0.5)),
               ),
+              // 来源：这件事件是从哪个模块调过来的。自己的事不标，省一点眼睛。
+              if (r.domain != kDomSelf) ...[
+                const SizedBox(width: 5),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                  decoration: BoxDecoration(
+                      color: Colors.white.withOpacity(0.05),
+                      borderRadius: BorderRadius.circular(6)),
+                  child: Text('${domainIcon(r.domain)} ${domainName(r.domain)}',
+                      style: const TextStyle(fontSize: 9.5, color: _kSub)),
+                ),
+              ],
               const SizedBox(width: 8),
               Text(r.windowLabel,
                   style: const TextStyle(fontSize: 10, color: _kSub)),
