@@ -727,6 +727,13 @@ class RoutineDb {
       });
       await db.update('medical_plans', {'to_event': 1, 'active': 0},
           where: 'id = ?', whereArgs: [p['id']]);
+      // 旧流水还挂在 plan_id 上，指到新事件上，医疗页的「用过 N 次」才接得上。
+      try {
+        await db.update('medical_events', {'routine_id': id},
+            where: "kind = 'treat' AND plan_id = ? "
+                'AND COALESCE(routine_id, 0) = 0',
+            whereArgs: [p['id']]);
+      } catch (_) {}
       n++;
     }
     return n;
