@@ -690,58 +690,67 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
           CultureHubPage(db: activeDb),
           MedicalPage(db: activeDb, initialTab: _navArg, intentTick: _navTick),
         ];
-        return Scaffold(
-          key: _scaffoldKey,
-          // 八个模块收进抽屉。左右两边挂同一份——右手持机的人拇指在右，
-          // 左手持机的人在左，不该让人先记方向。
-          drawer: ModulesDrawer(
-            db: activeDb,
-            current: NavIntent.tabs[_idx],
-            onPick: _go,
-          ),
-          endDrawer: ModulesDrawer(
-            db: activeDb,
-            current: NavIntent.tabs[_idx],
-            onPick: _go,
-          ),
-          body: Stack(children: [
-            pages[_idx],
-            if (_pending != null)
-              Positioned(
-                left: 10,
-                right: 10,
-                top: MediaQuery.of(context).padding.top + 56,
-                child: IntakeBanner(
-                  share: _pending!,
-                  onImport: _importPending,
-                  onDismiss: _dismissPending,
-                  onMute: _muteClip,
+        // 底栏没了，返回键得有个去处：不在「现在」就回「现在」，
+        // 在「现在」才退出 App。否则从「家庭」按一下就直接退出。
+        return PopScope(
+          canPop: _idx == 0,
+          onPopInvokedWithResult: (didPop, _) {
+            if (didPop) return;
+            _go(NavIntent.kNow);
+          },
+          child: Scaffold(
+            key: _scaffoldKey,
+            // 八个模块收进抽屉。左右两边挂同一份——右手持机的人拇指在右，
+            // 左手持机的人在左，不该让人先记方向。
+            drawer: ModulesDrawer(
+              db: activeDb,
+              current: NavIntent.tabs[_idx],
+              onPick: _go,
+            ),
+            endDrawer: ModulesDrawer(
+              db: activeDb,
+              current: NavIntent.tabs[_idx],
+              onPick: _go,
+            ),
+            body: Stack(children: [
+              pages[_idx],
+              if (_pending != null)
+                Positioned(
+                  left: 10,
+                  right: 10,
+                  top: MediaQuery.of(context).padding.top + 56,
+                  child: IntakeBanner(
+                    share: _pending!,
+                    onImport: _importPending,
+                    onDismiss: _dismissPending,
+                    onMute: _muteClip,
+                  ),
                 ),
-              ),
-            // 正在做的那件事的配件。它在 tab 之外，所以切到「家庭」查完东西，
-            // 工具还在手边，不用退回执行页重走一遍。
-            //
-            // 「现在」页不挂：那一页底边就是「开始」按钮，40 高的工具条会把它压住。
-            // 卡面里本来就有同一批工具，没必要在那儿再来一条。
-            if (_idx != 0)
-              Positioned(
-                left: 10,
-                right: 10,
-                bottom: 8,
-                child: RoutineToolBar(db: activeDb),
-              ),
-            // 右边缘一个细把手。抽屉能划出来，但得让人先知道有这么个东西；
-            // 放在垂直居中——各页右上角都有自己的按钮，那里不能占。
-            //
-            // 「现在」页不放：那一页右上角就有 ≡，再贴一条把手显得脏。
-            if (_idx != 0)
-              Positioned(
-                right: 0,
-                top: 0,
-                bottom: 0,
-                child: Center(child: _drawerHandle()),
-              ),
-          ]),
+              // 正在做的那件事的配件。它在 tab 之外，所以切到「家庭」查完东西，
+              // 工具还在手边，不用退回执行页重走一遍。
+              //
+              // 「现在」页不挂：那一页底边就是「开始」按钮，40 高的工具条会把它压住。
+              // 卡面里本来就有同一批工具，没必要在那儿再来一条。
+              if (_idx != 0)
+                Positioned(
+                  left: 10,
+                  right: 10,
+                  bottom: 8,
+                  child: RoutineToolBar(db: activeDb),
+                ),
+              // 右边缘一个细把手。抽屉能划出来，但得让人先知道有这么个东西；
+              // 放在垂直居中——各页右上角都有自己的按钮，那里不能占。
+              //
+              // 「现在」页不放：那一页右上角就有 ≡，再贴一条把手显得脏。
+              if (_idx != 0)
+                Positioned(
+                  right: 0,
+                  top: 0,
+                  bottom: 0,
+                  child: Center(child: _drawerHandle()),
+                ),
+            ]),
+          ),
         );
       },
     );
