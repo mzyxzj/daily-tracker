@@ -17,8 +17,10 @@ import 'culture_page.dart';
 import 'battery.dart';
 import 'active_routine.dart';
 import 'routine.dart';
+import 'routine_tool.dart';
 import 'culture_techtree.dart';
 import 'medical_page.dart';
+import 'modules_drawer.dart';
 import 'nav_intent.dart';
 import 'content_fetch.dart';
 import 'content_intake.dart';
@@ -70,7 +72,7 @@ class AppDatabase {
     final dir = await getApplicationDocumentsDirectory();
     return openDatabase(
       p.join(dir.path, 'daily_tracker.db'),
-      version: 23,
+      version: 24,
       onCreate: (db, v) async {
         await db.execute('CREATE TABLE status_items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, type TEXT NOT NULL, allow_inherit INTEGER DEFAULT 1, sort_order INTEGER DEFAULT 0)');
         await db.execute('CREATE TABLE status_records (id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, date TEXT NOT NULL, value TEXT DEFAULT "", UNIQUE(item_id, date))');
@@ -97,6 +99,11 @@ class AppDatabase {
           try { await MedicalDb.ensureTables(db); } catch (_) {}
           try { await RoutineDb.ensureTables(db); } catch (_) {}
           try { await BatteryDb.ensureTables(db); } catch (_) {}
+        }
+        if (oldV.compareTo(24) == -1) {
+          // v24：工具也能标「什么电量才用」。routine_tools 补一列 min_tier，
+          // 老工具一律按「累也行」——它们以前就是一直摆在那儿的。
+          try { await ToolDb.ensureTables(db); } catch (_) {}
         }
         if (oldV.compareTo(22) == -1) {
           // v22：电量改三档，治疗改成「一个动作 + 计时」，只记管不管用。
@@ -449,6 +456,26 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   /// 例如「今日 · 战略聚焦」、 「医疗 · 急救」。
   String? _navArg;
 
+  /// 抽屉从右边开。首页标题行那个 ≡ 和右边缘的把手都走它。
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
+
+  /// 抽屉里点一个模块。
+  ///
+  /// 不走底栏了，所以「切过去」这件事只在这里发生；深链（事件里的跳转工具）
+  /// 走 [_onNavIntent]，那条路要多带一个 arg。
+  void _go(String tab) {
+    final i = NavIntent.tabs.indexOf(tab);
+    if (i < 0) return;
+    setState(() {
+      _idx = i;
+      _navArg = null;
+      if (tab == NavIntent.kEmpire) _empireTick++;
+      if (tab == NavIntent.kCulture) _cultureTick++;
+    });
+    // 去文化时顺手查一次剪贴板：人可能刚在别的 App 复制完就划过来。
+    if (tab == NavIntent.kCulture) _clip?.checkNow();
+  }
+
   /// 每次深链递增。目标页用它判断「是又来了一次」，而不是上一次的残留。
   int _navTick = 0;
 
@@ -650,7 +677,11 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
         final activeDb = (snap.data as Database?) ?? widget.db;
         // V5.7 的顺序：先回答「现在干什么」，其余按「记录 / 找东西 / 人 / 战略 / 规划 / 原料 / 急救」排。
         final pages = [
-          CulturePage(db: activeDb, reloadToken: _cultureTick),
+          CulturePage(
+            db: activeDb,
+            reloadToken: _cultureTick,
+            onOpenMenu: () => _scaffoldKey.currentState?.openEndDrawer(),
+          ),
           TodayPage(db: activeDb, section: _navArg, intentTick: _navTick),
           SearchPage(db: activeDb, initialQuery: _navArg, intentTick: _navTick),
           FamilyPage(db: activeDb, initialMemberId: _navArg, intentTick: _navTick),
@@ -660,6 +691,19 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
           MedicalPage(db: activeDb, initialTab: _navArg, intentTick: _navTick),
         ];
         return Scaffold(
+          key: _scaffoldKey,
+          // 八个模块收进抽屉。左右两边挂同一份——右手持机的人拇指在右，
+          // 左手持机的人在左，不该让人先记方向。
+          drawer: ModulesDrawer(
+            db: activeDb,
+            current: NavIntent.tabs[_idx],
+            onPick: _go,
+          ),
+          endDrawer: ModulesDrawer(
+            db: activeDb,
+            current: NavIntent.tabs[_idx],
+            onPick: _go,
+          ),
           body: Stack(children: [
             pages[_idx],
             if (_pending != null)
@@ -676,52 +720,52 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
               ),
             // 正在做的那件事的配件。它在 tab 之外，所以切到「家庭」查完东西，
             // 工具还在手边，不用退回执行页重走一遍。
-            Positioned(
-              left: 10,
-              right: 10,
-              bottom: 8,
-              child: RoutineToolBar(db: activeDb),
-            ),
+            //
+            // 「现在」页不挂：那一页底边就是「开始」按钮，40 高的工具条会把它压住。
+            // 卡面里本来就有同一批工具，没必要在那儿再来一条。
+            if (_idx != 0)
+              Positioned(
+                left: 10,
+                right: 10,
+                bottom: 8,
+                child: RoutineToolBar(db: activeDb),
+              ),
+            // 右边缘一个细把手。抽屉能划出来，但得让人先知道有这么个东西；
+            // 放在垂直居中——各页右上角都有自己的按钮，那里不能占。
+            //
+            // 「现在」页不放：那一页右上角就有 ≡，再贴一条把手显得脏。
+            if (_idx != 0)
+              Positioned(
+                right: 0,
+                top: 0,
+                bottom: 0,
+                child: Center(child: _drawerHandle()),
+              ),
           ]),
-          bottomNavigationBar: NavigationBar(
-            height: 60,
-            labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-            selectedIndex: _idx,
-            onDestinationSelected: (i) {
-              setState(() {
-                _idx = i;
-                _navArg = null; // 手动切 tab 就不再带着上一次的深链参数
-                if (i == 4) _empireTick++;
-                if (i == 6) _cultureTick++;
-              });
-              // 切到文化/现在时顺手查一次剪贴板：用户可能刚在别的 App 复制完就切过来。
-              if (i == 6) _clip?.checkNow();
-            },
-            destinations: const [
-              NavigationDestination(
-                  icon: Icon(Icons.bolt_outlined),
-                  selectedIcon: Icon(Icons.bolt),
-                  label: '现在'),
-              NavigationDestination(icon: Icon(Icons.calendar_today), label: '今日'),
-              NavigationDestination(icon: Icon(Icons.search), label: '查找'),
-              NavigationDestination(icon: Icon(Icons.home_outlined), label: '家庭'),
-              NavigationDestination(
-                  icon: Icon(Icons.account_balance_outlined),
-                  selectedIcon: Icon(Icons.account_balance),
-                  label: '帝国'),
-              NavigationDestination(icon: Icon(Icons.account_tree_outlined), label: '规划'),
-              NavigationDestination(
-                  icon: Icon(Icons.event_note_outlined),
-                  selectedIcon: Icon(Icons.event_note),
-                  label: '文化'),
-              NavigationDestination(
-                  icon: Icon(Icons.medical_services_outlined),
-                  selectedIcon: Icon(Icons.medical_services),
-                  label: '医疗'),
-            ],
-          ),
         );
       },
+    );
+  }
+
+  /// 右边缘的细把手。点一下开抽屉，也可以直接从边缘划。
+  Widget _drawerHandle() {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => _scaffoldKey.currentState?.openEndDrawer(),
+      child: Container(
+        width: 18,
+        height: 62,
+        alignment: Alignment.centerRight,
+        child: Container(
+          width: 5,
+          height: 46,
+          decoration: BoxDecoration(
+            color: const Color(0xFF78716C).withOpacity(0.45),
+            borderRadius: const BorderRadius.horizontal(
+                left: Radius.circular(4), right: Radius.zero),
+          ),
+        ),
+      ),
     );
   }
 }

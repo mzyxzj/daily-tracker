@@ -184,32 +184,14 @@ class MedicalCause {
 
 /// 电量只留三档。0–100 的滑块既测不准（每次基准都在漂），
 /// 也算不出「恢复了几点」——那个数是用噪声在算账。
-/// 存的时候仍写一个代表值，cultural 页和急救的 <15% 判定照旧能用。
-const List<Map<String, dynamic>> kMedicalTiers = [
-  {
-    'name': '够用',
-    'rep': 78,
-    'hint': '血条够，难的事放这时候做',
-    'color': Color(0xFF0E7490),
-  },
-  {
-    'name': '吃紧',
-    'rep': 32,
-    'hint': '还能推，但别再开新坑',
-    'color': Color(0xFFD97706),
-  },
-  {
-    'name': '见底',
-    'rep': 8,
-    'hint': '放空，只执行最低限度日程',
-    'color': Color(0xFFDC2626),
-  },
-];
-
+///
+/// 三档现在只在「现在」页设（battery.dart 的 kBatteryTiers），这一页只读。
+/// 这里留下的是一条换算：把代表值折回 0/1/2，给治疗的时长筛选和
+/// 「< 15% 就是危重」的旧判定用。
 int medicalTierIndex(int battery) {
-  if (battery >= 60) return 0;
-  if (battery >= 15) return 1;
-  return 2;
+  if (battery >= 60) return 0; // 够用：难的事放这时候
+  if (battery >= 15) return 1; // 吃紧：还能推，别开新坑
+  return 2; // 见底：只做最低限度
 }
 
 /// 每个恢复动作一句话，说「怎么做」，不说「有什么好处」。
@@ -451,7 +433,6 @@ class MedicalDb {
     return {
       'now': now,
       'tier': tier,
-      'lastAt': await BatteryDb.lastAt(db),
       'min': minB,
       'count': logs.length,
       'preventDone': preventIds,
@@ -992,7 +973,6 @@ class _MedicalPageState extends State<MedicalPage> {
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : Column(children: [
-              _tierCard(),
               _tabBar(),
               Expanded(child: _body()),
             ]),
@@ -1017,129 +997,18 @@ class _MedicalPageState extends State<MedicalPage> {
     );
   }
 
-  // ---------- 电量：三档 ----------
-
-  Widget _tierCard() {
-    final logged = _stats['now'] as int?;
-    // 医疗页按钮的顺序是「够用 / 吃紧 / 见底」，和档位 0/1/2（累/一般/清醒）相反。
-    // 混乱是第 3 种值，不在轴上：既不选中任何一档，也直接给急救入口。
-    final chaos = _tier == kChaosTier;
-    final tier = chaos ? -1 : 2 - _tier;
-    final lastAt = _stats['lastAt'] as DateTime?;
-    return Container(
-      margin: const EdgeInsets.fromLTRB(12, 10, 12, 4),
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-            color: chaos ? const Color(0xFFFCA5A5) : kMedLine),
-      ),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          Icon(chaos ? Icons.bolt : Icons.battery_charging_full,
-              size: 15,
-              color: chaos ? const Color(0xFFDC2626) : kMedSub),
-          const SizedBox(width: 5),
-          Text(chaos ? '混乱中' : '现在',
-              style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w700,
-                  color: chaos ? const Color(0xFFDC2626) : kMedSub)),
-          const Spacer(),
-          if (lastAt != null)
-            Text(_agoText(lastAt),
-                style: const TextStyle(fontSize: 10, color: Color(0xFF94A3B8)))
-          else if (logged != null)
-            // 老版本只往 medical_logs 写，没有统一表的记录。别装没看见。
-            const Text('今天记过',
-                style: TextStyle(fontSize: 10, color: Color(0xFF94A3B8))),
-        ]),
-        const SizedBox(height: 10),
-        Row(children: [
-          for (var i = 0; i < kMedicalTiers.length; i++) ...[
-            Expanded(child: _tierButton(i, tier)),
-            if (i < kMedicalTiers.length - 1) const SizedBox(width: 7),
-          ],
-        ]),
-        const SizedBox(height: 9),
-        Text(
-          chaos
-              ? '很乱的时候不用估电量——先把急救里那件事做了'
-              : (logged == null ? '选一档就行，不用估百分比' : '${kMedicalTiers[tier]['hint']}'),
-          style: TextStyle(
-              fontSize: 11,
-              color: chaos ? const Color(0xFFB91C1C) : kMedSub),
-        ),
-        if (tier == 2 || chaos) ...[
-          const SizedBox(height: 10),
-          SizedBox(
-            width: double.infinity,
-            child: FilledButton.icon(
-              onPressed: _openWorstEmergency,
-              style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFFDC2626),
-                padding: const EdgeInsets.symmetric(vertical: 10),
-                minimumSize: const Size(0, 38),
-              ),
-              icon: const Icon(Icons.emergency, size: 16),
-              label: const Text('进入急救',
-                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
-            ),
-          ),
-        ],
-      ]),
-    );
-  }
-
-  Widget _tierButton(int i, int current) {
-    final t = kMedicalTiers[i];
-    final on = current == i;
-    final c = t['color'] as Color;
-    return InkWell(
-      borderRadius: BorderRadius.circular(9),
-      onTap: () => _setTier(i),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 150),
-        padding: const EdgeInsets.symmetric(vertical: 11),
-        decoration: BoxDecoration(
-          color: on ? c : Colors.white,
-          borderRadius: BorderRadius.circular(9),
-          border: Border.all(color: on ? c : kMedLine, width: on ? 1.5 : 1),
-        ),
-        child: Center(
-          child: Text('${t['name']}',
-              style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  color: on ? Colors.white : kMedSub)),
-        ),
-      ),
-    );
-  }
-
-  /// 点一档就记一次。没有滑块，也就没有「43 还是 47」这种问题。
-  ///
-  /// 写的是全 App 共用的那一份（battery.dart），首页立刻能看到。
-  Future<void> _setTier(int i) async {
-    await BatteryDb.set(widget.db, 2 - i, source: 'medical');
-    await _load();
-  }
-
-  String _agoText(DateTime at) {
-    final m = DateTime.now().difference(at).inMinutes;
-    if (m < 1) return '刚刚记的';
-    if (m < 60) return '$m 分钟前记的';
-    if (m < 60 * 24) return '${m ~/ 60} 小时前记的';
-    return '${m ~/ (60 * 24)} 天前记的';
-  }
+  // 电量不在这儿设了。
+  //
+  // 之前这一页有一张「够用 / 吃紧 / 见底」的卡，和首页那三个 chip 写同一张表，
+  // 于是同一个问题有两个地方回答。现在只在「现在」页答一次，这一页只读：
+  // 治疗按档位挑时长、急救按 15% 判危重，都不再让人在这儿再选一遍。
 
   Widget _tabBar() {
     const labels = ['治疗', '急救', '预防'];
     const icons = [Icons.healing_outlined, Icons.emergency_outlined, Icons.shield_outlined];
     return Container(
       color: Colors.white,
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
       child: Row(children: List.generate(labels.length, (i) {
         final on = _tab == i;
         final isEm = i == 1;
@@ -1468,26 +1337,33 @@ class _MedicalPageState extends State<MedicalPage> {
     }
     final p = _treats[_treatIdx % _treats.length];
     // 一张卡，放在剩下的空间正中——不是列表里只剩一条，是「现在只给你这一个」。
-    return Column(children: [
-      Padding(
-        padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
-        child: _tipCard(
-          Icons.healing_outlined,
-          tier == 2 ? '现在只做这一件，别挑了' : '先补一点，再谈别的',
-          tier == 2
-              ? '见底时只推 10 分钟内、能躺着的。做完回一句「有没有好一点」——比记百分比有用。'
-              : '按你自己的好用率排。你说过三次没用，它自己会沉下去。',
-        ),
-      ),
-      Expanded(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(12, 12, 12, 16),
-            child: _treatPick(p),
+    // 「一句话 + 一张卡」当成一组，在剩下的空间里居中。
+    //
+    // 电量卡还在的时候，提示条贴顶是有道理的（下面有东西接着）。现在撤了，
+    // 贴顶会留下一条很宽的空沟，所以整组居中——上下留白一样多，眼睛不用
+    // 在屏幕上找卡片在哪。
+    return LayoutBuilder(
+      builder: (c, cons) => SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 20),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: cons.maxHeight - 30),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              _tipCard(
+                Icons.healing_outlined,
+                tier == 2 ? '现在只做这一件，别挑了' : '先补一点，再谈别的',
+                tier == 2
+                    ? '见底时只推 10 分钟内、能躺着的。做完回一句「有没有好一点」——比记百分比有用。'
+                    : '按你自己的好用率排。你说过三次没用，它自己会沉下去。',
+              ),
+              const SizedBox(height: 14),
+              _treatPick(p),
+            ],
           ),
         ),
       ),
-    ]);
+    );
   }
 
   Widget _treatPick(Map p) {

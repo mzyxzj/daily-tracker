@@ -421,6 +421,10 @@ class _RoutineToolsPageState extends State<RoutineToolsPage> {
       ),
     );
     if (picked == null || !mounted) return;
+    // 跳到哪里定了，再定「什么时候去」。同一件事里，点开地图和跟人深聊
+    // 不是一回事——前者累了也行，后者得清醒。
+    final minTier = await _pickMinTier();
+    if (minTier == null || !mounted) return;
     await ToolDb.add(
       widget.db,
       routineId: widget.routineId,
@@ -428,8 +432,48 @@ class _RoutineToolsPageState extends State<RoutineToolsPage> {
       title: picked['label'] ?? '跳转',
       target: picked['target'] ?? '',
       note: 'App 内跳转',
+      minTier: minTier,
     );
     await _refresh();
+  }
+
+  /// 三档，和事件的「至少要剩多少电才推它」同一套词。
+  Future<int?> _pickMinTier() {
+    return showModalBottomSheet<int>(
+      context: context,
+      backgroundColor: _kCard,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
+      builder: (c) => SafeArea(
+        top: false,
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const SizedBox(height: 14),
+          const Text('什么电量下值得去',
+              style: TextStyle(
+                  fontSize: 13.5, fontWeight: FontWeight.w700, color: _kInk)),
+          const SizedBox(height: 2),
+          const Text('配低了，累了也会看到它；配高了，力气不够时它自己藏起来',
+              style: TextStyle(fontSize: 10.5, color: _kSub)),
+          const SizedBox(height: 8),
+          for (final o in const [
+            [0, '累也行', '点开就能看，不用动脑'],
+            [1, '一般以上', '还有点力气再看'],
+            [2, '得清醒', '要谈、要想、要做决定'],
+          ])
+            ListTile(
+              dense: true,
+              leading: Text('${o[0] == 0 ? '🌙' : (o[0] == 1 ? '🌤' : '☀️')}',
+                  style: const TextStyle(fontSize: 17)),
+              title: Text('${o[1]}',
+                  style: const TextStyle(fontSize: 13, color: _kInk)),
+              subtitle: Text('${o[2]}',
+                  style: const TextStyle(fontSize: 10.5, color: _kSub)),
+              onTap: () => Navigator.pop(c, o[0] as int),
+            ),
+          const SizedBox(height: 8),
+        ]),
+      ),
+    );
   }
 
   // ---------- 改 / 删 ----------
@@ -462,6 +506,9 @@ class _RoutineToolsPageState extends State<RoutineToolsPage> {
             ]),
           ),
           _menuItem(ctx, 'edit', '改一下', Icons.edit_outlined),
+          _menuItem(ctx, 'tier',
+              '什么时候用：${t.minTier == 0 ? '累也行' : t.needLabel()}',
+              Icons.battery_std_outlined),
           _menuItem(ctx, 'pin', t.pinned ? '取消钉住' : '钉在最前面',
               Icons.push_pin_outlined),
           _menuItem(ctx, 'copy', '复制到别的事件', Icons.copy_all_outlined),
@@ -474,6 +521,12 @@ class _RoutineToolsPageState extends State<RoutineToolsPage> {
     switch (act) {
       case 'edit':
         await _editTool(t);
+        break;
+      case 'tier':
+        final v = await _pickMinTier();
+        if (v == null) return;
+        await ToolDb.update(widget.db, t.id, minTier: v);
+        await _refresh();
         break;
       case 'pin':
         await ToolDb.setPinned(widget.db, t.id, !t.pinned);
@@ -956,7 +1009,7 @@ class _RoutineToolsPageState extends State<RoutineToolsPage> {
                     ]),
                     const SizedBox(height: 3),
                     Text(
-                      '${t.kindLabel} · ${t.useCount > 0 ? '点过 ${t.useCount} 次' : t.lastUsedLabel(_now)}',
+                      '${t.kindLabel}${t.minTier > 0 ? ' · ${t.needLabel()}' : ''} · ${t.useCount > 0 ? '点过 ${t.useCount} 次' : t.lastUsedLabel(_now)}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontSize: 10, color: Color(0xFF64748B)),

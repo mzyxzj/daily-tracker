@@ -40,6 +40,9 @@ class RoutineHomePage extends StatefulWidget {
   final VoidCallback? onOpenShelf; // 素材库
   final VoidCallback? onManage; // 事件列表
 
+  /// 打开模块抽屉。底部栏去掉之后，这是首页右上角那个 ≡。
+  final VoidCallback? onOpenMenu;
+
   /// 「现在」。测试注入固定时刻，否则快照会随时钟漂。
   final DateTime? now;
   const RoutineHomePage({
@@ -47,6 +50,7 @@ class RoutineHomePage extends StatefulWidget {
     required this.db,
     this.onOpenShelf,
     this.onManage,
+    this.onOpenMenu,
     this.now,
   });
 
@@ -325,6 +329,7 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
           version: p.version,
           material: _material,
           quick: quick,
+          tier: _energy,
         ),
       ),
     );
@@ -448,6 +453,13 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
                   icon: const Icon(Icons.tune, size: 19),
                   color: _kSub,
                   tooltip: '管理事件',
+                ),
+              if (widget.onOpenMenu != null)
+                IconButton(
+                  onPressed: widget.onOpenMenu,
+                  icon: const Icon(Icons.drag_handle, size: 20),
+                  color: _kSub,
+                  tooltip: '其它模块',
                 ),
             ]),
           ),
@@ -797,6 +809,11 @@ class RoutineRunPage extends StatefulWidget {
   final RoutineVersion version;
   final Map<String, dynamic>? material;
   final bool quick; // 2 分钟版：只跑 quickSteps
+
+  /// 进来时的电量档（0 累 / 1 一般 / 2 清醒，3 混乱）。
+  /// 工具按它藏起「现在用不动」的那些。传 -1 就当场读一次。
+  final int tier;
+
   const RoutineRunPage({
     super.key,
     required this.db,
@@ -804,6 +821,7 @@ class RoutineRunPage extends StatefulWidget {
     required this.version,
     this.material,
     this.quick = false,
+    this.tier = -1,
   });
 
   @override
@@ -831,8 +849,20 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
   @override
   void initState() {
     super.initState();
+    _tier = widget.tier;
     _begin();
     _loadTools();
+    if (_tier < 0) _readTier();
+  }
+
+  /// 当前电量档。工具按它分「现在能点」和「等缓过来」。
+  int _tier = -1;
+
+  Future<void> _readTier() async {
+    try {
+      final t = await BatteryDb.current(widget.db, DateTime.now());
+      if (mounted) setState(() => _tier = t);
+    } catch (_) {}
   }
 
   /// 配件架。加载失败就当没有，不能因为一张表把执行页拖白。
@@ -888,6 +918,7 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
         id: widget.routine.id,
         name: widget.routine.name,
         tools: _tools,
+        tier: _tier,
       );
       // 这是主动走的，不是「做不下去」——别让 dispose 记成中途退出。
       _jumped = true;
@@ -988,6 +1019,7 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
       id: r.id,
       name: r.name,
       tools: _tools,
+      tier: _tier,
     );
   }
 
@@ -1318,7 +1350,13 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
   }
 
   Widget _toolShelf() {
-    final shown = _tools.take(6).toList();
+    // 电量不够的工具不摆出来——摆出来就是让人在「累」的时候做一个清醒的决定。
+    // 但也不藏死：底下说一句还有几个，等缓过来它们自己回来。
+    final usable = _tier < 0
+        ? _tools
+        : _tools.where((t) => t.usableAt(_tier)).toList();
+    final held = _tools.length - usable.length;
+    final shown = usable.take(6).toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1330,13 +1368,13 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
                   fontWeight: FontWeight.w600,
                   color: _kSub)),
           const SizedBox(width: 8),
-          Text('${_tools.length}',
+          Text('${usable.length}',
               style: const TextStyle(fontSize: 10, color: Colors.white24)),
           const Spacer(),
-          if (_tools.length > shown.length)
+          if (usable.length > shown.length)
             GestureDetector(
               onTap: _openTools,
-              child: Text('全部 ${_tools.length} 个 ›',
+              child: Text('全部 ${usable.length} 个 ›',
                   style: const TextStyle(fontSize: 10.5, color: _kBlue)),
             )
           else
@@ -1357,6 +1395,16 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
             ],
           );
         }),
+        if (_tools.isNotEmpty && shown.isEmpty) ...[
+          const SizedBox(height: 8),
+          const Text('这会儿一个都点不动，先做正事',
+              style: TextStyle(fontSize: 10.5, color: _kSub)),
+        ],
+        if (held > 0) ...[
+          const SizedBox(height: 9),
+          Text('还有 $held 个等你缓过来',
+              style: const TextStyle(fontSize: 10, color: Colors.white24)),
+        ],
       ],
     );
   }

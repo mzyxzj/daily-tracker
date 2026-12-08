@@ -27,10 +27,16 @@ class ActiveRoutine {
   final int id;
   final String name;
   final List<RoutineTool> tools;
+
+  /// 跳走那一刻的电量档。工具条按它把「用不动」的工具收起来，
+  /// 不然人在家庭页看到一堆点不动的按钮，还得自己判断哪个是给清醒时准备的。
+  final int tier;
+
   const ActiveRoutine({
     required this.id,
     required this.name,
     required this.tools,
+    this.tier = -1,
   });
 }
 
@@ -113,6 +119,11 @@ class _RoutineToolBarState extends State<RoutineToolBar> {
       valueListenable: activeRoutine,
       builder: (context, a, _) {
         if (a == null) return const SizedBox.shrink();
+        // 电量不够的先收起来，但留个数字——不然人以为工具丢了。
+        final usable = a.tier < 0
+            ? a.tools
+            : a.tools.where((t) => t.usableAt(a.tier)).toList();
+        final held = a.tools.length - usable.length;
         if (_folded) {
           // 固定高度，不然 Align 在 loose 约束下会撑满整屏，透明部分也会吃点击。
           return SizedBox(
@@ -174,16 +185,18 @@ class _RoutineToolBarState extends State<RoutineToolBar> {
             Container(width: 1, height: 14, color: Colors.white12),
             const SizedBox(width: 8),
             Expanded(
-              child: a.tools.isEmpty
-                  ? const Text('这件事还没配工具',
-                      style: TextStyle(fontSize: 10.5, color: _kBarSub))
+              child: usable.isEmpty
+                  ? Text(held > 0 ? '工具都等你缓过来（$held 个）' : '这件事还没配工具',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 10.5, color: _kBarSub))
                   : ListView.separated(
                       scrollDirection: Axis.horizontal,
                       padding: const EdgeInsets.symmetric(vertical: 7),
-                      itemCount: a.tools.length,
+                      itemCount: usable.length,
                       separatorBuilder: (_, __) => const SizedBox(width: 6),
                       itemBuilder: (c, i) {
-                        final t = a.tools[i];
+                        final t = usable[i];
                         return GestureDetector(
                           onTap: () =>
                               openRoutineTool(context, widget.db, t,
@@ -215,6 +228,13 @@ class _RoutineToolBarState extends State<RoutineToolBar> {
                       },
                     ),
             ),
+            if (held > 0)
+              Padding(
+                padding: const EdgeInsets.only(right: 2),
+                child: Text('+$held',
+                    style: const TextStyle(
+                        fontSize: 10, color: Colors.white30)),
+              ),
             IconButton(
               padding: EdgeInsets.zero,
               constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
