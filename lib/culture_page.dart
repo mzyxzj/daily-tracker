@@ -23,6 +23,7 @@ import 'package:sqflite/sqflite.dart';
 
 import 'content_fetch.dart';
 import 'culture_shelf.dart';
+import 'event_domain.dart';
 import 'routine_edit.dart';
 import 'routine_page.dart';
 
@@ -786,7 +787,8 @@ class _CultureHubPageState extends State<CultureHubPage> {
       items = (a.first['c'] as num?)?.toInt() ?? 0;
     } catch (_) {}
     try {
-      final b = await widget.db.rawQuery('SELECT COUNT(*) c FROM routines');
+      final b = await widget.db.rawQuery(
+          'SELECT COUNT(*) c FROM routines WHERE domain = ?', [kDomCulture]);
       routines = (b.first['c'] as num?)?.toInt() ?? 0;
     } catch (_) {}
     if (!mounted) return;
@@ -836,18 +838,19 @@ class _CultureHubPageState extends State<CultureHubPage> {
                 const SizedBox(height: 12),
                 _entry(
                   icon: Icons.event_note_outlined,
-                  title: '事件管理',
-                  sub: '新建、改步骤、挂工具和跳转。推荐由「现在」页负责，这里只管编辑',
+                  title: '文化事件',
+                  sub: '读书、看片、写点东西。这里只列文化类，别的事件归各自的模块',
                   badge: '$_routines 件',
                   color: const Color(0xFFBE185D),
-                  onTap: () => _go(RoutineListPage(db: widget.db)),
+                  onTap: () => _go(RoutineListPage(
+                      db: widget.db, domain: kDomCulture)),
                 ),
                 const SizedBox(height: 22),
                 const Padding(
                   padding: EdgeInsets.symmetric(horizontal: 4),
                   child: Text(
-                    '这两块是「现在」页的原料：\n'
-                    '素材库决定学习事件能用哪条内容，事件决定推荐池里有什么。',
+                    '文化只管文化的事：素材库是原料，文化事件是脚本。\n'
+                    '医疗、家庭、帝国各有自己的事件；「现在」页把它们放在一起挑。',
                     style: TextStyle(
                         fontSize: 11, height: 1.7, color: kCultureSub),
                   ),

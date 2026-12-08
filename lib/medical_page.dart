@@ -17,6 +17,10 @@ import 'package:intl/intl.dart' hide TextDirection;
 import 'package:sqflite/sqflite.dart';
 
 import 'battery.dart';
+import 'event_domain.dart';
+import 'routine.dart';
+import 'routine_edit.dart';
+import 'routine_page.dart';
 
 // ==================== 常量与纯函数 ====================
 
@@ -77,9 +81,39 @@ List<Map> medicalSortTreats(List plans, int battery) {
   final list = plans
       .map((e) => Map<String, dynamic>.from(e as Map))
       .where((e) => (e['active'] as num?)?.toInt() != 0)
-      .toList();
-  list.sort((a, b) => medicalTreatScore(b, battery).compareTo(medicalTreatScore(a, battery)));
+      .toList();  list.sort((a, b) => medicalTreatScore(b, battery).compareTo(medicalTreatScore(a, battery)));
   return list;
+}
+
+/// 治疗事件（V6.1 起治疗也是事件）怎么排。
+///
+/// 和原来 medical_plans 时代同一条规矩：电量见底只留 10 分钟内的，
+/// 次低只留 20 分钟内的——不是把长的排后面，是先不给你看。
+/// 同一档里按「说好一点」的比例排；样本不到 3 次的按 0.5 算，试一次不算结论。
+List<RoutineDef> medicalRankTreatEvents(
+    List<RoutineDef> all, int battery, Map<int, TreatStat> stats) {
+  final list = [...all];
+  int minutesOf(RoutineDef r) => r.minutes > 0 ? r.minutes : 15;
+  List<RoutineDef> short(int maxMin) =>
+      list.where((e) => minutesOf(e) <= maxMin).toList();
+
+  List<RoutineDef> byRate(List<RoutineDef> src) {
+    final arr = [...src];
+    arr.sort((a, b) {
+      final ra = stats[a.id]?.rate ?? 0.5;
+      final rb = stats[b.id]?.rate ?? 0.5;
+      if ((ra - rb).abs() > 0.001) return rb.compareTo(ra);
+      final ma = minutesOf(a);
+      final mb = minutesOf(b);
+      if (ma != mb) return ma.compareTo(mb);
+      return a.id.compareTo(b.id);
+    });
+    return arr;
+  }
+
+  if (battery < 15 && short(10).isNotEmpty) return byRate(short(10));
+  if (battery < 30 && short(20).isNotEmpty) return byRate(short(20));
+  return byRate(list);
 }
 
 /// 一行一条：把多行文本拆成步骤，空行丢掉。
@@ -321,6 +355,11 @@ class MedicalDb {
       await db.execute(
           'ALTER TABLE medical_events ADD COLUMN result INTEGER DEFAULT 0');
     } catch (_) {}
+    // v25：治疗搬进事件表之后，流水要能对上事件 id（plan_id 是旧账）。
+    try {
+      await db.execute(
+          'ALTER TABLE medical_events ADD COLUMN routine_id INTEGER DEFAULT 0');
+    } catch (_) {}
     await _cleanupPrevent(db);
     await seedBuiltins(db);
   }
@@ -516,6 +555,24 @@ class MedicalDb {
     return out;
   }
 
+  /// 治疗搬进事件表之后，按事件 id 统计。
+  /// 只统计 routine_id > 0 的新流水，旧 plan_id 的账还留在医疗流水里。
+  static Future<Map<int, TreatStat>> treatStatsByRoutine(Database db) async {
+    final rows = await db.rawQuery(
+        "SELECT routine_id, COUNT(*) AS used, "
+        'SUM(CASE WHEN result = 1 THEN 1 ELSE 0 END) AS good '
+        "FROM medical_events WHERE kind = 'treat' AND routine_id > 0 "
+        'GROUP BY routine_id');
+    final out = <int, TreatStat>{};
+    for (final r in rows) {
+      out[(r['routine_id'] as num?)?.toInt() ?? 0] = TreatStat(
+        used: (r['used'] as num?)?.toInt() ?? 0,
+        good: (r['good'] as num?)?.toInt() ?? 0,
+      );
+    }
+    return out;
+  }
+
   /// 记一次治疗：只记「管不管用」，不记恢复了几点。
   static Future<void> recordTreat(Database db, int planId,
       {required bool helped, int battery = 0}) async {
@@ -585,7 +642,8 @@ class MedicalPage extends StatefulWidget {
 class _MedicalPageState extends State<MedicalPage> {
   int _tab = 0; // 0 治疗 1 急救 2 预防
   List<MedicalCause> _causes = const [];
-  List<Map> _treats = const []; // 排好序的候选，一次只给一个
+  List<RoutineDef> _treats = const []; // 排好序的候选，一次只给一个
+  Map<int, RoutineVersion> _versions = const {};
   Map<int, TreatStat> _treatStats = const {};
   int _treatIdx = 0; // 「换一个」翻到第几张
   List _plans = [];
@@ -631,18 +689,30 @@ class _MedicalPageState extends State<MedicalPage> {
     try {
       final db = widget.db;
       await MedicalDb.seedBuiltins(db);
+      // 内置治疗刚种进 medical_plans 时这里还没有对应事件，补一次搬迁。
+      // 幂等：搬过的打了 to_event = 1，不会重复。
+      try {
+        await RoutineDb.migrateMedicalTreats(db);
+      } catch (_) {}
       final plans = await db.query('medical_plans',
           where: 'active = 1', orderBy: 'sort_order ASC, id ASC');
       final stats = await MedicalDb.todayStats(db);
+      final events = await RoutineDb.load(db);
+      final versions = await RoutineDb.loadVersions(db, events);
       List<MedicalCause> causes = const [];
       Map<int, TreatStat> tstats = const {};
       try {
         causes = await MedicalDb.causes(db);
-        tstats = await MedicalDb.treatStats(db);
+        tstats = await MedicalDb.treatStatsByRoutine(db);
       } catch (_) {}
       final battery = (stats['now'] as int?) ?? 50;
-      final treats = medicalRankTreats(
-          plans.where((e) => e['kind'] == 'treat').toList(), battery, tstats);
+      // 治疗也是事件：来源是医疗、开着、没被删掉的那些。
+      final treats = medicalRankTreatEvents(
+          events
+              .where((e) => e.domain == kDomMedical && e.enabled)
+              .toList(),
+          battery,
+          tstats);
       await MedicalDb.refreshSignals(db);
       if (!mounted) return;
       setState(() {
@@ -650,6 +720,7 @@ class _MedicalPageState extends State<MedicalPage> {
         _stats = stats;
         _causes = causes;
         _treatStats = tstats;
+        _versions = versions;
         _treats = treats;
         _loading = false;
       });
@@ -955,9 +1026,12 @@ class _MedicalPageState extends State<MedicalPage> {
           PopupMenuButton<String>(
             onSelected: (v) async {
               if (v == 'restore') {
+                // 急救 / 预防还在 medical_plans；治疗已经搬进事件表，两边都要补。
                 final n = await MedicalDb.restoreBuiltins(widget.db);
-                _load();
-                _toast(n == 0 ? '内置动作都在' : '已恢复 $n 条内置动作');
+                final t = await RoutineDb.restoreDefaultTreats(widget.db);
+                await _load();
+                final total = n + t;
+                _toast(total == 0 ? '内置动作都在' : '已恢复 $total 条内置动作');
               }
               if (v == 'help') _showHelp();
             },
@@ -1366,11 +1440,11 @@ class _MedicalPageState extends State<MedicalPage> {
     );
   }
 
-  Widget _treatPick(Map p) {
-    final id = (p['id'] as num?)?.toInt() ?? 0;
-    final minutes = (p['minutes'] as num?)?.toInt() ?? 10;
+  Widget _treatPick(RoutineDef p) {
+    final id = p.id;
+    final minutes = p.minutes > 0 ? p.minutes : 10;
     final st = _treatStats[id];
-    final hint = kTreatHints['${p['title']}'] ?? '';
+    final hint = kTreatHints[p.name] ?? '';
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 12, 8, 16),
       decoration: BoxDecoration(
@@ -1399,13 +1473,13 @@ class _MedicalPageState extends State<MedicalPage> {
           IconButton(
             visualDensity: VisualDensity.compact,
             icon: const Icon(Icons.more_horiz, size: 18, color: kMedSub),
-            onPressed: () => _planMenu(p, 'treat'),
+            onPressed: () => _treatMenu(p),
           ),
         ]),
         Padding(
           padding: const EdgeInsets.only(right: 8),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('${p['title']}',
+            Text(p.name,
                 style: const TextStyle(
                     fontSize: 21, fontWeight: FontWeight.w800, color: kMedInk)),
             if (hint.isNotEmpty) ...[
@@ -1450,20 +1524,143 @@ class _MedicalPageState extends State<MedicalPage> {
     _startTreat(_treats.first);
   }
 
-  Future<void> _startTreat(Map p) async {
-    final id = (p['id'] as num?)?.toInt() ?? 0;
-    final minutes = (p['minutes'] as num?)?.toInt() ?? 10;
-    final r = await Navigator.of(context).push<int>(MaterialPageRoute(
-      builder: (_) => MedicalTreatTimerPage(
-        title: '${p['title']}',
-        minutes: minutes,
-        battery: _battery,
+  /// 治疗也是事件：点开始走的是事件执行页（步骤、计时、工具包都跟着走），
+  /// 不是原来那个「一个倒计时」的简化版。做完才问一句管不管用。
+  Future<void> _startTreat(RoutineDef p) async {
+    final v = _versions[p.id] ??
+        RoutineVersion(routineId: p.id, version: 1, steps: const []);
+    final done = await Navigator.of(context).push<bool>(MaterialPageRoute(
+      builder: (_) => RoutineRunPage(
+        db: widget.db,
+        routine: p,
+        version: v,
+        tier: _tier,
       ),
     ));
-    if (r == null) return;
-    await MedicalDb.recordTreat(widget.db, id, helped: r == 1, battery: _battery);
+    if (done != true) return;
+    final helped = await _askHelped();
+    await RoutineDb.recordMedicalDone(widget.db, p,
+        helped: helped, battery: _battery);
     await _load();
-    if (mounted) _toast(r == 1 ? '记下了：这个管用' : '记下了：这次没用');
+    if (!mounted) return;
+    _toast(helped == 1
+        ? '记下了：这个管用'
+        : (helped == -1 ? '记下了：这次没用' : '记下了，已进医疗流水'));
+  }
+
+  /// 只问一句。返回 1 好一点 / -1 没感觉 / 0 不评。
+  Future<int> _askHelped() async {
+    final r = await showModalBottomSheet<int>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (_) => Container(
+        decoration: const BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 14, 16, 4),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text('好一点了吗？',
+                    style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: kMedInk)),
+              ),
+            ),
+            ListTile(
+              dense: true,
+              leading: const Icon(Icons.sentiment_satisfied_alt,
+                  size: 20, color: Color(0xFF15803D)),
+              title: const Text('好一点了', style: TextStyle(fontSize: 13)),
+              onTap: () => Navigator.pop(context, 1),
+            ),
+            ListTile(
+              dense: true,
+              leading: const Icon(Icons.sentiment_neutral,
+                  size: 20, color: kMedSub),
+              title: const Text('没感觉', style: TextStyle(fontSize: 13)),
+              onTap: () => Navigator.pop(context, -1),
+            ),
+            const SizedBox(height: 6),
+          ]),
+        ),
+      ),
+    );
+    return r ?? 0;
+  }
+
+  /// 治疗卡的 ⋯：改事件 / 停用 / 删掉。
+  Future<void> _treatMenu(RoutineDef p) async {
+    final act = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (_) => Container(
+        decoration: const BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+              child: Text(p.name,
+                  maxLines: 2,
+                  style: const TextStyle(
+                      fontSize: 13, fontWeight: FontWeight.w700, color: kMedSub)),
+            ),
+            ListTile(
+              dense: true,
+              leading: const Icon(Icons.edit_outlined, size: 19),
+              title: const Text('编辑这条事件', style: TextStyle(fontSize: 13)),
+              onTap: () => Navigator.pop(context, 'edit'),
+            ),
+            ListTile(
+              dense: true,
+              leading: const Icon(Icons.visibility_off_outlined, size: 19),
+              title: const Text('先不推它', style: TextStyle(fontSize: 13)),
+              onTap: () => Navigator.pop(context, 'off'),
+            ),
+            ListTile(
+              dense: true,
+              leading: const Icon(Icons.delete_outline,
+                  size: 19, color: Color(0xFFDC2626)),
+              title: const Text('删除',
+                  style: TextStyle(fontSize: 13, color: Color(0xFFDC2626))),
+              onTap: () => Navigator.pop(context, 'delete'),
+            ),
+            const SizedBox(height: 8),
+          ]),
+        ),
+      ),
+    );
+    if (act == 'edit') {
+      final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(
+        builder: (_) => RoutineEditPage(
+          db: widget.db,
+          routine: p,
+          initialSteps: _versions[p.id]?.steps ?? const [],
+        ),
+      ));
+      if (ok == true) await _load();
+    }
+    if (act == 'off') {
+      await RoutineDb.setEnabled(widget.db, p.id, false);
+      await _load();
+      if (mounted) _toast('先不推它了，记录还在');
+    }
+    if (act == 'delete') {
+      final ok = await _confirm('删除这条治疗事件？', '「${p.name}」会被移除，历史记录保留。');
+      if (ok) {
+        await RoutineDb.remove(widget.db, p.id);
+        await _load();
+      }
+    }
   }
 
   Widget _tipCard(IconData icon, String title, String body) {

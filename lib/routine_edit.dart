@@ -11,6 +11,7 @@ import 'package:sqflite/sqflite.dart';
 
 import 'app_picker.dart';
 import 'app_update.dart';
+import 'event_domain.dart';
 import 'module_pick.dart';
 import 'routine.dart';
 import 'routine_tool.dart';
@@ -45,7 +46,11 @@ Color _accentOf(String kind) =>
 
 class RoutineListPage extends StatefulWidget {
   final Database db;
-  const RoutineListPage({super.key, required this.db});
+
+  /// null = 全部来源（从「现在」页进）。传 culture / medical 就只看那一类。
+  /// 模块页进来的都是这一种——文化页不该看见治疗，医疗页也不该看见读书。
+  final String? domain;
+  const RoutineListPage({super.key, required this.db, this.domain});
 
   @override
   State<RoutineListPage> createState() => _RoutineListPageState();
@@ -66,7 +71,10 @@ class _RoutineListPageState extends State<RoutineListPage> {
 
   Future<void> _load() async {
     try {
-      final defs = await RoutineDb.load(widget.db);
+      final all = await RoutineDb.load(widget.db);
+      final defs = widget.domain == null
+          ? all
+          : all.where((e) => e.domain == widget.domain).toList();
       final versions = await RoutineDb.loadVersions(widget.db, defs);
       final week = await RoutineDb.recentRuns(widget.db, days: 7);
       Map<int, int> tools = const {};
@@ -91,6 +99,7 @@ class _RoutineListPageState extends State<RoutineListPage> {
       builder: (_) => RoutineEditPage(
         db: widget.db,
         routine: r,
+        initialDomain: widget.domain,
         initialSteps: r == null ? const [] : (_versions[r.id]?.steps ?? const []),
       ),
     ));
@@ -101,29 +110,7 @@ class _RoutineListPageState extends State<RoutineListPage> {
     // 先改界面，库在背后写；开关不该等一次 IO 才动。
     setState(() {
       final i = _defs.indexWhere((e) => e.id == r.id);
-      if (i >= 0) {
-        final old = _defs[i];
-        _defs[i] = RoutineDef(
-          id: old.id,
-          name: old.name,
-          kind: old.kind,
-          icon: old.icon,
-          windowStart: old.windowStart,
-          windowEnd: old.windowEnd,
-          weekdays: old.weekdays,
-          endCondition: old.endCondition,
-          minEnergy: old.minEnergy,
-          quotaPerDay: old.quotaPerDay,
-          mode: old.mode,
-          openPackage: old.openPackage,
-          openAppName: old.openAppName,
-          openUrl: old.openUrl,
-          activeVersion: old.activeVersion,
-          material: old.material,
-          enabled: on,
-          quickSteps: old.quickSteps,
-        );
-      }
+      if (i >= 0) _defs[i] = _defs[i].copyWith(enabled: on);
     });
     await RoutineDb.setEnabled(widget.db, r.id, on);
   }
@@ -137,8 +124,10 @@ class _RoutineListPageState extends State<RoutineListPage> {
       appBar: AppBar(
         backgroundColor: _kBg,
         elevation: 0,
-        title: const Text('事件',
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+        title: Text(
+            widget.domain == null ? '全部事件' : '${domainName(widget.domain!)}事件',
+            style:
+                const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
         actions: [
           TextButton(
             onPressed: () => _openEdit(),
@@ -163,9 +152,19 @@ class _RoutineListPageState extends State<RoutineListPage> {
                     padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
                     children: [
                       Text(
-                        '${_defs.length} 个事件 · 本周开始 $starts 次 · 完成 $done 次',
+                        '${_defs.length} 个${widget.domain == null ? '' : domainName(widget.domain!)}事件'
+                        ' · 本周开始 $starts 次 · 完成 $done 次',
                         style: const TextStyle(fontSize: 11, color: _kSub),
                       ),
+                      if (widget.domain == null) ...[
+                        const SizedBox(height: 6),
+                        const Text(
+                          '全部来源都在这里。各模块页只列自己的那一类，'
+                          '「现在」页不看来源，谁合适推谁。',
+                          style: TextStyle(
+                              fontSize: 10.5, height: 1.6, color: Colors.white24),
+                        ),
+                      ],
                       const SizedBox(height: 14),
                       for (final r in _defs) _row(r),
                       const SizedBox(height: 18),
@@ -182,8 +181,11 @@ class _RoutineListPageState extends State<RoutineListPage> {
   Widget _empty() {
     return Center(
       child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-        const Text('还没有事件',
-            style: TextStyle(fontSize: 16, color: _kInk)),
+        Text(
+            widget.domain == null
+                ? '还没有事件'
+                : '还没有${domainName(widget.domain!)}事件',
+            style: const TextStyle(fontSize: 16, color: _kInk)),
         const SizedBox(height: 8),
         const Text('事件 = 什么时候 + 做到哪算完 + 怎么做',
             style: TextStyle(fontSize: 11.5, color: _kSub)),
@@ -257,6 +259,12 @@ class _RoutineListPageState extends State<RoutineListPage> {
                       const SizedBox(width: 6),
                       Text(r.kindLabel,
                           style: TextStyle(fontSize: 9.5, color: accent)),
+                      if (widget.domain == null) ...[
+                        const SizedBox(width: 6),
+                        Text('${domainIcon(r.domain)} ${domainName(r.domain)}',
+                            style: const TextStyle(
+                                fontSize: 9.5, color: Colors.white38)),
+                      ],
                     ]),
                     const SizedBox(height: 4),
                     Text(sub.join(' · '),
@@ -289,11 +297,15 @@ class RoutineEditPage extends StatefulWidget {
   final Database db;
   final RoutineDef? routine;
   final List<RoutineStep> initialSteps;
+
+  /// 新建时默认落在哪个模块（从文化页进来就是 culture，医疗页就是 medical）。
+  final String? initialDomain;
   const RoutineEditPage({
     super.key,
     required this.db,
     this.routine,
     this.initialSteps = const [],
+    this.initialDomain,
   });
 
   @override
@@ -307,6 +319,7 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
   late final TextEditingController _url;
 
   late String _icon;
+  late String _domain;
   late String _kind;
   late int _ws;
   late int _we;
@@ -337,6 +350,7 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
     _appName = r?.openAppName ?? '';
     _url = TextEditingController(text: r?.openUrl ?? '');
     _icon = r?.icon ?? '🏋️';
+    _domain = r?.domain ?? widget.initialDomain ?? kDomSelf;
     _kind = r?.kind ?? 'drain';
     _ws = r?.windowStart ?? 19 * 60;
     _we = r?.windowEnd ?? 21 * 60;
@@ -604,6 +618,9 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
       openUrl: _url.text.trim(),
       activeVersion: widget.routine?.activeVersion ?? 1,
       material: _material ? 'culture' : '',
+      domain: _domain,
+      gain: widget.routine?.gain ?? 0,
+      minutes: widget.routine?.minutes ?? 0,
       enabled: _enabled,
       quickSteps: _quickOn ? _quick : const [],
     );
@@ -1115,6 +1132,22 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
               style: const TextStyle(fontSize: 15, color: _kInk),
               decoration: _dec('比如：晚上·运动'),
             ),
+            const SizedBox(height: 14),
+            // 来源：决定这件事件归谁管。文化页只列文化类，医疗页只列治疗类，
+            // 「现在」页不看这个字段——它谁都调。
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final d in kEventDomains)
+                  _chip('${d.icon} ${d.name}', _domain == d.key,
+                      () => setState(() => _domain = d.key)),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(domainOf(_domain).hint,
+                style: const TextStyle(
+                    fontSize: 10.5, height: 1.6, color: Colors.white30)),
             const SizedBox(height: 12),
             Wrap(
               spacing: 6,
