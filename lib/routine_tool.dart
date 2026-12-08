@@ -76,6 +76,13 @@ class RoutineTool {
   final String lastUsedAt;
   final String createdAt;
 
+  /// V5.9：这个工具「得什么电量才值得动」。
+  ///
+  /// 同一个事件里，工具并不等价：累了还能点开一张地图，但「和家里聊 20 分钟」
+  /// 那种事得清醒。0 累也行 / 1 一般以上 / 2 得清醒，和事件本身的 minEnergy
+  /// 用同一套词，省得再学一遍。
+  final int minTier;
+
   const RoutineTool({
     required this.id,
     required this.routineId,
@@ -88,6 +95,7 @@ class RoutineTool {
     this.useCount = 0,
     this.lastUsedAt = '',
     this.createdAt = '',
+    this.minTier = 0,
   });
 
   static RoutineTool fromRow(Map row) => RoutineTool(
@@ -102,7 +110,16 @@ class RoutineTool {
         useCount: (row['use_count'] as num?)?.toInt() ?? 0,
         lastUsedAt: '${row['last_used_at'] ?? ''}',
         createdAt: '${row['created_at'] ?? ''}',
+        minTier: (row['min_tier'] as num?)?.toInt() ?? 0,
       );
+
+  /// 现在这个电量能不能用它。
+  bool usableAt(int tier) => tier >= minTier;
+
+  /// 差着档的时候给一句人话，别只让按钮变灰。
+  String needLabel() => minTier <= 0
+      ? ''
+      : (minTier == 1 ? '一般以上再用' : '得清醒才用');
 
   bool get isUrl => kind == kToolUrl;
   bool get isNote => kind == kToolNote;
@@ -173,8 +190,15 @@ class ToolDb {
       pinned INTEGER DEFAULT 0,
       use_count INTEGER DEFAULT 0,
       last_used_at TEXT DEFAULT '',
-      created_at TEXT NOT NULL DEFAULT ''
+      created_at TEXT NOT NULL DEFAULT '',
+      min_tier INTEGER DEFAULT 0
     )''');
+    // 老库补列。CREATE IF NOT EXISTS 对已存在的表什么也不做，
+    // 所以 5.8 及以前装过的人必须走这一句。
+    try {
+      await db.execute(
+          'ALTER TABLE routine_tools ADD COLUMN min_tier INTEGER DEFAULT 0');
+    } catch (_) {}
     await db.execute(
         'CREATE INDEX IF NOT EXISTS idx_tool_routine ON routine_tools(routine_id)');
   }
@@ -197,6 +221,7 @@ class ToolDb {
     required String title,
     required String target,
     String note = '',
+    int minTier = 0,
   }) async {
     final maxSort = Sqflite.firstIntValue(await db.rawQuery(
           'SELECT MAX(sort) FROM $table WHERE routine_id = ?',
@@ -214,6 +239,7 @@ class ToolDb {
       'use_count': 0,
       'last_used_at': '',
       'created_at': DateTime.now().toIso8601String(),
+      'min_tier': minTier.clamp(0, 2),
     });
   }
 
@@ -223,11 +249,13 @@ class ToolDb {
     String? title,
     String? target,
     String? note,
+    int? minTier,
   }) async {
     final v = <String, Object?>{};
     if (title != null) v['title'] = title.trim();
     if (target != null) v['target'] = target;
     if (note != null) v['note'] = note;
+    if (minTier != null) v['min_tier'] = minTier.clamp(0, 2);
     if (v.isEmpty) return;
     await db.update(table, v, where: 'id = ?', whereArgs: [id]);
   }

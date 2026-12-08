@@ -731,12 +731,22 @@ class CultureDb {
 class CulturePage extends StatelessWidget {
   final Database db;
   final int reloadToken;
-  const CulturePage({super.key, required this.db, this.reloadToken = 0});
+
+  /// 打开模块抽屉（底部栏去掉之后，这是首页唯一的「出去」入口）。
+  final VoidCallback? onOpenMenu;
+
+  const CulturePage({
+    super.key,
+    required this.db,
+    this.reloadToken = 0,
+    this.onOpenMenu,
+  });
 
   @override
   Widget build(BuildContext context) => RoutineHomePage(
         key: ValueKey(reloadToken),
         db: db,
+        onOpenMenu: onOpenMenu,
         onManage: () => Navigator.of(context).push(MaterialPageRoute(
             builder: (_) => RoutineListPage(db: db))),
       );
