@@ -21,6 +21,10 @@ import 'routine_tool.dart';
 import 'culture_techtree.dart';
 import 'medical_page.dart';
 import 'modules_drawer.dart';
+import 'module_peek.dart';
+import 'module_pick.dart';
+import 'culture_shelf.dart';
+import 'routine_edit.dart';
 import 'nav_intent.dart';
 import 'content_fetch.dart';
 import 'content_intake.dart';
@@ -479,6 +483,51 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   /// 每次深链递增。目标页用它判断「是又来了一次」，而不是上一次的残留。
   int _navTick = 0;
 
+  /// 「去某一块做」推上来的子页用的计数。和 _navTick 分开：
+  /// 子页关掉不该把主页面上的深链状态推进一格。
+  int _peekTick = 0;
+
+  /// 执行页里那一步要去别的模块做。
+  ///
+  /// 这里不切 tab，而是把模块页推成一个子页：执行页留在下面，
+  /// 退回来时还停在第几步——切 tab 的话执行页会被顶掉，等于重来。
+  Future<void> _openPeek(BuildContext context, NavIntent it,
+      {required String step}) async {
+    final db = await AppDatabase.instance.database;
+    if (!context.mounted) return;
+    _peekTick++;
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => ModulePeekPage(
+        step: step,
+        where: describeGo(it.encode()),
+        child: _peekPage(it, db, _peekTick),
+      ),
+    ));
+  }
+
+  Widget _peekPage(NavIntent it, Database db, int tick) {
+    switch (it.tab) {
+      case NavIntent.kToday:
+        return TodayPage(db: db, section: it.arg, intentTick: tick);
+      case NavIntent.kSearch:
+        return SearchPage(db: db, initialQuery: it.arg, intentTick: tick);
+      case NavIntent.kFamily:
+        return FamilyPage(db: db, initialMemberId: it.arg, intentTick: tick);
+      case NavIntent.kEmpire:
+        return EmpirePage(db: db, reloadToken: tick);
+      case NavIntent.kPlan:
+        return PlanPage(db: db);
+      case NavIntent.kCulture:
+        // 文化下面两块：素材库是原料，事件管理是脚本。
+        if (it.arg == 'routines') return RoutineListPage(db: db);
+        if (it.arg == 'shelf') return CultureShelfPage(db: db);
+        return CultureHubPage(db: db);
+      case NavIntent.kMedical:
+        return MedicalPage(db: db, initialTab: it.arg, intentTick: tick);
+    }
+    return const SizedBox.shrink();
+  }
+
   ClipboardIntakeWatcher? _clip;
   ParsedShare? _pending;
   bool _intakeOpen = false;
@@ -494,6 +543,8 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     _clip!.start();
     _wireNative();
     navIntent.addListener(_onNavIntent);
+    // 执行页的「去」要用它推子页。各模块页在这个文件里，只能反过来挂。
+    openModulePeek = _openPeek;
   }
 
   void _onNavIntent() {
@@ -545,6 +596,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   @override
   void dispose() {
     navIntent.removeListener(_onNavIntent);
+    if (openModulePeek == _openPeek) openModulePeek = null;
     WidgetsBinding.instance.removeObserver(this);
     _pendingTimer?.cancel();
     _nativeSub?.cancel();

@@ -131,7 +131,7 @@ class _RoutineToolsPageState extends State<RoutineToolsPage> {
               '从装了的应用里选，当作辅助程序'),
           _sheetItem(ctx, 'image', '🖼', '图片', '地图截图、路线图，存在本地'),
           _sheetItem(ctx, 'go', '➡️', '跳到 App 里',
-              '家庭某个人、今日某个板块、医疗急救、某条素材'),
+              '已挪到步骤里：编辑事件 → 加一步 → 去某个模块做'),
           _sheetItem(ctx, 'search', '🔍', '按名字搜攻略',
               '用「${toolKeywordOf(widget.routineName)}」生成一条搜索链接'),
           const SizedBox(height: 8),
@@ -153,7 +153,7 @@ class _RoutineToolsPageState extends State<RoutineToolsPage> {
         await _addImage();
         break;
       case 'go':
-        await _addGo();
+        await _explainGoMoved();
         break;
       case 'search':
         await _addSearch();
@@ -310,9 +310,35 @@ class _RoutineToolsPageState extends State<RoutineToolsPage> {
 
   /// 第 5 类：跳到本 App 里。
   ///
-  /// 这一类的价值和别的工具不一样：链接/App 是「跳出去」，
-  /// 它是「跳回来」——把这条事件需要的那个东西，从别的模块直接拿过来。
-  /// 比如「睡前复盘」挂一个「今日 · 战略聚焦」，做到这一步就不用自己翻。
+  /// V6.0 起「跳转」挪进了步骤：一件事的第二步要是去家庭找老婆，
+  /// 那它就该长在第二步上，而不是躺在工具架上等人想起来点。
+  /// 这里只剩一句说明和老数据的入口（旧记录仍可点、可改门槛、可删）。
+  ///
+  /// 每天最多挂几个工具是有上限的，跳转占了名额，步骤那边就空了。
+  Future<void> _explainGoMoved() async {
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: _kCard,
+        title: const Text('跳转挪到步骤里了', style: TextStyle(fontSize: 15)),
+        content: const Text(
+          '现在录事件时，「加一步 → 去某个模块做」就能选到家庭某个人、'
+          '今日的焦点、医疗的急救、文化的素材库。\n\n'
+          '好处是这一步做完了会自己往下走，回来还停在原来的位置。\n\n'
+          '以前挂在这儿的跳转还能点，不影响。',
+          style: TextStyle(fontSize: 12.5, height: 1.7, color: _kSub),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('知道了', style: TextStyle(color: _kGreen))),
+        ],
+      ),
+    );
+  }
+
+  // ignore: unused_element
   Future<void> _addGo() async {
     // 先查好候选，再弹窗。在 sheet 里现查会让列表闪一下空。
     final rows = <Map<String, String>>[];
