@@ -175,6 +175,24 @@ class MainActivity : FlutterActivity() {
             }
         }
 
+        // 跳到别的 App 时把这个事件的工具挂一个球，回来就收。
+        // 没开「显示在其他应用上层」时 show 返回 false，Flutter 端提示一句就好。
+        MethodChannel(messenger, "daily_tracker/overlay").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "canDraw" -> result.success(OverlayBubble.canDraw(this))
+                "show" -> {
+                    val title = call.argument<String>("title") ?: ""
+                    val items = call.argument<List<String>>("items") ?: emptyList<String>()
+                    result.success(OverlayBubble.show(this, title, items))
+                }
+                "hide" -> {
+                    OverlayBubble.hide()
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
+
         EventChannel(messenger, "daily_tracker/clip_events").setStreamHandler(
             object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {

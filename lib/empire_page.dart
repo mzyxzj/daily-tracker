@@ -214,11 +214,28 @@ class _EmpirePageState extends State<EmpirePage> with TickerProviderStateMixin {
       focusMult[f.date] = (focusMult[f.date] ?? 1.0) * (f.mult > 0 ? f.mult : 1.0);
     }
 
+    // 4.5) 行动：完整执行完一次事件 → +10（吃乘数）
+    //
+    // 只认 completed = 1。中途退出（aborted_at > 0）不算——一条「太难了先停」
+    // 的记录如果也给繁荣度，那这个数就不代表「做成了什么」了。
+    final Map<String, int> routineDoneByDay = {};
+    try {
+      final rr = await db.rawQuery(
+          "SELECT date, COUNT(*) AS c FROM routine_runs "
+          "WHERE completed = 1 GROUP BY date");
+      for (final r in rr) {
+        routineDoneByDay['${r['date']}'] = (r['c'] as num?)?.toInt() ?? 0;
+      }
+    } catch (_) {
+      // 老库还没 routine_runs（理论上不可能，但别让帝国页白屏）
+    }
+
     // 5) 时间轴：从最早记录日到今天，逐日结算
     final Set<String> allDates = {}
       ..addAll(schedTotal.keys)
       ..addAll(statusCount.keys)
-      ..addAll(focusCount.keys);
+      ..addAll(focusCount.keys)
+      ..addAll(routineDoneByDay.keys);
     if (allDates.isEmpty) return EmpireState.loadDemo();
 
     final List<String> sorted = allDates.toList()..sort();
@@ -247,6 +264,7 @@ class _EmpirePageState extends State<EmpirePage> with TickerProviderStateMixin {
         reviewDone: hasReviewItem ? reviewDates.contains(key) : sc > 0,
         focusCount: focusCount[key] ?? 0,
         focusMult: focusMult[key] ?? 1.0,
+        routineDone: routineDoneByDay[key] ?? 0,
       ));
     }
 
@@ -973,6 +991,10 @@ class _ProsperityPageState extends State<ProsperityPage> {
                 _kv('乘数', '×${s.composite.toStringAsFixed(2)}'),
                 _sep(),
                 _kv('突破', '${s.doneCount}'),
+                _sep(),
+                // 事件完整做完的次数。一次 +10，吃乘数，所以它是「动手」这一项
+                // 的唯一计量——不是打卡天数，是真正执行完的件数。
+                _kv('行动', '${s.routineDone}'),
                 _sep(),
                 _kv('日均', '+${fmtInt(s.dailyGain)}'),
               ],

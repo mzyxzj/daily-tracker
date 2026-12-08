@@ -15,6 +15,8 @@ import 'package:sqflite/sqflite.dart';
 import 'app_picker.dart';
 import 'app_update.dart';
 import 'nav_intent.dart';
+import 'native_clip.dart';
+import 'overlay_bubble.dart';
 import 'routine.dart';
 import 'routine_tool.dart';
 
@@ -64,6 +66,9 @@ class _RoutineToolsPageState extends State<RoutineToolsPage> {
   List<RoutineTool> _tools = [];
   bool _loading = true;
   bool _staleOpen = false;
+  /// 有没有「显示在其他应用上层」。没有的话，跳到外部 App 时球出不来。
+  /// 默认 true（先不显示提示），查完再决定，避免每次进来闪一下红条。
+  bool _overlayOk = true;
 
   DateTime get _now => widget.now ?? DateTime.now();
 
@@ -71,6 +76,12 @@ class _RoutineToolsPageState extends State<RoutineToolsPage> {
   void initState() {
     super.initState();
     _load();
+    _checkOverlay();
+  }
+
+  Future<void> _checkOverlay() async {
+    final ok = await OverlayBubble.canDraw();
+    if (mounted) setState(() => _overlayOk = ok);
   }
 
   Future<void> _load() async {
@@ -787,18 +798,21 @@ class _RoutineToolsPageState extends State<RoutineToolsPage> {
           const SizedBox(width: 4),
         ],
       ),
-      body: _loading
-          ? const Center(
-              child: SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(
-                      strokeWidth: 1.6, color: _kSub)))
-          : (_tools.isEmpty
-              ? _empty()
-              : ListView(
-                  padding: const EdgeInsets.fromLTRB(14, 8, 14, 30),
-                  children: [
+      body: Column(children: [
+        if (!_overlayOk && _tools.isNotEmpty) _overlayHint(),
+        Expanded(
+          child: _loading
+              ? const Center(
+                  child: SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 1.6, color: _kSub)))
+              : (_tools.isEmpty
+                  ? _empty()
+                  : ListView(
+                      padding: const EdgeInsets.fromLTRB(14, 8, 14, 30),
+                      children: [
                     _introLine(),
                     const SizedBox(height: 12),
                     for (final t in fresh) _row(t),
@@ -812,6 +826,40 @@ class _RoutineToolsPageState extends State<RoutineToolsPage> {
                     _addTile(),
                   ],
                 )),
+        ),
+      ]),
+    );
+  }
+
+  /// 没开悬浮窗权限时说一句——不然「跳到外部 App 也有工具」这个功能
+  /// 会静默失效，人只会觉得「说好的球呢」。
+  Widget _overlayHint() {
+    return GestureDetector(
+      onTap: () async {
+        await NativeClip.openOverlaySettings();
+        // 从系统设置回来会重建，这里再查一次能及时把条收掉。
+        await _checkOverlay();
+      },
+      child: Container(
+        margin: const EdgeInsets.fromLTRB(14, 8, 14, 0),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: const Color(0xFF1F2937),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: const Color(0xFF374151)),
+        ),
+        child: const Row(children: [
+          Icon(Icons.layers_outlined, size: 14, color: _kAmber),
+          SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '想让工具跟到别的 App 上：去开「显示在其他应用上层」',
+              style: TextStyle(fontSize: 11, color: _kInk),
+            ),
+          ),
+          Icon(Icons.chevron_right, size: 15, color: _kSub),
+        ]),
+      ),
     );
   }
 

@@ -51,7 +51,8 @@ def main():
     print("dir     = " + pkg_dir)
 
     for name in ("MainActivity.kt", "ClipWatchService.kt",
-                 "ClipPromptActivity.kt", "ApkProvider.kt"):
+                 "ClipPromptActivity.kt", "ApkProvider.kt",
+                 "OverlayBubble.kt"):
         body = read(os.path.join(HERE, name)).replace("__PKG__", pkg)
         write(os.path.join(pkg_dir, name), body)
         print("wrote " + name)

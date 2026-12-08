@@ -15,6 +15,7 @@ import 'deepseek_sheet.dart';
 import 'empire_page.dart';
 import 'culture_page.dart';
 import 'battery.dart';
+import 'active_routine.dart';
 import 'routine.dart';
 import 'culture_techtree.dart';
 import 'medical_page.dart';
@@ -22,6 +23,7 @@ import 'nav_intent.dart';
 import 'content_fetch.dart';
 import 'content_intake.dart';
 import 'native_clip.dart';
+import 'overlay_bubble.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -523,14 +525,38 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  /// 后台待了多久。用来判断「回来时还要不要停在原来那一页」。
+  DateTime? _leftAt;
+
   /// 只在前台轮询：后台读剪贴板既没意义，也会被系统拦。
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      final left = _leftAt;
+      _leftAt = null;
+      // 离开半小时以上再回来，退出所有子页面，落回「现在」。
+      //
+      // 为什么需要这条：从图标或最近任务进来时，Android 会把上次的任务栈原样
+      // 恢复，于是人看到的是「停在某个事件第 3 步」——既不像首页，也不知道
+      // 该往前还是往后。执行页不记忆步骤（_idx 每次从 0 开始），能停在半路
+      // 只可能是页面还在栈上。短时间切出去（看一眼微信）仍然保留现场。
+      if (left != null &&
+          DateTime.now().difference(left).inMinutes >= 30 &&
+          mounted &&
+          Navigator.of(context, rootNavigator: true).canPop()) {
+        Navigator.of(context, rootNavigator: true)
+            .popUntil((r) => r.isFirst);
+        if (mounted) setState(() => _idx = 0);
+      }
       _clip?.start();
       _clip?.checkNow();
+      // 从外部 App 回来了：球该收了，改由底部那条工具条接手。
+      OverlayBubble.hide();
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
+      // inactive 会频繁触发（下拉通知栏、来电横幅），只记第一次，
+      // 否则每次都被重置成「刚离开」，30 分钟永远攒不满。
+      _leftAt ??= DateTime.now();
       _clip?.stop();
     }
   }
@@ -648,6 +674,14 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                   onMute: _muteClip,
                 ),
               ),
+            // 正在做的那件事的配件。它在 tab 之外，所以切到「家庭」查完东西，
+            // 工具还在手边，不用退回执行页重走一遍。
+            Positioned(
+              left: 10,
+              right: 10,
+              bottom: 8,
+              child: RoutineToolBar(db: activeDb),
+            ),
           ]),
           bottomNavigationBar: NavigationBar(
             height: 60,

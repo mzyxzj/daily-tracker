@@ -25,10 +25,23 @@ const List<Map<String, dynamic>> kBatteryTiers = [
   {'key': 2, 'name': '清醒', 'rep': 78},
 ];
 
-String batteryName(int tier) =>
-    '${kBatteryTiers[tier.clamp(0, 2)]['name']}';
+/// 混乱：不在这根轴上，是个岔路口。
+///
+/// 电量低是「没油了」，混乱是「方向盘被抢」。混乱的时候电量可能还有 60，
+/// 所以不能把它排到「累」下面变成第四档——那会让「累」这个档说不清。
+/// 存成 tier = 3 只是借这张表记一笔，首页和医疗页都把它当特殊值看待。
+const int kChaosTier = 3;
 
-int batteryRep(int tier) => kBatteryTiers[tier.clamp(0, 2)]['rep'] as int;
+/// 混乱时按多少电量算历史。取最低档：混乱那天回头看，本来就是最糟的一天。
+const int kChaosRep = 8;
+
+String batteryName(int tier) {
+  if (tier == kChaosTier) return '混乱';
+  return '${kBatteryTiers[tier.clamp(0, 2)]['name']}';
+}
+
+int batteryRep(int tier) =>
+    tier == kChaosTier ? kChaosRep : kBatteryTiers[tier.clamp(0, 2)]['rep'] as int;
 
 /// 没手动记过时，按时间段猜一个。和旧版的 guessEnergy 完全一致，
 /// 只是搬到这里，让两个模块读同一套默认值。
@@ -59,7 +72,8 @@ class BatteryDb {
   /// 不写的话从首页记的电量在医疗里就是「没发生过」。
   static Future<void> set(Database db, int tier,
       {String source = '', DateTime? at}) async {
-    final t = tier.clamp(0, 2);
+    // 3 是「混乱」，要原样存下去；只有 0-2 才是电量档。
+    final t = tier == kChaosTier ? kChaosTier : tier.clamp(0, 2);
     final now = at ?? DateTime.now();
     final stamp = now.toIso8601String();
     // 表可能还没建（老库刚升级、测试里直接 new 一个库）：CREATE IF NOT EXISTS
@@ -80,6 +94,9 @@ class BatteryDb {
   }
 
   /// 当前档位。[maxAgeHours] 之内以手动记录为准，超过按时间段猜。
+  ///
+  /// 返回值可能是 [kChaosTier]：那不是电量档，是「现在很乱」。
+  /// 调用方要么把它当红色的特殊态显示，要么在算推荐前先问要不要急救。
   static Future<int> current(Database db, DateTime now,
       {int maxAgeHours = 4}) async {
     try {
@@ -87,7 +104,9 @@ class BatteryDb {
       if (rows.isNotEmpty) {
         final at = DateTime.tryParse('${rows.first['at'] ?? ''}');
         if (at != null && now.difference(at).inMinutes < maxAgeHours * 60) {
-          return ((rows.first['tier'] as num?)?.toInt() ?? 1).clamp(0, 2);
+          final raw = (rows.first['tier'] as num?)?.toInt() ?? 1;
+          if (raw == kChaosTier) return kChaosTier;
+          return raw.clamp(0, 2);
         }
       }
     } catch (_) {}

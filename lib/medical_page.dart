@@ -1022,7 +1022,9 @@ class _MedicalPageState extends State<MedicalPage> {
   Widget _tierCard() {
     final logged = _stats['now'] as int?;
     // 医疗页按钮的顺序是「够用 / 吃紧 / 见底」，和档位 0/1/2（累/一般/清醒）相反。
-    final tier = 2 - _tier;
+    // 混乱是第 3 种值，不在轴上：既不选中任何一档，也直接给急救入口。
+    final chaos = _tier == kChaosTier;
+    final tier = chaos ? -1 : 2 - _tier;
     final lastAt = _stats['lastAt'] as DateTime?;
     return Container(
       margin: const EdgeInsets.fromLTRB(12, 10, 12, 4),
@@ -1030,15 +1032,20 @@ class _MedicalPageState extends State<MedicalPage> {
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: kMedLine),
+        border: Border.all(
+            color: chaos ? const Color(0xFFFCA5A5) : kMedLine),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
-          const Icon(Icons.battery_charging_full, size: 15, color: kMedSub),
+          Icon(chaos ? Icons.bolt : Icons.battery_charging_full,
+              size: 15,
+              color: chaos ? const Color(0xFFDC2626) : kMedSub),
           const SizedBox(width: 5),
-          const Text('现在',
+          Text(chaos ? '混乱中' : '现在',
               style: TextStyle(
-                  fontSize: 11.5, fontWeight: FontWeight.w700, color: kMedSub)),
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  color: chaos ? const Color(0xFFDC2626) : kMedSub)),
           const Spacer(),
           if (lastAt != null)
             Text(_agoText(lastAt),
@@ -1057,10 +1064,14 @@ class _MedicalPageState extends State<MedicalPage> {
         ]),
         const SizedBox(height: 9),
         Text(
-          logged == null ? '选一档就行，不用估百分比' : '${kMedicalTiers[tier]['hint']}',
-          style: const TextStyle(fontSize: 11, color: kMedSub),
+          chaos
+              ? '很乱的时候不用估电量——先把急救里那件事做了'
+              : (logged == null ? '选一档就行，不用估百分比' : '${kMedicalTiers[tier]['hint']}'),
+          style: TextStyle(
+              fontSize: 11,
+              color: chaos ? const Color(0xFFB91C1C) : kMedSub),
         ),
-        if (tier == 2) ...[
+        if (tier == 2 || chaos) ...[
           const SizedBox(height: 10),
           SizedBox(
             width: double.infinity,

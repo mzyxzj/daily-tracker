@@ -11,9 +11,11 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:sqflite/sqflite.dart';
 
+import 'active_routine.dart';
 import 'app_update.dart';
 import 'battery.dart';
 import 'nav_intent.dart';
+import 'overlay_bubble.dart';
 import 'player_target.dart';
 import 'routine.dart';
 import 'routine_edit.dart';
@@ -56,6 +58,8 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
   DateTime get _now => widget.now ?? DateTime.now();
   bool _loading = true;
   int _energy = 1;
+  /// 现在是「混乱」态。不是电量档，所以单独放一个标记。
+  bool _chaos = false;
   Map<int, RoutineVersion> _versions = {};
   List<RoutineRun> _runs = [];
   RoutinePick? _pick;
@@ -112,15 +116,22 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
           await RoutineDb.getState(db, 'routine_swaps_${_todayKey(_now)}');
       final swaps = int.tryParse('${swapRaw ?? ''}') ?? 0;
       final pool = defs.where((d) => !skipped.contains(d.id)).toList();
-      final learn = await RoutineDb.learnScores(db, e, energySlot(_now), now: _now);
-      final pick = pickRoutine(
-        all: pool,
-        versions: versions,
-        runsToday: runs,
-        energy: e,
-        now: _now,
-        learn: learn,
-      );
+      // 混乱时不推荐任何事。推一条「现在做这个」等于假装人还能做决定，
+      // 而混乱的定义就是做不了决定——这时候只该去急救。
+      final chaos = e == kChaosTier;
+      final learn = await RoutineDb.learnScores(
+          db, chaos ? 1 : e, energySlot(_now),
+          now: _now);
+      final pick = chaos
+          ? null
+          : pickRoutine(
+              all: pool,
+              versions: versions,
+              runsToday: runs,
+              energy: e,
+              now: _now,
+              learn: learn,
+            );
       final material = await _pickMaterial(db);
       // 推出去就记一次曝光，同一天只记一次。
       if (pick != null) await RoutineDb.recordShown(db, pick.routine.id, now: _now);
@@ -129,6 +140,7 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
         _versions = versions;
         _runs = runs;
         _energy = e;
+        _chaos = chaos;
         _pick = pick;
         _skipped = skipped;
         _swaps = swaps;
@@ -447,6 +459,10 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
               _energyChip(1, '一般'),
               const SizedBox(width: 6),
               _energyChip(2, '清醒'),
+              const Spacer(),
+              // 「乱」和左边三个隔开一段：它们不是一根轴上的四个刻度，
+              // 是「按状态挑事」和「先处理状态」两条路。
+              _chaosChip(),
             ]),
           ),
           Expanded(
@@ -457,9 +473,11 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
                         height: 20,
                         child: CircularProgressIndicator(
                             strokeWidth: 2, color: _kSub)))
-                : _pick == null
-                    ? _empty()
-                    : _card(_pick!),
+                : _chaos
+                    ? _chaosCard()
+                    : _pick == null
+                        ? _empty()
+                        : _card(_pick!),
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(18, 0, 18, 10),
@@ -497,8 +515,101 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
     );
   }
 
-  Widget _empty() {
+  /// 「乱」不是第四档电量。
+  ///
+  /// 电量低是没油了，混乱是方向盘被抢——混乱的时候电量可能还有 60。
+  /// 所以它是独立的一个红色入口：点下去先记一笔，然后直接送到急救页，
+  /// 不在「今天做什么」上耗任何一秒。
+  Widget _chaosChip() {
+    final on = _chaos;
+    return GestureDetector(
+      onTap: _goChaos,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+        decoration: BoxDecoration(
+          color: on ? const Color(0xFFDC2626).withOpacity(0.22) : Colors.transparent,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+              color: on ? const Color(0xFFDC2626) : const Color(0xFF7F1D1D),
+              width: on ? 1.2 : 1),
+        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(Icons.bolt, size: 12,
+              color: on ? const Color(0xFFFCA5A5) : const Color(0xFFB91C1C)),
+          const SizedBox(width: 3),
+          Text('乱',
+              style: TextStyle(
+                  fontSize: 11.5,
+                  color: on ? const Color(0xFFFCA5A5) : const Color(0xFFDC2626),
+                  fontWeight: on ? FontWeight.w700 : FontWeight.w500)),
+        ]),
+      ),
+    );
+  }
+
+  /// 点「乱」：记一笔，然后直接进急救。
+  Future<void> _goChaos() async {
+    await BatteryDb.set(widget.db, kChaosTier, source: 'home', at: _now);
+    if (!mounted) return;
+    setState(() => _chaos = true);
+    requestNav(const NavIntent(NavIntent.kMedical, 'emergency'));
+    // 从急救回来时，人可能已经缓过来了，重算一次。
+    await _load();
+  }
+
+  /// 混乱时首页只显示这一张。不给任何事件。
+  Widget _chaosCard() {
     return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 30),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('⚡', style: TextStyle(fontSize: 34)),
+            const SizedBox(height: 16),
+            const Text('现在不适合决定做什么',
+                style: TextStyle(
+                    fontSize: 24,
+                    height: 1.3,
+                    fontWeight: FontWeight.w700,
+                    color: _kInk,
+                    letterSpacing: -0.4)),
+            const SizedBox(height: 10),
+            const Text('先把方向盘拿回来。急救里是你自己写过的解法。',
+                style: TextStyle(fontSize: 12.5, height: 1.6, color: _kSub)),
+            const SizedBox(height: 24),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: _goChaos,
+                style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFFDC2626),
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(vertical: 15),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12)),
+                ),
+                child: const Text('打开急救',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+              ),
+            ),
+            const SizedBox(height: 8),
+            // 误点了 / 其实没那么乱：点一下就回到正常推荐。
+            Center(
+              child: TextButton(
+                onPressed: () => _setEnergy(1),
+                child: const Text('其实还好，按「一般」重算',
+                    style: TextStyle(fontSize: 12, color: _kSub)),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _empty() {    return Center(
       child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
         const Text('这个点没有安排',
             style: TextStyle(fontSize: 15, color: _kInk)),
@@ -704,6 +815,10 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
   int _done = 0;
   int _skipped = 0;
   bool _finished = false; // 走到收尾面板
+  /// 这条 run 的结局已经写进库了。dispose 时靠它判断要不要补记。
+  bool _saved = false;
+  /// 主动跳去别的模块（不是做不下去）。这种不算中途退出。
+  bool _jumped = false;
   bool _openStarted = false;
   int? _runId;
   List<RoutineTool> _tools = const [];
@@ -768,6 +883,14 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
       await ToolDb.touch(widget.db, t.id);
       final it = NavIntent.parse(t.target);
       if (!mounted) return;
+      // 把「我是谁」带走：目标页顶部会挂一条工具条，人不用退回来找。
+      activeRoutine.value = ActiveRoutine(
+        id: widget.routine.id,
+        name: widget.routine.name,
+        tools: _tools,
+      );
+      // 这是主动走的，不是「做不下去」——别让 dispose 记成中途退出。
+      _jumped = true;
       Navigator.of(context).pop(false);
       if (it != null) requestNav(it);
       return;
@@ -787,6 +910,8 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
     }
     await ToolDb.touch(widget.db, t.id);
     await _loadTools();
+    // 跳去外部了：工具球挂在他眼前，回来时 MainShell 会收掉。
+    await OverlayBubble.show(widget.routine.name, _tools);
   }
 
   Future<void> _begin() async {
@@ -804,9 +929,26 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
           completed: completed,
           abortedAt: abortedAt,
           feel: feel);
+      _saved = true;
     }
     if (!mounted) return;
     Navigator.of(context).pop(completed);
+  }
+
+  @override
+  void dispose() {
+    // 页面是被「离开太久回首页」收掉、或者被系统回收的：这条 run 还挂在
+    // ended_at='' 上，永远算「进行中」。补记成中途退出，别让它悬着。
+    if (!_saved && !_jumped && (_runId ?? 0) > 0) {
+      final at = _steps.isEmpty ? 1 : (_idx + 1).clamp(1, _steps.length);
+      // fire-and-forget：dispose 里不能 await，isolate 还活着，写完就行。
+      RoutineDb.finishRun(widget.db, _runId!,
+          doneSteps: _done,
+          totalSteps: _steps.length,
+          completed: false,
+          abortedAt: at);
+    }
+    super.dispose();
   }
 
   Future<void> _openTarget() async {
@@ -836,7 +978,17 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text('跳不过去，回桌面自己打开也行，回来点「做完了」'),
           duration: Duration(seconds: 3)));
+      return;
     }
+    // 人已经走到别人家里了，把这件事的配件挂在他眼前。
+    // 权限没开就安静跳过——不能因为一个悬浮球把「打开 App」这一步搞失败。
+    await OverlayBubble.show(r.name, _tools);
+    // 从那边回来时，内部工具条要知道还在做哪件事。
+    activeRoutine.value = ActiveRoutine(
+      id: r.id,
+      name: r.name,
+      tools: _tools,
+    );
   }
 
   Future<void> _openMaterial() async {
@@ -954,7 +1106,9 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
 
   // ---- 有脚本的事件：一屏一步 ----
   Widget _stepBody() {
-    final s = _steps[_idx];
+    // 防御：编辑页把步骤删短了、或者页面被系统恢复时 _idx 越过了末尾，
+    // 越界会直接抛 RangeError，界面只剩底部那排按钮——看着像「只剩跳过」。
+    final s = _steps[_idx.clamp(0, _steps.length - 1)];
     final isCultureStep = s.ref == 'culture';
     return Column(
       children: [
