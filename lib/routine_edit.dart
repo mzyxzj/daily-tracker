@@ -11,6 +11,7 @@ import 'package:sqflite/sqflite.dart';
 
 import 'app_picker.dart';
 import 'app_update.dart';
+import 'module_pick.dart';
 import 'routine.dart';
 import 'routine_tool.dart';
 import 'routine_tools.dart';
@@ -697,6 +698,9 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
     final counts = TextEditingController(
         text: (init != null && init.counts > 0) ? '${init.counts}' : '');
     var useMaterial = (init?.ref ?? '') == 'culture';
+    // 去处：这一步在哪个模块的哪一块做。空＝就在这一页做完。
+    var go = init?.go ?? '';
+    var goLabel = init?.goLabel ?? '';
     final out = await showDialog<RoutineStep>(
       context: context,
       builder: (c) => StatefulBuilder(
@@ -732,6 +736,71 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
                   ),
                 ),
               ]),
+              const SizedBox(height: 6),
+              // 去处：只在这一小块里编辑。选了模块才出现「换 / 去掉」，
+              // 没选就只是一句邀请——不把七八个下拉框一起摊在对话框里。
+              Align(
+                alignment: Alignment.centerLeft,
+                child: go.isEmpty
+                    ? TextButton.icon(
+                        onPressed: () async {
+                          final t = await pickModuleTarget(context, widget.db);
+                          if (t == null) return;
+                          setLocal(() {
+                            go = t.nav.encode();
+                            goLabel = t.label;
+                          });
+                        },
+                        icon: const Icon(Icons.arrow_forward, size: 15, color: _kBlue),
+                        label: const Text('去某个模块做',
+                            style: TextStyle(fontSize: 12, color: _kBlue)),
+                      )
+                    : Wrap(
+                        spacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 9, vertical: 5),
+                            decoration: BoxDecoration(
+                              color: _kBlue.withOpacity(0.10),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              goLabel.isEmpty ? describeGo(go) : goLabel,
+                              style: const TextStyle(
+                                  fontSize: 11.5, color: _kBlue),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () async {
+                              final t =
+                                  await pickModuleTarget(context, widget.db);
+                              if (t == null) return;
+                              setLocal(() {
+                                go = t.nav.encode();
+                                goLabel = t.label;
+                              });
+                            },
+                            child: const Text('换',
+                                style:
+                                    TextStyle(fontSize: 11.5, color: _kSub)),
+                          ),
+                          IconButton(
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(
+                                minWidth: 26, minHeight: 26),
+                            onPressed: () => setLocal(() {
+                              go = '';
+                              goLabel = '';
+                            }),
+                            icon: const Icon(Icons.close,
+                                size: 14, color: Colors.white24),
+                            tooltip: '去掉去处',
+                          ),
+                        ],
+                      ),
+              ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 dense: true,
@@ -749,17 +818,21 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
             TextButton(
               onPressed: () {
                 final t = text.text.trim();
-                if (t.isEmpty) {
+                // 只选了去处、没写文字，就拿去处当这一步的名字——
+                // 人心里那一步本来就是「去家庭找老婆」，不必再憋一句描述。
+                if (t.isEmpty && go.isEmpty) {
                   Navigator.pop(c);
                   return;
                 }
                 Navigator.pop(
                   c,
                   RoutineStep(
-                    t,
+                    t.isEmpty ? (goLabel.isEmpty ? describeGo(go) : goLabel) : t,
                     secs: int.tryParse(secs.text.trim()) ?? 0,
                     counts: int.tryParse(counts.text.trim()) ?? 0,
                     ref: useMaterial ? 'culture' : '',
+                    go: go,
+                    goLabel: goLabel,
                   ),
                 );
               },
@@ -782,7 +855,55 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
       _snack('最多 $max 步，再多就没人做了');
       return;
     }
-    final s = await _stepDialog();
+    // 两步问清：是自己写一句话，还是去别的模块里做。
+    // 直接弹输入框的话，人根本想不到「这一步可以去家庭」。
+    final how = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: _kCard,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(16))),
+      builder: (c) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 16, 16, 6),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text('加一步',
+                  style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: _kInk)),
+            ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.edit_outlined, size: 19, color: _kSub),
+            title: const Text('自己写一句',
+                style: TextStyle(fontSize: 13.5, color: _kInk)),
+            subtitle: const Text('深蹲 15 个、读两页',
+                style: TextStyle(fontSize: 11, color: _kSub)),
+            onTap: () => Navigator.pop(c, 'text'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.arrow_forward, size: 19, color: _kBlue),
+            title: const Text('去某个模块做',
+                style: TextStyle(fontSize: 13.5, color: _kInk)),
+            subtitle: const Text('家庭里找个人、今日的焦点、医疗的急救',
+                style: TextStyle(fontSize: 11, color: _kSub)),
+            onTap: () => Navigator.pop(c, 'go'),
+          ),
+          const SizedBox(height: 8),
+        ]),
+      ),
+    );
+    if (how == null) return;
+
+    RoutineStep? init;
+    if (how == 'go') {
+      final t = await pickModuleTarget(context, widget.db);
+      if (t == null) return;
+      init = RoutineStep('', go: t.nav.encode(), goLabel: t.label);
+    }
+    final s = await _stepDialog(init: init);
     if (s == null) return;
     setState(() => list.add(s));
   }
@@ -832,10 +953,13 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
                               style: const TextStyle(
                                   fontSize: 13, height: 1.4, color: _kInk)),
                           if (list[i].detail.isNotEmpty ||
-                              list[i].ref == 'culture') ...[
+                              list[i].ref == 'culture' ||
+                              list[i].hasGo) ...[
                             const SizedBox(height: 2),
                             Text(
                               [
+                                if (list[i].hasGo)
+                                  '去 ${list[i].goLabel.isNotEmpty ? list[i].goLabel : describeGo(list[i].go)}',
                                 if (list[i].detail.isNotEmpty) list[i].detail,
                                 if (list[i].ref == 'culture') '用素材库',
                               ].join(' · '),

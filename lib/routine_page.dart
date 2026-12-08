@@ -14,6 +14,7 @@ import 'package:sqflite/sqflite.dart';
 import 'active_routine.dart';
 import 'app_update.dart';
 import 'battery.dart';
+import 'module_pick.dart';
 import 'nav_intent.dart';
 import 'overlay_bubble.dart';
 import 'player_target.dart';
@@ -1023,6 +1024,31 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
     );
   }
 
+  /// 这一步要去别的模块做。
+  ///
+  /// 优先推一个子页（执行页留在下面，退回来还停在这一步）；
+  /// 没有宿主（单独打开的执行页 / 测试）就退回老办法：关掉执行页再切 tab。
+  Future<void> _openStepTarget(RoutineStep s) async {
+    final it = NavIntent.parse(s.go);
+    if (it == null) return;
+    final op = openModulePeek;
+    if (op != null) {
+      await op(context, it,
+          step: '第 ${_idx + 1} 步 · ${widget.routine.name}');
+      return;
+    }
+    if (!mounted) return;
+    activeRoutine.value = ActiveRoutine(
+      id: widget.routine.id,
+      name: widget.routine.name,
+      tools: _tools,
+      tier: _tier,
+    );
+    _jumped = true;
+    Navigator.of(context).pop(false);
+    requestNav(it);
+  }
+
   Future<void> _openMaterial() async {
     final m = widget.material;
     if (m == null) return;
@@ -1189,6 +1215,54 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
                             style: TextStyle(fontSize: 11.5, color: _kBlue)),
                       ),
                     ]),
+                  ),
+                ],
+                // 这一步要去别的模块做：只开那一小块，退回来还停在这一步。
+                if (s.hasGo) ...[
+                  const SizedBox(height: 18),
+                  Material(
+                    color: _kCard,
+                    borderRadius: BorderRadius.circular(12),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: () => _openStepTarget(s),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+                        child: Row(children: [
+                          const Icon(Icons.subdirectory_arrow_right,
+                              size: 18, color: _kBlue),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    s.goLabel.isEmpty
+                                        ? describeGo(s.go)
+                                        : s.goLabel,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w600,
+                                        color: _kInk),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  const Text('只开出这一块，做完了回来接着下一步',
+                                      style: TextStyle(
+                                          fontSize: 10.5, color: _kSub)),
+                                ]),
+                          ),
+                          Text('去',
+                              style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: _kBlue)),
+                          const Icon(Icons.chevron_right,
+                              size: 17, color: _kSub),
+                        ]),
+                      ),
+                    ),
                   ),
                 ],
               ],

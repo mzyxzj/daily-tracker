@@ -84,17 +84,40 @@ class RoutineStep {
   final int secs;
   final int counts;
   final String ref;
-  const RoutineStep(this.text, {this.secs = 0, this.counts = 0, this.ref = ''});
 
-  Map<String, dynamic> toJson() =>
-      {'text': text, 'secs': secs, 'counts': counts, 'ref': ref};
+  /// 这一步在哪儿做。空 = 就在当前页做。
+  ///
+  /// 形如 `today:focus`、`family:12`、`search:睡眠`，和 NavIntent 同一套编码——
+  /// 工具库里的老跳转也是这个格式，不用再学一个。
+  final String go;
+
+  /// 去处的名字（「家庭 · 老婆」）。存人话是因为 id 查名要连库，
+  /// 而人改了称呼之后，旧步骤也该保留当时那句话。
+  final String goLabel;
+
+  const RoutineStep(this.text,
+      {this.secs = 0, this.counts = 0, this.ref = '', this.go = '', this.goLabel = ''});
+
+  Map<String, dynamic> toJson() => {
+        'text': text,
+        'secs': secs,
+        'counts': counts,
+        'ref': ref,
+        'go': go,
+        'goLabel': goLabel,
+      };
 
   static RoutineStep fromJson(Map m) => RoutineStep(
         '${m['text'] ?? ''}',
         secs: (m['secs'] as num?)?.toInt() ?? 0,
         counts: (m['counts'] as num?)?.toInt() ?? 0,
         ref: '${m['ref'] ?? ''}',
+        go: '${m['go'] ?? ''}',
+        goLabel: '${m['goLabel'] ?? ''}',
       );
+
+  /// 这一步要不要跳去别的模块做。
+  bool get hasGo => go.trim().isNotEmpty;
 
   String get detail =>
       secs > 0 ? '$secs 秒' : (counts > 0 ? '$counts 个' : '');
