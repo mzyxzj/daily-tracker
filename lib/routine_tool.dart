@@ -322,6 +322,18 @@ class ToolDb {
     return n;
   }
 
+  /// 全部工具，按「最近动过」排。
+  ///
+  /// 工具箱那页要一次看全所有事件挂的东西，一次查完在内存里分组，
+  /// 比按事件循环查 N 次省事，也省得事件一多就卡一下。
+  static Future<List<RoutineTool>> listAll(Database db) async {
+    final rows = await db.query(
+      table,
+      orderBy: 'last_used_at DESC, use_count DESC, sort ASC, id ASC',
+    );
+    return rows.map(RoutineTool.fromRow).toList();
+  }
+
   static Future<Map<int, int>> counts(Database db) async {
     final rows = await db.rawQuery(
         'SELECT routine_id, COUNT(*) AS c FROM $table GROUP BY routine_id');

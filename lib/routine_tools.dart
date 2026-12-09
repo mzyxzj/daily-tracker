@@ -50,12 +50,18 @@ class RoutineToolsPage extends StatefulWidget {
   final int routineId;
   final String routineName;
   final DateTime? now; // 测试注入，别让「3 天前」跟着真实日期漂
+
+  /// 从工具箱空事件那一行进来时，落地就把「加」摊开——
+  /// 那一行的意思就是「给这件事配个东西」，再让人自己点一下加号是白走一步。
+  final bool autoAdd;
+
   const RoutineToolsPage({
     super.key,
     required this.db,
     required this.routineId,
     required this.routineName,
     this.now,
+    this.autoAdd = false,
   });
 
   @override
@@ -77,6 +83,11 @@ class _RoutineToolsPageState extends State<RoutineToolsPage> {
     super.initState();
     _load();
     _checkOverlay();
+    if (widget.autoAdd) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _addSheet();
+      });
+    }
   }
 
   Future<void> _checkOverlay() async {

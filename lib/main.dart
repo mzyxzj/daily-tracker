@@ -25,6 +25,8 @@ import 'event_domain.dart';
 import 'modules_drawer.dart';
 import 'module_peek.dart';
 import 'module_pick.dart';
+import 'swipe_back.dart';
+import 'toolbox_page.dart';
 import 'culture_shelf.dart';
 import 'routine_edit.dart';
 import 'nav_intent.dart';
@@ -477,8 +479,11 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   /// 左边抽屉（从左边划出来）。右边不挂抽屉了：右滑推进一整页。
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
 
-  /// 右滑的累计位移。松手时超过阈值才开，避免和竖滑/点击抢。
+  /// 左右滑的累计位移。松手时超过阈值才走，避免和竖滑/点击抢。
   double _swipeDx = 0;
+
+  /// 侧页正在推入。滑动会连着报几次，不加锁会一次推出两页。
+  bool _sideBusy = false;
 
   /// 抽屉里点一个模块。
   ///
@@ -504,6 +509,68 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       ),
     );
     if (tab != null) _go(tab);
+  }
+
+  /// 左右两页：右滑进家庭，左滑进工具箱。
+  ///
+  /// 两个都是「想到就要改」的地方，所以不设按钮、不进模块列表绕一圈——
+  /// 滑一下直接把那一页推出来。页里反向滑一下原路回去。
+  ///
+  /// 家庭页从左边推进来（手指向右），工具箱从右边推进来（手指向左），
+  /// 方向跟手指一致，人才不会在那半秒里怀疑自己滑反了。
+  Future<void> _openSide({required bool family}) async {
+    if (_sideBusy) return;
+    // 人已经在家庭页了，右滑就没必要再推一层同样的页。
+    if (family && NavIntent.tabs[_idx] == NavIntent.kFamily) return;
+    _sideBusy = true;
+    try {
+      final db = await AppDatabase.instance.database;
+      if (!mounted) return;
+      await Navigator.of(context).push(PageRouteBuilder<void>(
+        transitionDuration: const Duration(milliseconds: 240),
+        reverseTransitionDuration: const Duration(milliseconds: 200),
+        pageBuilder: (rctx, __, ___) => family
+            // 家庭从左边推进来，所以「推回去」是向左滑；工具箱反过来。
+            ? SwipeBack(
+                dir: -1,
+                child: Theme(
+                  // 这一页是「侧页」，AppBar 上多了一个返回箭头，右角还挤着
+                  // 三个按钮。窄一点的手机上（360dp）默认按钮内边距会顶到
+                  // 标题，这里收一收——只是这一页，别处不受影响。
+                  data: Theme.of(rctx).copyWith(
+                    textButtonTheme: TextButtonThemeData(
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        minimumSize: const Size(0, 32),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        visualDensity: VisualDensity.compact,
+                        textStyle: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ),
+                  child: FamilyPage(db: db),
+                ),
+              )
+            : SwipeBack(dir: 1, child: ToolboxPage(db: db)),
+        transitionsBuilder: (_, anim, __, child) {
+          final t = CurvedAnimation(
+            parent: anim,
+            curve: Curves.easeOutCubic,
+            reverseCurve: Curves.easeInCubic,
+          );
+          return SlideTransition(
+            position: Tween(
+                    begin: Offset(family ? -1 : 1, 0), end: Offset.zero)
+                .animate(t),
+            child: child,
+          );
+        },
+      ));
+      // 家庭里可能刚记下一件家事（那就是一条新事件），回来得重排一次推荐。
+      if (family && mounted) setState(() => _cultureTick++);
+    } finally {
+      _sideBusy = false;
+    }
   }
 
   void _go(String tab) {
@@ -816,8 +883,10 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
               onHorizontalDragUpdate: (d) => _swipeDx += d.delta.dx,
               onHorizontalDragEnd: (d) {
                 final v = d.primaryVelocity ?? 0;
-                if (_swipeDx > 56 || v > 520) _openModules();
+                final side = swipeSideOf(_swipeDx, v);
                 _swipeDx = 0;
+                if (side == 0) return;
+                _openSide(family: side > 0);
               },
               child: Stack(children: [
               pages[_idx],
