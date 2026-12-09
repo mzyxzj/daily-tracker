@@ -12,6 +12,7 @@ import 'package:sqflite/sqflite.dart';
 import 'app_picker.dart';
 import 'app_update.dart';
 import 'event_domain.dart';
+import 'event_tile.dart';
 import 'module_pick.dart';
 import 'routine.dart';
 import 'routine_tool.dart';
@@ -39,8 +40,24 @@ String _dateOf(String iso) {
   return iso.substring(0, 10);
 }
 
-Color _accentOf(String kind) =>
-    kind == 'drain' ? _kBlue : (kind == 'charge' ? _kAmber : _kSub);
+// 事件列表换成亮色。
+//
+// 文化页、医疗页的入口本来就是浅底白卡，只有这一层列表是照着首页那套深色写的，
+// 点进去像掉进另一个 App。这里单独给一组暖白的纸面：珊瑚做强调，
+// 文字压到深灰——亮但不刺眼。
+const Color _lbBg = Color(0xFFFFFAF7);
+const Color _lbInk = Color(0xFF332F2D);
+const Color _lbSub = Color(0xFF9A918C);
+const Color _lbLine = Color(0xFFF2E9E4);
+const Color _lbCard = Colors.white;
+const Color _lbAccent = Color(0xFFDA8A9B);
+
+/// 亮底上的三类色：耗电偏冷、回电偏暖、中性发灰。
+Color _lbAccentOf(String kind) {
+  if (kind == 'drain') return const Color(0xFF6E9FC4);
+  if (kind == 'charge') return const Color(0xFFDE9B58);
+  return const Color(0xFF9C9691);
+}
 
 // ==================== 事件列表 ====================
 
@@ -121,18 +138,21 @@ class _RoutineListPageState extends State<RoutineListPage> {
     final done = _week.where((e) => e.completed).length;
     final starts = _week.length;
     return Scaffold(
-      backgroundColor: _kBg,
+      backgroundColor: _lbBg,
       appBar: AppBar(
-        backgroundColor: _kBg,
+        backgroundColor: _lbBg,
+        surfaceTintColor: _lbBg,
         elevation: 0,
+        iconTheme: const IconThemeData(color: _lbInk),
         title: Text(
             widget.domain == null ? '全部事件' : '${domainName(widget.domain!)}事件',
-            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+            style: const TextStyle(
+                fontSize: 16, fontWeight: FontWeight.w600, color: _lbInk)),
         actions: [
           TextButton(
             onPressed: () => _openEdit(),
             child: const Text('+ 新建',
-                style: TextStyle(fontSize: 13, color: _kBlue)),
+                style: TextStyle(fontSize: 13, color: _lbAccent)),
           ),
           const SizedBox(width: 6),
         ],
@@ -148,34 +168,37 @@ class _RoutineListPageState extends State<RoutineListPage> {
               ? _empty()
               : RefreshIndicator(
                   onRefresh: _load,
-                  color: _kSub,
-                  backgroundColor: _kCard,
+                  color: _lbAccent,
+                  backgroundColor: _lbCard,
                   child: ListView(
                     padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
                     children: [
                       Text(
                         '${_defs.length} 个${widget.domain == null ? '' : domainName(widget.domain!)}事件'
                         ' · 本周开始 $starts 次 · 完成 $done 次',
-                        style: const TextStyle(fontSize: 11, color: _kSub),
+                        style:
+                            const TextStyle(fontSize: 11, color: _lbSub),
                       ),
                       if (widget.domain == null) ...[
                         const SizedBox(height: 6),
-                        const Text(
+                        Text(
                           '全部来源都在这里。各模块页只列自己的那一类，'
                           '「现在」页不看来源，谁合适推谁。',
                           style: TextStyle(
                               fontSize: 10.5,
                               height: 1.6,
-                              color: Colors.white24),
+                              color: _lbSub.withOpacity(0.75)),
                         ),
                       ],
                       const SizedBox(height: 14),
                       for (final r in _defs) _row(r),
                       const SizedBox(height: 18),
-                      const Text(
+                      Text(
                         '关掉开关只是不再推它，记录留着。\n点一行进去改时间、结束条件、步骤脚本。',
                         style: TextStyle(
-                            fontSize: 10.5, height: 1.7, color: Colors.white30),
+                            fontSize: 10.5,
+                            height: 1.7,
+                            color: _lbSub.withOpacity(0.65)),
                       ),
                     ],
                   ),
@@ -190,16 +213,16 @@ class _RoutineListPageState extends State<RoutineListPage> {
             widget.domain == null
                 ? '还没有事件'
                 : '还没有${domainName(widget.domain!)}事件',
-            style: const TextStyle(fontSize: 16, color: _kInk)),
+            style: const TextStyle(fontSize: 16, color: _lbInk)),
         const SizedBox(height: 8),
         const Text('事件 = 什么时候 + 做到哪算完 + 怎么做',
-            style: TextStyle(fontSize: 11.5, color: _kSub)),
+            style: TextStyle(fontSize: 11.5, color: _lbSub)),
         const SizedBox(height: 18),
         FilledButton(
           onPressed: () => _openEdit(),
           style: FilledButton.styleFrom(
-            backgroundColor: Colors.white,
-            foregroundColor: Colors.black87,
+            backgroundColor: _lbAccent,
+            foregroundColor: Colors.white,
             padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
           ),
           child: const Text('建第一个', style: TextStyle(fontSize: 13)),
@@ -209,12 +232,13 @@ class _RoutineListPageState extends State<RoutineListPage> {
   }
 
   Widget _row(RoutineDef r) {
-    final accent = _accentOf(r.kind);
     final runs = _week.where((e) => e.routineId == r.id).toList();
     final done = runs.where((e) => e.completed).length;
     final last = runs.isEmpty ? null : runs.first;
     final version = _versions[r.id]?.version ?? r.activeVersion;
     final sub = <String>[
+      if (widget.domain == null)
+        '${domainIcon(r.domain)} ${domainName(r.domain)}',
       '${r.windowLabel} · ${r.weekdaysLabel}',
       '每天 ${r.quotaPerDay} 次',
       'v$version',
@@ -227,69 +251,23 @@ class _RoutineListPageState extends State<RoutineListPage> {
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
-      child: Material(
-        color: r.enabled ? _kCard : _kCard.withOpacity(0.4),
-        borderRadius: BorderRadius.circular(14),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(14),
-          onTap: () => _openEdit(r),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
-            child: Row(children: [
-              Container(
-                width: 40,
-                height: 40,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: accent.withOpacity(0.12),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(r.icon.isEmpty ? '·' : r.icon,
-                    style: const TextStyle(fontSize: 19)),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(children: [
-                      Flexible(
-                        child: Text(r.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                                fontSize: 14.5,
-                                fontWeight: FontWeight.w600,
-                                color: r.enabled ? _kInk : _kSub)),
-                      ),
-                      const SizedBox(width: 6),
-                      Text(r.kindLabel,
-                          style: TextStyle(fontSize: 9.5, color: accent)),
-                      if (widget.domain == null) ...[
-                        const SizedBox(width: 6),
-                        Text('${domainIcon(r.domain)} ${domainName(r.domain)}',
-                            style: const TextStyle(
-                                fontSize: 9.5, color: Colors.white38)),
-                      ],
-                    ]),
-                    const SizedBox(height: 4),
-                    Text(sub.join(' · '),
-                        maxLines: 2,
-                        style: const TextStyle(
-                            fontSize: 10.5, height: 1.5, color: _kSub)),
-                  ],
-                ),
-              ),
-              Transform.scale(
-                scale: 0.78,
-                child: Switch(
-                  value: r.enabled,
-                  onChanged: (v) => _toggle(r, v),
-                  activeTrackColor: _kGreen.withOpacity(0.5),
-                  activeColor: _kGreen,
-                ),
-              ),
-            ]),
+      child: EventTile(
+        routine: r,
+        lines: sub,
+        accent: _lbAccentOf(r.kind),
+        ink: _lbInk,
+        sub: _lbSub,
+        card: _lbCard,
+        line: _lbLine,
+        dim: !r.enabled,
+        onTap: () => _openEdit(r),
+        trailing: Transform.scale(
+          scale: 0.78,
+          child: Switch(
+            value: r.enabled,
+            onChanged: (v) => _toggle(r, v),
+            activeTrackColor: _lbAccent.withOpacity(0.45),
+            activeColor: _lbAccent,
           ),
         ),
       ),

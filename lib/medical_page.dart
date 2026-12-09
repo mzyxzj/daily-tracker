@@ -17,6 +17,7 @@ import 'package:intl/intl.dart' hide TextDirection;
 import 'package:sqflite/sqflite.dart';
 
 import 'battery.dart';
+import 'event_tile.dart';
 import 'event_domain.dart';
 import 'routine.dart';
 import 'routine_edit.dart';
@@ -29,6 +30,16 @@ const Color kMedSub = Color(0xFF64748B);
 const Color kMedLine = Color(0xFFE2E8F0);
 const Color kMedAccent = Color(0xFFB91C1C); // 医疗用暗红，和规划/文化区分
 const Color kMedSoft = Color(0xFFFEF2F2);
+
+// 治疗这一页的亮色：薄荷白 + 青绿。
+//
+// 急救那套红黑是「出事」的颜色，治疗是「补回来」，不该跟着一起紧张。
+// 这两页共用同一种卡片结构（EventTile），只有强调色不同。
+const Color kTreatBg = Color(0xFFF4FBF8);
+const Color kTreatInk = Color(0xFF2F3A38);
+const Color kTreatSub = Color(0xFF8B9C97);
+const Color kTreatLine = Color(0xFFE1EFEA);
+const Color kTreatAccent = Color(0xFF3FAF98);
 
 /// 电量四档：1 满血 / 2 尚可 / 3 吃紧 / 4 见底。
 int medicalTierOf(int battery) {
@@ -89,33 +100,26 @@ List<Map> medicalSortTreats(List plans, int battery) {
 
 /// 治疗事件（V6.1 起治疗也是事件）怎么排。
 ///
-/// 和原来 medical_plans 时代同一条规矩：电量见底只留 10 分钟内的，
-/// 次低只留 20 分钟内的——不是把长的排后面，是先不给你看。
-/// 同一档里按「说好一点」的比例排；样本不到 3 次的按 0.5 算，试一次不算结论。
+/// 不再看电量。那个百分比是拿时间估出来的，估到「63%」这种精度纯属自欺；
+/// 真正有信息量的只有两件：这件东西以前管不管用，以及它要占多久。
+/// 所以：先说好一点的排前面，同样好用的先给短的——短的不是更好，
+/// 是更容易真的开始。
+///
+/// 样本不到 2 次按 0.5 算，试一次就排第一是运气不是结论。
 List<RoutineDef> medicalRankTreatEvents(
-    List<RoutineDef> all, int battery, Map<int, TreatStat> stats) {
-  final list = [...all];
+    List<RoutineDef> all, Map<int, TreatStat> stats) {
   int minutesOf(RoutineDef r) => r.minutes > 0 ? r.minutes : 15;
-  List<RoutineDef> short(int maxMin) =>
-      list.where((e) => minutesOf(e) <= maxMin).toList();
-
-  List<RoutineDef> byRate(List<RoutineDef> src) {
-    final arr = [...src];
-    arr.sort((a, b) {
-      final ra = stats[a.id]?.rate ?? 0.5;
-      final rb = stats[b.id]?.rate ?? 0.5;
-      if ((ra - rb).abs() > 0.001) return rb.compareTo(ra);
-      final ma = minutesOf(a);
-      final mb = minutesOf(b);
-      if (ma != mb) return ma.compareTo(mb);
-      return a.id.compareTo(b.id);
-    });
-    return arr;
-  }
-
-  if (battery < 15 && short(10).isNotEmpty) return byRate(short(10));
-  if (battery < 30 && short(20).isNotEmpty) return byRate(short(20));
-  return byRate(list);
+  final arr = [...all];
+  arr.sort((a, b) {
+    final ra = stats[a.id]?.rate ?? 0.5;
+    final rb = stats[b.id]?.rate ?? 0.5;
+    if ((ra - rb).abs() > 0.001) return rb.compareTo(ra);
+    final ma = minutesOf(a);
+    final mb = minutesOf(b);
+    if (ma != mb) return ma.compareTo(mb);
+    return a.id.compareTo(b.id);
+  });
+  return arr;
 }
 
 /// 一行一条：把多行文本拆成步骤，空行丢掉。
@@ -291,8 +295,8 @@ class MedicalCause {
 /// 也算不出「恢复了几点」——那个数是用噪声在算账。
 ///
 /// 三档现在只在「现在」页设（battery.dart 的 kBatteryTiers），这一页只读。
-/// 这里留下的是一条换算：把代表值折回 0/1/2，给治疗的时长筛选和
-/// 「< 15% 就是危重」的旧判定用。
+/// 这里留下的是一条换算：把代表值折回 0/1/2，给「< 15% 就是危重」的旧判定用。
+/// 治疗排序已经不看它了——那个百分比估不准，别拿它替人做决定。
 int medicalTierIndex(int battery) {
   if (battery >= 60) return 0; // 够用：难的事放这时候
   if (battery >= 15) return 1; // 吃紧：还能推，别开新坑
@@ -723,7 +727,6 @@ class _MedicalPageState extends State<MedicalPage> {
   List<RoutineDef> _treats = const []; // 排好序的候选，一次只给一个
   Map<int, RoutineVersion> _versions = const {};
   Map<int, TreatStat> _treatStats = const {};
-  int _treatIdx = 0; // 「换一个」翻到第几张
   List _plans = [];
   Map<String, dynamic> _stats = {};
   bool _loading = true;
@@ -783,11 +786,9 @@ class _MedicalPageState extends State<MedicalPage> {
         causes = await MedicalDb.causes(db);
         tstats = await MedicalDb.treatStatsByRoutine(db);
       } catch (_) {}
-      final battery = (stats['now'] as int?) ?? 50;
       // 治疗也是事件：来源是医疗、开着、没被删掉的那些。
       final treats = medicalRankTreatEvents(
           events.where((e) => e.domain == kDomMedical && e.enabled).toList(),
-          battery,
           tstats);
       await MedicalDb.refreshSignals(db);
       if (!mounted) return;
@@ -1188,7 +1189,10 @@ class _MedicalPageState extends State<MedicalPage> {
           children: List.generate(labels.length, (i) {
         final on = _tab == i;
         final isEm = i == 1;
-        final activeColor = isEm ? const Color(0xFFDC2626) : kMedAccent;
+        // 治疗用薄荷，急救用红，预防还是医疗那支暗红。
+        final activeColor = isEm
+            ? const Color(0xFFDC2626)
+            : (i == 0 ? kTreatAccent : kMedAccent);
         return Expanded(
           child: GestureDetector(
             onTap: () => setState(() => _tab = i),
@@ -1503,133 +1507,132 @@ class _MedicalPageState extends State<MedicalPage> {
     );
   }
 
-  // ---------- 治疗 ----------
-
-  // ---------- 治疗：一个动作 + 计时 ----------
+  // ---------- 治疗：一串事件，点哪条做哪条 ----------
+  //
+  // 以前是「一张大推荐卡 + 一串小行」：同一种东西画成两种，看着有主次，
+  // 其实只是把「先做这一件」又说了一遍。现在和文化事件列表一模一样——
+  // 一行一条，第一行标「推荐」，右边留一个「开始」。
 
   Widget _treatBody() {
-    final now = _stats['now'] as int?;
-    final tier = now == null ? 1 : medicalTierIndex(now);
     final done = (_stats['treat'] as int?) ?? 0;
-    final p = _treats.isEmpty ? null : _treats[_treatIdx % _treats.length];
-    final others = p == null
-        ? <RoutineDef>[]
-        : _treats.where((e) => e.id != p.id).toList();
-
-    // 从头到尾一条流：状态行 → 主卡 → 其它 → 新建。
-    // 以前是「一句话 + 一张卡」垂直居中，电量卡撤掉以后上面空出一大片；
-    // 现在这块用今天的次数和电量填掉，也让「今天做过几次」一眼能看到。
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 110),
-      children: [
-        Row(children: [
-          const Text('今天',
-              style: TextStyle(
-                  fontSize: 10.5,
-                  letterSpacing: 0.6,
-                  fontWeight: FontWeight.w700,
-                  color: kMedSub)),
-          const SizedBox(width: 6),
-          Text('治疗 $done 次',
-              style: const TextStyle(
-                  fontSize: 12.5, fontWeight: FontWeight.w600, color: kMedInk)),
-          const Spacer(),
-          Text('电量 ${_battery}%',
-              style: const TextStyle(fontSize: 11.5, color: kMedSub)),
-          const SizedBox(width: 6),
+    return Container(
+      color: kTreatBg,
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 110),
+        children: [
+          Row(children: [
+            const Text('今天',
+                style: TextStyle(
+                    fontSize: 10.5,
+                    letterSpacing: 0.6,
+                    fontWeight: FontWeight.w700,
+                    color: kTreatSub)),
+            const SizedBox(width: 6),
+            Text('治疗 $done 次',
+                style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: kTreatInk)),
+            const Spacer(),
+            if (_treats.isNotEmpty)
+              Text('${_treats.length} 个可做',
+                  style: const TextStyle(fontSize: 10.5, color: kTreatSub)),
+          ]),
+          const SizedBox(height: 12),
+          if (_treats.isEmpty)
+            Container(
+              padding: const EdgeInsets.fromLTRB(16, 22, 16, 22),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: kTreatLine),
+              ),
+              child: const Column(children: [
+                Text('还没有恢复动作',
+                    style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: kTreatInk)),
+                SizedBox(height: 6),
+                Text('新建一条，或从右上角菜单恢复内置的。',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 11.5, color: kTreatSub)),
+              ]),
+            )
+          else
+            for (var i = 0; i < _treats.length; i++)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 9),
+                child: EventTile(
+                  routine: _treats[i],
+                  lines: _treatLines(_treats[i], withHint: i == 0),
+                  accent: kTreatAccent,
+                  ink: kTreatInk,
+                  sub: kTreatSub,
+                  card: Colors.white,
+                  line: kTreatLine,
+                  badge: i == 0 ? '推荐' : null,
+                  onTap: () => _startTreat(_treats[i]),
+                  onLongPress: () => _treatMenu(_treats[i]),
+                  trailing: _startPill(_treats[i]),
+                ),
+              ),
+          const SizedBox(height: 6),
           SizedBox(
-            width: 78,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(3),
-              child: LinearProgressIndicator(
-                value: (_battery / 100).clamp(0, 1),
-                minHeight: 4,
-                backgroundColor: const Color(0xFFE2E8F0),
-                valueColor: AlwaysStoppedAnimation(
-                    tier == 2 ? kMedAccent : const Color(0xFF0EA5E9)),
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: _newTreat,
+              icon: const Icon(Icons.add, size: 17),
+              label: const Text('新建治疗事件',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: kTreatAccent,
+                side: const BorderSide(color: kTreatLine),
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(11)),
               ),
             ),
           ),
-        ]),
-        const SizedBox(height: 12),
-        if (p == null) ...[
-          _tipCard(Icons.healing_outlined, '先补电，再谈效率',
-              '还没有可用的恢复动作。下面可以直接新建一条，或从右上角菜单恢复内置的。'),
-          const SizedBox(height: 10),
-          _emptyCard('还没有恢复动作', '新建一条，或恢复内置动作'),
-        ] else ...[
-          _treatPick(p),
-          const SizedBox(height: 16),
-          if (others.isNotEmpty) ...[
-            Text('其它 ${others.length} 个',
-                style: const TextStyle(
-                    fontSize: 11,
-                    letterSpacing: 0.4,
-                    fontWeight: FontWeight.w700,
-                    color: kMedSub)),
-            const SizedBox(height: 6),
-            for (final e in others) _treatRow(e, p, tier),
-          ],
         ],
-        const SizedBox(height: 14),
-        SizedBox(
-          width: double.infinity,
-          child: OutlinedButton.icon(
-            onPressed: _newTreat,
-            icon: const Icon(Icons.add, size: 17),
-            label: const Text('新建治疗事件',
-                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-            style: OutlinedButton.styleFrom(
-              foregroundColor: kMedAccent,
-              side: const BorderSide(color: Color(0xFFFECACA)),
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(11)),
-            ),
-          ),
-        ),
-      ],
+      ),
     );
   }
 
-  /// 「其它」里的一行：点一下换成主卡，长按出菜单。
-  Widget _treatRow(RoutineDef e, RoutineDef cur, int tier) {
+  List<String> _treatLines(RoutineDef e, {bool withHint = false}) {
     final st = _treatStats[e.id];
     final minutes = e.minutes > 0 ? e.minutes : 10;
+    // 没设时段的事件，windowLabel 会写成 00:00–00:00。那不是在说「随时」，
+    // 是在暴露一个默认值，干脆不显示。
+    final hasWindow = e.windowStart != 0 || e.windowEnd != 0;
+    final hint = withHint ? (kTreatHints[e.name] ?? '') : '';
+    return [
+      '$minutes 分钟',
+      if (hasWindow) e.windowLabel,
+      if (hint.isNotEmpty) hint,
+      if (st != null && st.known) '用过 ${st.used} 次 · ${st.good} 次说好一点',
+    ];
+  }
+
+  /// 行尾那颗「开始」。点行的任何地方都行，这颗只是把话说明白。
+  Widget _startPill(RoutineDef e) {
     return GestureDetector(
-      onLongPress: () => _treatMenu(e),
-      onTap: () => setState(() => _treatIdx = _treats.indexOf(e)),
+      onTap: () => _startTreat(e),
       behavior: HitTestBehavior.opaque,
       child: Container(
-        margin: const EdgeInsets.only(bottom: 6),
-        padding: const EdgeInsets.fromLTRB(12, 9, 8, 9),
+        padding: const EdgeInsets.fromLTRB(10, 7, 11, 7),
         decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: kMedLine),
+          color: kTreatAccent.withOpacity(0.12),
+          borderRadius: BorderRadius.circular(20),
         ),
-        child: Row(children: [
-          Expanded(
-            child:
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(e.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: kMedInk)),
-              const SizedBox(height: 2),
-              Text(
-                [
-                  '$minutes 分钟',
-                  if (st != null && st.known) '用过 ${st.used} 次',
-                ].join(' · '),
-                style: const TextStyle(fontSize: 10, color: Color(0xFF94A3B8)),
-              ),
-            ]),
-          ),
-          const Icon(Icons.chevron_right, size: 17, color: Color(0xFFCBD5E1)),
+        child: const Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(Icons.play_arrow_rounded, size: 15, color: kTreatAccent),
+          SizedBox(width: 1),
+          Text('开始',
+              style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: kTreatAccent)),
         ]),
       ),
     );
@@ -1643,84 +1646,6 @@ class _MedicalPageState extends State<MedicalPage> {
       ),
     ));
     if (ok == true) await _load();
-  }
-
-  Widget _treatPick(RoutineDef p) {
-    final id = p.id;
-    final minutes = p.minutes > 0 ? p.minutes : 10;
-    final st = _treatStats[id];
-    final hint = kTreatHints[p.name] ?? '';
-    return Container(
-      padding: const EdgeInsets.fromLTRB(16, 12, 8, 16),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: kMedLine),
-      ),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          const Text('先做这一件',
-              style: TextStyle(
-                  fontSize: 10.5,
-                  letterSpacing: 0.6,
-                  fontWeight: FontWeight.w700,
-                  color: kMedSub)),
-          const Spacer(),
-          if (_treats.length > 1)
-            GestureDetector(
-              onTap: () => setState(() => _treatIdx++),
-              child: const Padding(
-                padding: EdgeInsets.symmetric(vertical: 6, horizontal: 4),
-                child: Text('换一个 ›',
-                    style: TextStyle(fontSize: 11.5, color: kMedAccent)),
-              ),
-            ),
-          IconButton(
-            visualDensity: VisualDensity.compact,
-            icon: const Icon(Icons.more_horiz, size: 18, color: kMedSub),
-            onPressed: () => _treatMenu(p),
-          ),
-        ]),
-        Padding(
-          padding: const EdgeInsets.only(right: 8),
-          child:
-              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(p.name,
-                style: const TextStyle(
-                    fontSize: 21, fontWeight: FontWeight.w800, color: kMedInk)),
-            if (hint.isNotEmpty) ...[
-              const SizedBox(height: 5),
-              Text(hint,
-                  style: const TextStyle(
-                      fontSize: 12, height: 1.6, color: kMedSub)),
-            ],
-            const SizedBox(height: 16),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton(
-                onPressed: () => _startTreat(p),
-                style: FilledButton.styleFrom(
-                  backgroundColor: kMedAccent,
-                  padding: const EdgeInsets.symmetric(vertical: 13),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(11)),
-                ),
-                child: Text('开始 $minutes 分钟',
-                    style: const TextStyle(
-                        fontSize: 14, fontWeight: FontWeight.w700)),
-              ),
-            ),
-            const SizedBox(height: 9),
-            Text(
-              st == null || !st.known
-                  ? '第一次试，做完告诉我管不管用'
-                  : '用过 ${st.used} 次 · ${st.good} 次说好一点',
-              style: const TextStyle(fontSize: 10.5, color: Color(0xFF94A3B8)),
-            ),
-          ]),
-        ),
-      ]),
-    );
   }
 
   /// 给 toast 用的：直接开排在最前的那一个。
