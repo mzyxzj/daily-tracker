@@ -236,10 +236,14 @@ class _RoutineListPageState extends State<RoutineListPage> {
     final done = runs.where((e) => e.completed).length;
     final last = runs.isEmpty ? null : runs.first;
     final version = _versions[r.id]?.version ?? r.activeVersion;
+    // 没设时段的事件，windowLabel 会写成 00:00–00:00。那不是在说「随时」，
+    // 只是在暴露一个默认值，别显示；星期为空时 weekdaysLabel 也是「每天」，
+    // 和后面那句「每天 N 次」重复，一并省掉。
     final sub = <String>[
       if (widget.domain == null)
         '${domainIcon(r.domain)} ${domainName(r.domain)}',
-      '${r.windowLabel} · ${r.weekdaysLabel}',
+      if (r.windowStart != 0 || r.windowEnd != 0) r.windowLabel,
+      if (r.weekdays.trim().isNotEmpty) r.weekdaysLabel,
       '每天 ${r.quotaPerDay} 次',
       'v$version',
     ];
