@@ -36,6 +36,11 @@ class MainActivity : FlutterActivity() {
     private var pendingReadClip: Boolean = false
     private var lastHandled: String = ""
 
+    // 桌面长按图标 →「记一件家事」。快捷方式的 intent 是 VIEW + dailytracker://quick/family，
+    // 不占分享通道（那条会把文字当链接塞进文化素材），单独走一根线。
+    private var quickChannel: MethodChannel? = null
+    private var pendingQuick: String = ""
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         consumeIntent(intent)
@@ -68,6 +73,12 @@ class MainActivity : FlutterActivity() {
 
     private fun consumeIntent(intent: Intent?) {
         if (intent == null) return
+        // 自己喊自己：dailytracker://quick/family（桌面长按的快捷方式）。
+        val d = intent.data
+        if (intent.action == Intent.ACTION_VIEW && d != null && d.scheme == "dailytracker") {
+            requestQuick(if (d.host.isNullOrEmpty()) "family" else d.host!!)
+            return
+        }
         var text = ""
         when (intent.action) {
             Intent.ACTION_SEND -> {
@@ -92,6 +103,16 @@ class MainActivity : FlutterActivity() {
         ClipWatchService.markConsumed()
         if (text.isEmpty()) return
         emit(text)
+    }
+
+    /// Flutter 还没起来就先记着，起来后 getInitial 取走——冷启动也不会丢。
+    private fun requestQuick(who: String) {
+        val ch = quickChannel
+        if (ch == null) {
+            pendingQuick = who
+        } else {
+            ch.invokeMethod("open", who)
+        }
     }
 
     private fun emit(text: String) {
@@ -121,6 +142,18 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+
+        quickChannel = MethodChannel(messenger, "daily_tracker/quick")
+        quickChannel?.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getInitial" -> {
+                    val t = pendingQuick
+                    pendingQuick = ""
+                    result.success(t)
+                }
+                else -> result.notImplemented()
+            }
+        }
 
         MethodChannel(messenger, "daily_tracker/clip").setMethodCallHandler { call, result ->
             when (call.method) {

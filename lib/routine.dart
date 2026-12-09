@@ -100,7 +100,11 @@ class RoutineStep {
   final String goLabel;
 
   const RoutineStep(this.text,
-      {this.secs = 0, this.counts = 0, this.ref = '', this.go = '', this.goLabel = ''});
+      {this.secs = 0,
+      this.counts = 0,
+      this.ref = '',
+      this.go = '',
+      this.goLabel = ''});
 
   Map<String, dynamic> toJson() => {
         'text': text,
@@ -123,8 +127,7 @@ class RoutineStep {
   /// 这一步要不要跳去别的模块做。
   bool get hasGo => go.trim().isNotEmpty;
 
-  String get detail =>
-      secs > 0 ? '$secs 秒' : (counts > 0 ? '$counts 个' : '');
+  String get detail => secs > 0 ? '$secs 秒' : (counts > 0 ? '$counts 个' : '');
 }
 
 class RoutineVersion {
@@ -163,10 +166,17 @@ class RoutineDef {
   final String material; // '' / 'culture'：这条事件要不要从文化库里取素材
   /// 属于哪个模块（见 event_domain.dart）。文化页只列 culture，医疗页只列 medical。
   final String domain;
+
   /// 医疗类事件：预计回多少电。别的来源不用，留 0。
   final int gain;
+
   /// 医疗类事件：预计要多久。治疗卡片上写「开始 N 分钟」。
   final int minutes;
+
+  /// 一个事件可以有多个时段：早上一次、中午一次、睡前一次。
+  /// 空 = 用 windowStart / windowEnd 那一段（老数据都是这样）。
+  /// 非空时每项是 [开始分钟, 结束分钟]，判断命中只看这几段。
+  final List<List<int>> windows;
   final bool enabled; // 关掉只是不推，历史还在
   final List<RoutineStep> quickSteps; // 2 分钟版：累的时候只做这几步
 
@@ -190,6 +200,7 @@ class RoutineDef {
     this.domain = kDomSelf,
     this.gain = 0,
     this.minutes = 0,
+    this.windows = const [],
     this.enabled = true,
     this.quickSteps = const [],
   });
@@ -221,6 +232,7 @@ class RoutineDef {
         domain: domain ?? this.domain,
         gain: gain ?? this.gain,
         minutes: minutes ?? this.minutes,
+        windows: windows,
         enabled: enabled ?? this.enabled,
         quickSteps: quickSteps,
       );
@@ -229,7 +241,27 @@ class RoutineDef {
   bool get isOpen => mode == 'open';
   bool get hasQuick => !isOpen && quickSteps.isNotEmpty;
 
-  /// 时间窗。start > end 表示跨零点（睡前那种）。
+  /// 实际生效的时段。老数据没有 windows_json，就退化成原来那一段。
+  List<List<int>> get spans => windows.isEmpty
+      ? [
+          [windowStart, windowEnd]
+        ]
+      : windows;
+
+  /// start == end 表示全天；start > end 表示跨零点（睡前那种）。
+  static bool _inSpan(int m, int start, int end) {
+    if (start == end) return true;
+    if (start < end) return m >= start && m < end;
+    return m >= start || m < end;
+  }
+
+  static int _leftInSpan(int m, int start, int end) {
+    if (start == end) return 24 * 60;
+    if (start < end) return (end - m).clamp(0, 24 * 60);
+    if (m >= start) return (24 * 60 - m) + end;
+    return (end - m).clamp(0, 24 * 60);
+  }
+
   bool inWindow(DateTime now) {
     if (weekdays.trim().isNotEmpty) {
       final wd = now.weekday.toString();
@@ -238,22 +270,30 @@ class RoutineDef {
       }
     }
     final m = now.hour * 60 + now.minute;
-    if (windowStart == windowEnd) return true;
-    if (windowStart < windowEnd) return m >= windowStart && m < windowEnd;
-    return m >= windowStart || m < windowEnd;
+    return spans.any((w) => _inSpan(m, w[0], w[1]));
   }
 
-  /// 距离窗口关闭还有多少分钟（跨零点时按当天剩余算）。
+  /// 距离「这一段」关闭还有多少分钟；不在任何一段里就给最近的下一段还差多久。
   int minutesLeft(DateTime now) {
     final m = now.hour * 60 + now.minute;
-    if (windowStart == windowEnd) return 24 * 60;
-    if (windowStart < windowEnd) return (windowEnd - m).clamp(0, 24 * 60);
-    if (m >= windowStart) return (24 * 60 - m) + windowEnd;
-    return (windowEnd - m).clamp(0, 24 * 60);
+    var best = -1;
+    for (final w in spans) {
+      if (!_inSpan(m, w[0], w[1])) continue;
+      final left = _leftInSpan(m, w[0], w[1]);
+      if (left > best) best = left;
+    }
+    if (best >= 0) return best;
+    var soon = 24 * 60;
+    for (final w in spans) {
+      final d = (w[0] - m) % (24 * 60);
+      if (d < soon) soon = d;
+    }
+    return soon == 24 * 60 ? 0 : soon;
   }
 
+  /// 两段以上时写成「07:00–08:00 / 21:00–23:00」。
   String get windowLabel =>
-      '${_hm(windowStart)}–${_hm(windowEnd)}';
+      spans.map((w) => '${_hm(w[0])}–${_hm(w[1])}').join(' / ');
 
   static String _hm(int minutes) {
     final m = minutes % (24 * 60);
@@ -374,12 +414,16 @@ int guessEnergy(DateTime now) => guessEnergyTier(now);
 
 /// 推了但没点。弱负反馈：可能没看见，也可能看见了不想做。
 const int kFbShown = 0;
+
 /// 点了「不是这个」。
 const int kFbRejected = 1;
+
 /// 开始了又退出。
 const int kFbQuit = 2;
+
 /// 做完了。
 const int kFbDone = 3;
+
 /// 做完且之后电量升了一档。
 const int kFbDoneUp = 4;
 
@@ -398,6 +442,7 @@ int energySlot(DateTime t) {
 class LearnScore {
   final double score;
   final String why;
+
   /// 这个结论用了几个样本（0 表示纯粹是探索，没有数据）。
   final int n;
   const LearnScore(this.score, {this.why = '', this.n = 0});
@@ -441,8 +486,7 @@ class _FbAcc {
 /// 回退顺序：精确桶（同电量档 + 同时段）→ 同电量档 → 全局。
 /// 阈值 5 / 5 / 3：一条事件一个月在某个桶里通常只有几次，
 /// 要求太高就永远学不到，太低就会被一次倒霉定终身。
-Map<int, LearnScore> computeLearnScores(
-    List rows, int energy, int slot) {
+Map<int, LearnScore> computeLearnScores(List rows, int energy, int slot) {
   final exact = <int, _FbAcc>{};
   final byEnergy = <int, _FbAcc>{};
   final all = <int, _FbAcc>{};
@@ -641,6 +685,8 @@ class RoutineDb {
     await _ensureColumn(db, 'routines', 'domain', "TEXT DEFAULT 'self'");
     await _ensureColumn(db, 'routines', 'gain', 'INTEGER DEFAULT 0');
     await _ensureColumn(db, 'routines', 'minutes', 'INTEGER DEFAULT 0');
+    // v26：一个事件可以有几个时段（早/中/晚各一段），存成 [[起,止], ...]。
+    await _ensureColumn(db, 'routines', 'windows_json', "TEXT DEFAULT ''");
     await _backfillDomain(db);
     try {
       await migrateMedicalTreats(db);
@@ -656,7 +702,8 @@ class RoutineDb {
           where: 'state_key = ?', whereArgs: [key], limit: 1);
       if (got.isNotEmpty) return;
       await db.update('routines', {'domain': kDomCulture},
-          where: "material = 'culture' AND (domain IS NULL OR domain = '' OR domain = 'self')");
+          where:
+              "material = 'culture' AND (domain IS NULL OR domain = '' OR domain = 'self')");
       await db.insert('ui_states', {'state_key': key, 'state_val': '1'},
           conflictAlgorithm: ConflictAlgorithm.replace);
     } catch (_) {}
@@ -807,9 +854,8 @@ class RoutineDb {
       await db.insert('routine_versions', {
         'routine_id': id,
         'version': 1,
-        'steps_json': jsonEncode([
-          RoutineStep(title, secs: minutes * 60).toJson()
-        ]),
+        'steps_json':
+            jsonEncode([RoutineStep(title, secs: minutes * 60).toJson()]),
         'source': 'seed',
         'note': '恢复内置治疗',
         'created_at': now,
@@ -976,10 +1022,31 @@ class RoutineDb {
               domain: normalizeDomain('${r['domain'] ?? ''}'),
               gain: (r['gain'] as num?)?.toInt() ?? 0,
               minutes: (r['minutes'] as num?)?.toInt() ?? 0,
+              windows: _parseWindows('${r['windows_json'] ?? ''}'),
               enabled: (r['enabled'] as num?)?.toInt() != 0,
               quickSteps: _parseSteps('${r['quick_json'] ?? ''}'),
             ))
         .toList();
+  }
+
+  /// `[[420,480],[1260,1380]]` → List<List<int>>；坏数据当空，退回单段。
+  static List<List<int>> _parseWindows(String raw) {
+    if (raw.trim().isEmpty) return const [];
+    try {
+      final d = jsonDecode(raw);
+      if (d is List) {
+        final out = <List<int>>[];
+        for (final e in d) {
+          if (e is List && e.length >= 2) {
+            final a = (e[0] as num?)?.toInt();
+            final b = (e[1] as num?)?.toInt();
+            if (a != null && b != null) out.add([a, b]);
+          }
+        }
+        return out.length > 1 ? out : const [];
+      }
+    } catch (_) {}
+    return const [];
   }
 
   static List<RoutineStep> _parseSteps(String raw) {
@@ -987,10 +1054,7 @@ class RoutineDb {
     try {
       final d = jsonDecode(raw);
       if (d is List) {
-        return d
-            .whereType<Map>()
-            .map((e) => RoutineStep.fromJson(e))
-            .toList();
+        return d.whereType<Map>().map((e) => RoutineStep.fromJson(e)).toList();
       }
     } catch (_) {}
     return const [];
@@ -1027,8 +1091,8 @@ class RoutineDb {
           whereArgs: [d.id, d.activeVersion],
           limit: 1);
       if (rows.isEmpty) {
-        out[d.id] =
-            RoutineVersion(routineId: d.id, version: d.activeVersion, steps: const []);
+        out[d.id] = RoutineVersion(
+            routineId: d.id, version: d.activeVersion, steps: const []);
         continue;
       }
       final r = rows.first;
@@ -1036,10 +1100,8 @@ class RoutineDb {
       try {
         final raw = jsonDecode('${r['steps_json'] ?? '[]'}');
         if (raw is List) {
-          steps = raw
-              .whereType<Map>()
-              .map((e) => RoutineStep.fromJson(e))
-              .toList();
+          steps =
+              raw.whereType<Map>().map((e) => RoutineStep.fromJson(e)).toList();
         }
       } catch (_) {}
       out[d.id] = RoutineVersion(
@@ -1052,6 +1114,9 @@ class RoutineDb {
     }
     return out;
   }
+
+  static String _encodeWindows(RoutineDef def) =>
+      def.windows.length > 1 ? jsonEncode(def.windows) : '';
 
   /// 存一件事件（新建或改）。步骤变了就自动升一个版本，旧版本留着可回溯。
   static Future<RoutineSaveResult> save(
@@ -1070,7 +1135,8 @@ class RoutineDb {
     if (id <= 0) {
       final maxRow = await db
           .rawQuery('SELECT COALESCE(MAX(sort_order), 0) m FROM routines');
-      final sort = ((maxRow.isEmpty ? 0 : maxRow.first['m']) as num?)?.toInt() ?? 0;
+      final sort =
+          ((maxRow.isEmpty ? 0 : maxRow.first['m']) as num?)?.toInt() ?? 0;
       id = await db.insert('routines', {
         'name': def.name,
         'kind': def.kind,
@@ -1089,6 +1155,7 @@ class RoutineDb {
         'domain': def.domain,
         'gain': def.gain,
         'minutes': def.minutes,
+        'windows_json': _encodeWindows(def),
         'sort_order': sort + 1,
         'active_version': 1,
         'enabled': def.enabled ? 1 : 0,
@@ -1144,6 +1211,7 @@ class RoutineDb {
             'domain': def.domain,
             'gain': def.gain,
             'minutes': def.minutes,
+            'windows_json': _encodeWindows(def),
             'active_version': version,
             'enabled': def.enabled ? 1 : 0,
             'quick_json': quickJson,
@@ -1192,7 +1260,8 @@ class RoutineDb {
 
   static Future<void> remove(Database db, int id) async {
     await ToolDb.removeAllOf(db, id);
-    await db.delete('routine_versions', where: 'routine_id = ?', whereArgs: [id]);
+    await db
+        .delete('routine_versions', where: 'routine_id = ?', whereArgs: [id]);
     await db.delete('routine_runs', where: 'routine_id = ?', whereArgs: [id]);
     await db.delete('routines', where: 'id = ?', whereArgs: [id]);
   }
@@ -1219,7 +1288,8 @@ class RoutineDb {
     return rows.map(RoutineRun.fromRow).toList();
   }
 
-  static Future<List<RoutineRun>> recentRuns(Database db, {int days = 7}) async {
+  static Future<List<RoutineRun>> recentRuns(Database db,
+      {int days = 7}) async {
     final since = _dateKey(DateTime.now().subtract(Duration(days: days)));
     final rows = await db.query('routine_runs',
         where: 'date >= ?', whereArgs: [since], orderBy: 'id DESC');
@@ -1283,7 +1353,8 @@ class RoutineDb {
         db, _presetKey, jsonEncode(list.map((e) => e.toJson()).toList()));
   }
 
-  static Future<String?> getState(Database db, String key) async {    final rows = await db.query('ui_states',
+  static Future<String?> getState(Database db, String key) async {
+    final rows = await db.query('ui_states',
         where: 'state_key = ?', whereArgs: [key], limit: 1);
     if (rows.isEmpty) return null;
     return '${rows.first['state_val'] ?? ''}';

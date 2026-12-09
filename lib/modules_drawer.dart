@@ -46,11 +46,16 @@ class ModulesDrawer extends StatefulWidget {
   final String current;
   final ValueChanged<String> onPick;
 
+  /// true = 当成整页用（从右边推进来的那一页），选完 pop 回选中的 tab。
+  /// false = 挂在 Scaffold 的 drawer 上，选完直接切页。
+  final bool fullPage;
+
   const ModulesDrawer({
     super.key,
     required this.db,
     required this.current,
     required this.onPick,
+    this.fullPage = false,
   });
 
   @override
@@ -80,17 +85,40 @@ class _ModulesDrawerState extends State<ModulesDrawer> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.fullPage) {
+      return SafeArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Align(
+              alignment: Alignment.centerLeft,
+              child: IconButton(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                icon: const Icon(Icons.arrow_back, size: 20, color: _kSub),
+                tooltip: '回去',
+                onPressed: () => Navigator.of(context).pop(),
+              ),
+            ),
+            Expanded(child: _content(context)),
+          ],
+        ),
+      );
+    }
     final w = MediaQuery.of(context).size.width * 0.78;
     return Drawer(
       width: w.clamp(240.0, 320.0),
       backgroundColor: _kBg,
       surfaceTintColor: Colors.transparent,
       shape: const RoundedRectangleBorder(),
-      child: SafeArea(
-        child: Column(
+      child: SafeArea(child: _content(context)),
+    );
+  }
+
+  Widget _content(BuildContext context) {
+    return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const SizedBox(height: 18),
+            const SizedBox(height: 6),
             const Padding(
               padding: EdgeInsets.fromLTRB(22, 0, 22, 0),
               child: Text('去哪儿',
@@ -119,15 +147,17 @@ class _ModulesDrawerState extends State<ModulesDrawer> {
             _batteryStrip(),
             const SizedBox(height: 12),
           ],
-        ),
-      ),
-    );
+        );
   }
 
   Widget _row(BuildContext context, ModuleEntry m, bool on) {
     return InkWell(
       borderRadius: BorderRadius.circular(10),
       onTap: () {
+        if (widget.fullPage) {
+          Navigator.of(context).pop(m.tab);
+          return;
+        }
         Navigator.of(context).pop();
         if (!on) widget.onPick(m.tab);
       },
@@ -232,6 +262,24 @@ class _ModulesDrawerState extends State<ModulesDrawer> {
                   color: on ? Colors.white : _kSub)),
         ),
       ),
+    );
+  }
+}
+
+
+/// 整页版的模块列表：从右边缘右滑推进来，选完退回。
+/// 用整页而不是抽屉，是为了「主界面只有一件事」——抽屉半透明，
+/// 底下那张推荐卡还在晃，眼睛会往回看。
+class ModulesPage extends StatelessWidget {
+  final Database db;
+  final String current;
+  const ModulesPage({super.key, required this.db, required this.current});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: _kBg,
+      body: ModulesDrawer(db: db, current: current, onPick: (_) {}, fullPage: true),
     );
   }
 }

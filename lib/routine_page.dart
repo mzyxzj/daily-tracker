@@ -384,6 +384,23 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
 
   /// 卡片右上角那个「⋮」。三个动作原来都挤在卡片上，现在收起来，
   /// 卡片正面只剩「开始」和「不是这个」——正面越干净，越不用做决定。
+  double _cardDx = 0;
+
+  /// 长按卡片直接进工具库，跳过「编辑事件」那张长表单。
+  /// 做到一半想到「得加个链接」，不该先填一遍名称时段。
+  Future<void> _openToolsFor(RoutineDef r) async {
+    if (r.id == 0) return;
+    await Navigator.of(context).push(MaterialPageRoute(
+      fullscreenDialog: true,
+      builder: (_) => RoutineToolsPage(
+        db: widget.db,
+        routineId: r.id,
+        routineName: r.name,
+      ),
+    ));
+    await _load();
+  }
+
   Future<void> _cardMenu(RoutineDef r, RoutineVersion v) async {
     final act = await showModalBottomSheet<String>(
       context: context,
@@ -660,8 +677,18 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
   Widget _card(RoutinePick p) {
     final r = p.routine;
     final accent = r.kind == 'drain' ? _kBlue : (r.kind == 'charge' ? _kAmber : _kSub);
+    // 一屏只有这一张，所以不摆按钮：
+    //   点一下 = 开始；左滑 = 不是这个；长按 = 直接开工具库。
+    // 按钮会把「看这一件事」变成「在三个选项里挑」，决策压力又回来了。
     return GestureDetector(
-      onLongPress: _swap,
+      onTap: _start,
+      onLongPress: () => _openToolsFor(r),
+      onHorizontalDragStart: (_) => _cardDx = 0,
+      onHorizontalDragUpdate: (d) => _cardDx += d.delta.dx,
+      onHorizontalDragEnd: (_) {
+        if (_cardDx < -60) _reject();
+        _cardDx = 0;
+      },
       child: Container(
         margin: const EdgeInsets.fromLTRB(14, 6, 14, 6),
         padding: const EdgeInsets.fromLTRB(20, 20, 20, 18),
@@ -792,26 +819,18 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
                   const SizedBox(height: 4),
                 const SizedBox(height: 10),
                 Row(children: [
-                  Expanded(
-                    child: FilledButton(
-                      onPressed: _start,
-                      style: FilledButton.styleFrom(
-                        backgroundColor: Colors.white,
-                        foregroundColor: Colors.black87,
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12)),
-                      ),
-                      child: Text(r.isOpen ? '去打开' : '开始',
-                          style: const TextStyle(
-                              fontSize: 14, fontWeight: FontWeight.w700)),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  TextButton(
-                    onPressed: _reject,
-                    child: const Text('不是这个',
-                        style: TextStyle(fontSize: 12, color: _kSub)),
+                  Icon(r.isOpen ? Icons.open_in_new : Icons.play_arrow_rounded,
+                      size: 15, color: _kInk),
+                  const SizedBox(width: 5),
+                  Text(r.isOpen ? '点一下去打开' : '点一下开始',
+                      style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: _kInk)),
+                  const SizedBox(width: 10),
+                  const Expanded(
+                    child: Text('左滑换一个 · 长按加工具',
+                        style: TextStyle(fontSize: 10, color: Colors.white24)),
                   ),
                 ]),
               ],

@@ -81,7 +81,9 @@ List<Map> medicalSortTreats(List plans, int battery) {
   final list = plans
       .map((e) => Map<String, dynamic>.from(e as Map))
       .where((e) => (e['active'] as num?)?.toInt() != 0)
-      .toList();  list.sort((a, b) => medicalTreatScore(b, battery).compareTo(medicalTreatScore(a, battery)));
+      .toList();
+  list.sort((a, b) =>
+      medicalTreatScore(b, battery).compareTo(medicalTreatScore(a, battery)));
   return list;
 }
 
@@ -165,7 +167,12 @@ const List<Map<String, dynamic>> kMedicalBuiltinPlans = [
     'kind': 'emergency',
     'title': '暴饮暴食后的止损',
     'trigger': '已经吃超了，开始自责、想催吐或继续吃',
-    'steps': ['先停止自责，这是一次事件不是人格', '散步 10 分钟，别躺下', '喝水，不加餐也不催吐', '在医疗页记一次，明天照常吃'],
+    'steps': [
+      '先停止自责，这是一次事件不是人格',
+      '散步 10 分钟，别躺下',
+      '喝水，不加餐也不催吐',
+      '在医疗页记一次，明天照常吃'
+    ],
     'tier': 0,
   },
   {
@@ -176,14 +183,78 @@ const List<Map<String, dynamic>> kMedicalBuiltinPlans = [
     'tier': 0,
   },
   // 治疗
-  {'kind': 'treat', 'title': '闭眼放空', 'trigger': '', 'steps': [], 'minutes': 10, 'gain': 10, 'tier': 0},
-  {'kind': 'treat', 'title': '户外快走', 'trigger': '', 'steps': [], 'minutes': 20, 'gain': 20, 'tier': 0},
-  {'kind': 'treat', 'title': '力量训练', 'trigger': '', 'steps': [], 'minutes': 30, 'gain': 25, 'tier': 0},
-  {'kind': 'treat', 'title': '晒太阳', 'trigger': '', 'steps': [], 'minutes': 15, 'gain': 12, 'tier': 0},
-  {'kind': 'treat', 'title': '冷水洗脸 / 冲个澡', 'trigger': '', 'steps': [], 'minutes': 5, 'gain': 8, 'tier': 0},
-  {'kind': 'treat', 'title': '23:00 前上床', 'trigger': '', 'steps': [], 'minutes': 30, 'gain': 30, 'tier': 0},
-  {'kind': 'treat', 'title': '和人聊 15 分钟（不谈工作）', 'trigger': '', 'steps': [], 'minutes': 15, 'gain': 15, 'tier': 0},
-  {'kind': 'treat', 'title': '断网 30 分钟', 'trigger': '', 'steps': [], 'minutes': 30, 'gain': 15, 'tier': 0},
+  {
+    'kind': 'treat',
+    'title': '闭眼放空',
+    'trigger': '',
+    'steps': [],
+    'minutes': 10,
+    'gain': 10,
+    'tier': 0
+  },
+  {
+    'kind': 'treat',
+    'title': '户外快走',
+    'trigger': '',
+    'steps': [],
+    'minutes': 20,
+    'gain': 20,
+    'tier': 0
+  },
+  {
+    'kind': 'treat',
+    'title': '力量训练',
+    'trigger': '',
+    'steps': [],
+    'minutes': 30,
+    'gain': 25,
+    'tier': 0
+  },
+  {
+    'kind': 'treat',
+    'title': '晒太阳',
+    'trigger': '',
+    'steps': [],
+    'minutes': 15,
+    'gain': 12,
+    'tier': 0
+  },
+  {
+    'kind': 'treat',
+    'title': '冷水洗脸 / 冲个澡',
+    'trigger': '',
+    'steps': [],
+    'minutes': 5,
+    'gain': 8,
+    'tier': 0
+  },
+  {
+    'kind': 'treat',
+    'title': '23:00 前上床',
+    'trigger': '',
+    'steps': [],
+    'minutes': 30,
+    'gain': 30,
+    'tier': 0
+  },
+  {
+    'kind': 'treat',
+    'title': '和人聊 15 分钟（不谈工作）',
+    'trigger': '',
+    'steps': [],
+    'minutes': 15,
+    'gain': 15,
+    'tier': 0
+  },
+  {
+    'kind': 'treat',
+    'title': '断网 30 分钟',
+    'trigger': '',
+    'steps': [],
+    'minutes': 30,
+    'gain': 15,
+    'tier': 0
+  },
 ];
 
 // ---------- 归因 ----------
@@ -245,11 +316,13 @@ class TreatStat {
   final int used;
   final int good;
   const TreatStat({this.used = 0, this.good = 0});
+
   /// 好用率。用过不到两次的不参与排序——试一次就排第一，那是运气不是结论。
   double get rate {
     if (used < 2) return 0.5;
     return (good + 0.5) / (used + 1);
   }
+
   bool get known => used > 0;
 }
 
@@ -287,7 +360,8 @@ List<Map> _byRate(List<Map> list, Map<int, TreatStat> stats) {
 class MedicalDb {
   static Future<String?> _getState(Database db, String key) async {
     try {
-      final rows = await db.query('ui_states', where: 'state_key = ?', whereArgs: [key]);
+      final rows =
+          await db.query('ui_states', where: 'state_key = ?', whereArgs: [key]);
       if (rows.isNotEmpty) return rows.first['state_val'] as String;
     } catch (_) {}
     return null;
@@ -417,7 +491,8 @@ class MedicalDb {
     return added;
   }
 
-  static Future<int> addLog(Database db, int battery, {String note = ''}) async {
+  static Future<int> addLog(Database db, int battery,
+      {String note = ''}) async {
     final now = DateTime.now();
     return db.insert('medical_logs', {
       'date': DateFormat('yyyy-MM-dd').format(now),
@@ -452,7 +527,8 @@ class MedicalDb {
     final today = DateFormat('yyyy-MM-dd').format(DateTime.now());
     final logs = await db.query('medical_logs',
         where: 'date = ?', whereArgs: [today], orderBy: 'id DESC');
-    final events = await db.query('medical_events', where: 'date = ?', whereArgs: [today]);
+    final events =
+        await db.query('medical_events', where: 'date = ?', whereArgs: [today]);
     // 「今天记过没有」看 medical_logs；「现在几档」看统一表。
     // 两件事分开，才不会把「按时间猜的默认值」显示成「刚刚记的」。
     final now = logs.isEmpty ? null : (logs.first['battery'] as num?)?.toInt();
@@ -465,7 +541,8 @@ class MedicalDb {
     final preventIds = <int>{};
     var emergency = 0, treat = 0;
     for (final e in events) {
-      if (e['kind'] == 'prevent') preventIds.add((e['plan_id'] as num?)?.toInt() ?? 0);
+      if (e['kind'] == 'prevent')
+        preventIds.add((e['plan_id'] as num?)?.toInt() ?? 0);
       if (e['kind'] == 'emergency') emergency++;
       if (e['kind'] == 'treat') treat++;
     }
@@ -510,10 +587,12 @@ class MedicalDb {
   /// 记一次归因。kind 用 'cause'，原因文本放 note，和急救事件共用一张表。
   static Future<void> recordCause(Database db, String cause,
       {int planId = 0, int beforeB = 0}) async {
-    await addEvent(db, kind: 'cause', planId: planId, beforeB: beforeB, note: cause);
+    await addEvent(db,
+        kind: 'cause', planId: planId, beforeB: beforeB, note: cause);
   }
 
-  static Future<void> saveCauseNote(Database db, String cause, String note) async {
+  static Future<void> saveCauseNote(
+      Database db, String cause, String note) async {
     await db.insert(
         'medical_causes',
         {
@@ -541,8 +620,7 @@ class MedicalDb {
 
   /// 每个恢复动作用过几次、几次说好一点。
   static Future<Map<int, TreatStat>> treatStats(Database db) async {
-    final rows = await db.rawQuery(
-        "SELECT plan_id, COUNT(*) AS used, "
+    final rows = await db.rawQuery("SELECT plan_id, COUNT(*) AS used, "
         'SUM(CASE WHEN result = 1 THEN 1 ELSE 0 END) AS good '
         "FROM medical_events WHERE kind = 'treat' GROUP BY plan_id");
     final out = <int, TreatStat>{};
@@ -558,8 +636,7 @@ class MedicalDb {
   /// 治疗搬进事件表之后，按事件 id 统计。
   /// 只统计 routine_id > 0 的新流水，旧 plan_id 的账还留在医疗流水里。
   static Future<Map<int, TreatStat>> treatStatsByRoutine(Database db) async {
-    final rows = await db.rawQuery(
-        "SELECT routine_id, COUNT(*) AS used, "
+    final rows = await db.rawQuery("SELECT routine_id, COUNT(*) AS used, "
         'SUM(CASE WHEN result = 1 THEN 1 ELSE 0 END) AS good '
         "FROM medical_events WHERE kind = 'treat' AND routine_id > 0 "
         'GROUP BY routine_id');
@@ -612,7 +689,8 @@ class MedicalDb {
       await _setState(db, 'medical_battery_now', now == null ? '' : '$now');
       await _setState(db, 'medical_battery_min', m == null ? '' : '$m');
       await _setState(db, 'medical_emergency_today', '${st['emergency']}');
-      await _setState(db, 'medical_prevent_today', '${(st['preventDone'] as Set).length}');
+      await _setState(
+          db, 'medical_prevent_today', '${(st['preventDone'] as Set).length}');
       await _setState(db, 'medical_treat_today', '${st['treat']}');
     } catch (_) {}
   }
@@ -708,9 +786,7 @@ class _MedicalPageState extends State<MedicalPage> {
       final battery = (stats['now'] as int?) ?? 50;
       // 治疗也是事件：来源是医疗、开着、没被删掉的那些。
       final treats = medicalRankTreatEvents(
-          events
-              .where((e) => e.domain == kDomMedical && e.enabled)
-              .toList(),
+          events.where((e) => e.domain == kDomMedical && e.enabled).toList(),
           battery,
           tstats);
       await MedicalDb.refreshSignals(db);
@@ -792,7 +868,8 @@ class _MedicalPageState extends State<MedicalPage> {
     );
     final cause = (picked ?? '').trim();
     if (cause.isEmpty) return;
-    await MedicalDb.recordCause(widget.db, cause, planId: planId, beforeB: _battery);
+    await MedicalDb.recordCause(widget.db, cause,
+        planId: planId, beforeB: _battery);
     await _load();
     if (!mounted) return;
     // 见底的时候，预防还轮不到——先补一点。这是治疗唯一的入口，不需要你记得它。
@@ -840,7 +917,8 @@ class _MedicalPageState extends State<MedicalPage> {
 
   Future _editPlan({String kind = 'prevent', Map? plan}) async {
     final titleCtrl = TextEditingController(text: '${plan?['title'] ?? ''}');
-    final triggerCtrl = TextEditingController(text: '${plan?['trigger'] ?? ''}');
+    final triggerCtrl =
+        TextEditingController(text: '${plan?['trigger'] ?? ''}');
     final stepsCtrl = TextEditingController(
         text: medicalParseSteps(plan?['steps'] as String?).join('\n'));
     var minutes = (plan?['minutes'] as num?)?.toInt() ?? 15;
@@ -861,109 +939,125 @@ class _MedicalPageState extends State<MedicalPage> {
           padding: EdgeInsets.fromLTRB(
               16, 14, 16, 16 + MediaQuery.of(ctx).viewInsets.bottom),
           child: SingleChildScrollView(
-            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(plan == null ? '新增预案' : '编辑预案',
-                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
-              const SizedBox(height: 10),
-              TextField(
-                controller: titleCtrl,
-                autofocus: true,
-                style: const TextStyle(fontSize: 13),
-                decoration: const InputDecoration(
-                    labelText: '名字（动词开头）', isDense: true, border: OutlineInputBorder()),
-              ),
-              if (!isTreat) ...[
-                const SizedBox(height: 10),
-                TextField(
-                  controller: triggerCtrl,
-                  minLines: 1,
-                  maxLines: 3,
-                  style: const TextStyle(fontSize: 12.5),
-                  decoration: const InputDecoration(
-                      labelText: '触发信号：怎么知道它要来了',
-                      isDense: true,
-                      border: OutlineInputBorder()),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: stepsCtrl,
-                  minLines: 3,
-                  maxLines: 8,
-                  style: const TextStyle(fontSize: 12.5, height: 1.5),
-                  decoration: const InputDecoration(
-                      labelText: '步骤（一行一条）',
-                      hintText: '离开屏幕 5 分钟\n喝水\n把下一件事降级',
-                      isDense: true,
-                      border: OutlineInputBorder()),
-                ),
-              ],
-              if (isTreat) ...[
-                const SizedBox(height: 10),
-                Row(children: [
-                  Expanded(
-                    child: Text('耗时 $minutes 分钟',
-                        style: const TextStyle(fontSize: 12.5, color: kMedSub)),
+            child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(plan == null ? '新增预案' : '编辑预案',
+                      style: const TextStyle(
+                          fontSize: 15, fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: titleCtrl,
+                    autofocus: true,
+                    style: const TextStyle(fontSize: 13),
+                    decoration: const InputDecoration(
+                        labelText: '名字（动词开头）',
+                        isDense: true,
+                        border: OutlineInputBorder()),
                   ),
-                  Expanded(
-                    child: Slider(
-                      value: minutes.toDouble(),
-                      min: 5,
-                      max: 60,
-                      divisions: 11,
-                      activeColor: kMedAccent,
-                      label: '$minutes',
-                      onChanged: (v) => setD(() => minutes = v.round()),
+                  if (!isTreat) ...[
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: triggerCtrl,
+                      minLines: 1,
+                      maxLines: 3,
+                      style: const TextStyle(fontSize: 12.5),
+                      decoration: const InputDecoration(
+                          labelText: '触发信号：怎么知道它要来了',
+                          isDense: true,
+                          border: OutlineInputBorder()),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: stepsCtrl,
+                      minLines: 3,
+                      maxLines: 8,
+                      style: const TextStyle(fontSize: 12.5, height: 1.5),
+                      decoration: const InputDecoration(
+                          labelText: '步骤（一行一条）',
+                          hintText: '离开屏幕 5 分钟\n喝水\n把下一件事降级',
+                          isDense: true,
+                          border: OutlineInputBorder()),
+                    ),
+                  ],
+                  if (isTreat) ...[
+                    const SizedBox(height: 10),
+                    Row(children: [
+                      Expanded(
+                        child: Text('耗时 $minutes 分钟',
+                            style: const TextStyle(
+                                fontSize: 12.5, color: kMedSub)),
+                      ),
+                      Expanded(
+                        child: Slider(
+                          value: minutes.toDouble(),
+                          min: 5,
+                          max: 60,
+                          divisions: 11,
+                          activeColor: kMedAccent,
+                          label: '$minutes',
+                          onChanged: (v) => setD(() => minutes = v.round()),
+                        ),
+                      ),
+                    ]),
+                    Row(children: [
+                      Expanded(
+                        child: Text('预计恢复 +$gain%',
+                            style: const TextStyle(
+                                fontSize: 12.5, color: kMedSub)),
+                      ),
+                      Expanded(
+                        child: Slider(
+                          value: gain.toDouble(),
+                          min: 5,
+                          max: 40,
+                          divisions: 7,
+                          activeColor: kMedAccent,
+                          label: '$gain',
+                          onChanged: (v) => setD(() => gain = v.round()),
+                        ),
+                      ),
+                    ]),
+                  ],
+                  if (kind == 'emergency') ...[
+                    const SizedBox(height: 6),
+                    Row(children: [
+                      const Text('生效档位',
+                          style: TextStyle(fontSize: 12, color: kMedSub)),
+                      const SizedBox(width: 10),
+                      DropdownButton<int>(
+                        value: tier,
+                        isDense: true,
+                        underline: const SizedBox(),
+                        items: const [
+                          DropdownMenuItem(
+                              value: 0,
+                              child:
+                                  Text('任何电量', style: TextStyle(fontSize: 12))),
+                          DropdownMenuItem(
+                              value: 4,
+                              child: Text('仅 <15%',
+                                  style: TextStyle(fontSize: 12))),
+                        ],
+                        onChanged: (v) => setD(() => tier = v ?? 0),
+                      ),
+                    ]),
+                  ],
+                  const SizedBox(height: 14),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton(
+                      style: FilledButton.styleFrom(
+                          backgroundColor: kMedAccent,
+                          padding: const EdgeInsets.symmetric(vertical: 12)),
+                      onPressed: () => Navigator.pop(ctx, true),
+                      child: const Text('保存',
+                          style: TextStyle(
+                              fontSize: 13.5, fontWeight: FontWeight.w700)),
                     ),
                   ),
                 ]),
-                Row(children: [
-                  Expanded(
-                    child: Text('预计恢复 +$gain%',
-                        style: const TextStyle(fontSize: 12.5, color: kMedSub)),
-                  ),
-                  Expanded(
-                    child: Slider(
-                      value: gain.toDouble(),
-                      min: 5,
-                      max: 40,
-                      divisions: 7,
-                      activeColor: kMedAccent,
-                      label: '$gain',
-                      onChanged: (v) => setD(() => gain = v.round()),
-                    ),
-                  ),
-                ]),
-              ],
-              if (kind == 'emergency') ...[
-                const SizedBox(height: 6),
-                Row(children: [
-                  const Text('生效档位', style: TextStyle(fontSize: 12, color: kMedSub)),
-                  const SizedBox(width: 10),
-                  DropdownButton<int>(
-                    value: tier,
-                    isDense: true,
-                    underline: const SizedBox(),
-                    items: const [
-                      DropdownMenuItem(value: 0, child: Text('任何电量', style: TextStyle(fontSize: 12))),
-                      DropdownMenuItem(value: 4, child: Text('仅 <15%', style: TextStyle(fontSize: 12))),
-                    ],
-                    onChanged: (v) => setD(() => tier = v ?? 0),
-                  ),
-                ]),
-              ],
-              const SizedBox(height: 14),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton(
-                  style: FilledButton.styleFrom(
-                      backgroundColor: kMedAccent,
-                      padding: const EdgeInsets.symmetric(vertical: 12)),
-                  onPressed: () => Navigator.pop(ctx, true),
-                  child: const Text('保存',
-                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700)),
-                ),
-              ),
-            ]),
           ),
         ),
       ),
@@ -1004,7 +1098,8 @@ class _MedicalPageState extends State<MedicalPage> {
       await db.update('medical_plans', {'active': 0},
           where: 'id = ?', whereArgs: [plan['id']]);
     } else {
-      await db.delete('medical_plans', where: 'id = ?', whereArgs: [plan['id']]);
+      await db
+          .delete('medical_plans', where: 'id = ?', whereArgs: [plan['id']]);
     }
     _load();
   }
@@ -1037,9 +1132,11 @@ class _MedicalPageState extends State<MedicalPage> {
             },
             itemBuilder: (_) => const [
               PopupMenuItem(
-                  value: 'restore', child: Text('恢复内置动作', style: TextStyle(fontSize: 13))),
+                  value: 'restore',
+                  child: Text('恢复内置动作', style: TextStyle(fontSize: 13))),
               PopupMenuItem(
-                  value: 'help', child: Text('这一页怎么用', style: TextStyle(fontSize: 13))),
+                  value: 'help',
+                  child: Text('这一页怎么用', style: TextStyle(fontSize: 13))),
             ],
           ),
         ],
@@ -1079,11 +1176,16 @@ class _MedicalPageState extends State<MedicalPage> {
 
   Widget _tabBar() {
     const labels = ['治疗', '急救', '预防'];
-    const icons = [Icons.healing_outlined, Icons.emergency_outlined, Icons.shield_outlined];
+    const icons = [
+      Icons.healing_outlined,
+      Icons.emergency_outlined,
+      Icons.shield_outlined
+    ];
     return Container(
       color: Colors.white,
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
-      child: Row(children: List.generate(labels.length, (i) {
+      child: Row(
+          children: List.generate(labels.length, (i) {
         final on = _tab == i;
         final isEm = i == 1;
         final activeColor = isEm ? const Color(0xFFDC2626) : kMedAccent;
@@ -1098,7 +1200,8 @@ class _MedicalPageState extends State<MedicalPage> {
                 color: on ? activeColor : const Color(0xFFF1F5F9),
                 borderRadius: BorderRadius.circular(9),
               ),
-              child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              child:
+                  Row(mainAxisAlignment: MainAxisAlignment.center, children: [
                 Icon(icons[i], size: 15, color: on ? Colors.white : kMedSub),
                 const SizedBox(width: 3),
                 Text(labels[i],
@@ -1137,7 +1240,7 @@ class _MedicalPageState extends State<MedicalPage> {
           Icons.shield_outlined,
           '预防不是提前想，是知道上次是被什么打穿的',
           '每次走完急救会问你一句「这次是被什么打穿的」。攒几次，这里就有排行——'
-          '排在前面的那件事，才是真正该拆的。点一行，写一句下次怎么做。',
+              '排在前面的那件事，才是真正该拆的。点一行，写一句下次怎么做。',
         ),
         const SizedBox(height: 12),
         if (_causes.isEmpty)
@@ -1174,7 +1277,8 @@ class _MedicalPageState extends State<MedicalPage> {
             style: TextStyle(
                 fontSize: 13, fontWeight: FontWeight.w700, color: kMedInk)),
         const SizedBox(height: 5),
-        const Text('下一次走完急救，会问你一句「这次是被什么打穿的」。\n'
+        const Text(
+            '下一次走完急救，会问你一句「这次是被什么打穿的」。\n'
             '问过三次，这里就会出现排行——不用你事先写任何东西。',
             style: TextStyle(fontSize: 11, height: 1.6, color: kMedSub)),
         const SizedBox(height: 8),
@@ -1195,9 +1299,8 @@ class _MedicalPageState extends State<MedicalPage> {
 
   Widget _causeRow(MedicalCause c, int rank) {
     final top = rank == 1;
-    final last = c.last.length >= 10
-        ? c.last.substring(5).replaceAll('-', '/')
-        : c.last;
+    final last =
+        c.last.length >= 10 ? c.last.substring(5).replaceAll('-', '/') : c.last;
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
       decoration: BoxDecoration(
@@ -1227,33 +1330,36 @@ class _MedicalPageState extends State<MedicalPage> {
             ),
             const SizedBox(width: 10),
             Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Row(children: [
-                  Expanded(
-                    child: Text(c.name,
-                        style: const TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                            color: kMedInk)),
-                  ),
-                  Text('${c.count} 次',
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(children: [
+                      Expanded(
+                        child: Text(c.name,
+                            style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                                color: kMedInk)),
+                      ),
+                      Text('${c.count} 次',
+                          style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: top ? kMedAccent : kMedSub)),
+                    ]),
+                    const SizedBox(height: 3),
+                    Text(
+                      c.hasNote ? c.note : '点一下，写下次怎么拆',
                       style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w700,
-                          color: top ? kMedAccent : kMedSub)),
-                ]),
-                const SizedBox(height: 3),
-                Text(
-                  c.hasNote ? c.note : '点一下，写下次怎么拆',
-                  style: TextStyle(
-                      fontSize: 11,
-                      height: 1.5,
-                      color: c.hasNote ? kMedInk : const Color(0xFF94A3B8)),
-                ),
-                const SizedBox(height: 2),
-                Text('最近 $last',
-                    style: const TextStyle(fontSize: 9.5, color: Color(0xFF94A3B8))),
-              ]),
+                          fontSize: 11,
+                          height: 1.5,
+                          color: c.hasNote ? kMedInk : const Color(0xFF94A3B8)),
+                    ),
+                    const SizedBox(height: 2),
+                    Text('最近 $last',
+                        style: const TextStyle(
+                            fontSize: 9.5, color: Color(0xFF94A3B8))),
+                  ]),
             ),
           ]),
         ),
@@ -1282,7 +1388,7 @@ class _MedicalPageState extends State<MedicalPage> {
           Icons.emergency_outlined,
           '已经崩了就别分析，按顺序做完这几步',
           '急救模式会一步一步放大显示，一次只让你看一条，不用做选择。'
-          '血条 <15% 时红色那条会排在最前。',
+              '血条 <15% 时红色那条会排在最前。',
         ),
         const SizedBox(height: 10),
         if (sorted.isEmpty) _emptyCard('还没有急救预案', '点右下角「急救」新增一条'),
@@ -1302,9 +1408,8 @@ class _MedicalPageState extends State<MedicalPage> {
         color: Colors.white,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
-            color: critical && _battery < 15
-                ? const Color(0xFFFCA5A5)
-                : kMedLine),
+            color:
+                critical && _battery < 15 ? const Color(0xFFFCA5A5) : kMedLine),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Padding(
@@ -1328,7 +1433,9 @@ class _MedicalPageState extends State<MedicalPage> {
             Expanded(
               child: Text('${plan['title']}',
                   style: const TextStyle(
-                      fontSize: 13.5, fontWeight: FontWeight.w700, color: kMedInk)),
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: kMedInk)),
             ),
             IconButton(
               visualDensity: VisualDensity.compact,
@@ -1341,7 +1448,8 @@ class _MedicalPageState extends State<MedicalPage> {
           Padding(
             padding: const EdgeInsets.fromLTRB(13, 0, 13, 6),
             child: Text('触发：${plan['trigger']}',
-                style: const TextStyle(fontSize: 11, height: 1.5, color: kMedSub)),
+                style:
+                    const TextStyle(fontSize: 11, height: 1.5, color: kMedSub)),
           ),
         Padding(
           padding: const EdgeInsets.fromLTRB(13, 0, 13, 6),
@@ -1351,19 +1459,21 @@ class _MedicalPageState extends State<MedicalPage> {
               for (var i = 0; i < steps.length; i++)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 3),
-                  child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text('${i + 1}.',
-                        style: const TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            color: Color(0xFF94A3B8))),
-                    const SizedBox(width: 5),
-                    Expanded(
-                      child: Text(steps[i],
-                          style: const TextStyle(
-                              fontSize: 12, height: 1.5, color: kMedInk)),
-                    ),
-                  ]),
+                  child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('${i + 1}.',
+                            style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFF94A3B8))),
+                        const SizedBox(width: 5),
+                        Expanded(
+                          child: Text(steps[i],
+                              style: const TextStyle(
+                                  fontSize: 12, height: 1.5, color: kMedInk)),
+                        ),
+                      ]),
                 ),
             ],
           ),
@@ -1374,7 +1484,8 @@ class _MedicalPageState extends State<MedicalPage> {
             width: double.infinity,
             child: FilledButton.icon(
               style: FilledButton.styleFrom(
-                backgroundColor: critical ? const Color(0xFFDC2626) : kMedAccent,
+                backgroundColor:
+                    critical ? const Color(0xFFDC2626) : kMedAccent,
                 padding: const EdgeInsets.symmetric(vertical: 9),
                 minimumSize: const Size(0, 36),
               ),
@@ -1382,7 +1493,8 @@ class _MedicalPageState extends State<MedicalPage> {
               icon: const Icon(Icons.play_arrow_rounded, size: 18),
               label: Text(
                 active ? '现在启动（${steps.length} 步）' : '血条 ≥15% 时不需要它',
-                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                style:
+                    const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
               ),
             ),
           ),
@@ -1398,46 +1510,139 @@ class _MedicalPageState extends State<MedicalPage> {
   Widget _treatBody() {
     final now = _stats['now'] as int?;
     final tier = now == null ? 1 : medicalTierIndex(now);
-    if (_treats.isEmpty) {
-      return ListView(
-        padding: const EdgeInsets.fromLTRB(12, 10, 12, 90),
-        children: [
-          _tipCard(Icons.healing_outlined, '先补电，再谈效率',
-              '还没有可用的恢复动作。右上角菜单里能恢复内置的那几条。'),
-          const SizedBox(height: 10),
-          _emptyCard('还没有恢复动作', '右上角菜单「恢复内置动作」'),
-        ],
-      );
-    }
-    final p = _treats[_treatIdx % _treats.length];
-    // 一张卡，放在剩下的空间正中——不是列表里只剩一条，是「现在只给你这一个」。
-    // 「一句话 + 一张卡」当成一组，在剩下的空间里居中。
-    //
-    // 电量卡还在的时候，提示条贴顶是有道理的（下面有东西接着）。现在撤了，
-    // 贴顶会留下一条很宽的空沟，所以整组居中——上下留白一样多，眼睛不用
-    // 在屏幕上找卡片在哪。
-    return LayoutBuilder(
-      builder: (c, cons) => SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(12, 10, 12, 20),
-        child: ConstrainedBox(
-          constraints: BoxConstraints(minHeight: cons.maxHeight - 30),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              _tipCard(
-                Icons.healing_outlined,
-                tier == 2 ? '现在只做这一件，别挑了' : '先补一点，再谈别的',
-                tier == 2
-                    ? '见底时只推 10 分钟内、能躺着的。做完回一句「有没有好一点」——比记百分比有用。'
-                    : '按你自己的好用率排。你说过三次没用，它自己会沉下去。',
+    final done = (_stats['treat'] as int?) ?? 0;
+    final p = _treats.isEmpty ? null : _treats[_treatIdx % _treats.length];
+    final others = p == null
+        ? <RoutineDef>[]
+        : _treats.where((e) => e.id != p.id).toList();
+
+    // 从头到尾一条流：状态行 → 主卡 → 其它 → 新建。
+    // 以前是「一句话 + 一张卡」垂直居中，电量卡撤掉以后上面空出一大片；
+    // 现在这块用今天的次数和电量填掉，也让「今天做过几次」一眼能看到。
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 110),
+      children: [
+        Row(children: [
+          const Text('今天',
+              style: TextStyle(
+                  fontSize: 10.5,
+                  letterSpacing: 0.6,
+                  fontWeight: FontWeight.w700,
+                  color: kMedSub)),
+          const SizedBox(width: 6),
+          Text('治疗 $done 次',
+              style: const TextStyle(
+                  fontSize: 12.5, fontWeight: FontWeight.w600, color: kMedInk)),
+          const Spacer(),
+          Text('电量 ${_battery}%',
+              style: const TextStyle(fontSize: 11.5, color: kMedSub)),
+          const SizedBox(width: 6),
+          SizedBox(
+            width: 78,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(3),
+              child: LinearProgressIndicator(
+                value: (_battery / 100).clamp(0, 1),
+                minHeight: 4,
+                backgroundColor: const Color(0xFFE2E8F0),
+                valueColor: AlwaysStoppedAnimation(
+                    tier == 2 ? kMedAccent : const Color(0xFF0EA5E9)),
               ),
-              const SizedBox(height: 14),
-              _treatPick(p),
-            ],
+            ),
+          ),
+        ]),
+        const SizedBox(height: 12),
+        if (p == null) ...[
+          _tipCard(Icons.healing_outlined, '先补电，再谈效率',
+              '还没有可用的恢复动作。下面可以直接新建一条，或从右上角菜单恢复内置的。'),
+          const SizedBox(height: 10),
+          _emptyCard('还没有恢复动作', '新建一条，或恢复内置动作'),
+        ] else ...[
+          _treatPick(p),
+          const SizedBox(height: 16),
+          if (others.isNotEmpty) ...[
+            Text('其它 ${others.length} 个',
+                style: const TextStyle(
+                    fontSize: 11,
+                    letterSpacing: 0.4,
+                    fontWeight: FontWeight.w700,
+                    color: kMedSub)),
+            const SizedBox(height: 6),
+            for (final e in others) _treatRow(e, p, tier),
+          ],
+        ],
+        const SizedBox(height: 14),
+        SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            onPressed: _newTreat,
+            icon: const Icon(Icons.add, size: 17),
+            label: const Text('新建治疗事件',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: kMedAccent,
+              side: const BorderSide(color: Color(0xFFFECACA)),
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(11)),
+            ),
           ),
         ),
+      ],
+    );
+  }
+
+  /// 「其它」里的一行：点一下换成主卡，长按出菜单。
+  Widget _treatRow(RoutineDef e, RoutineDef cur, int tier) {
+    final st = _treatStats[e.id];
+    final minutes = e.minutes > 0 ? e.minutes : 10;
+    return GestureDetector(
+      onLongPress: () => _treatMenu(e),
+      onTap: () => setState(() => _treatIdx = _treats.indexOf(e)),
+      behavior: HitTestBehavior.opaque,
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 6),
+        padding: const EdgeInsets.fromLTRB(12, 9, 8, 9),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: kMedLine),
+        ),
+        child: Row(children: [
+          Expanded(
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(e.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: kMedInk)),
+              const SizedBox(height: 2),
+              Text(
+                [
+                  '$minutes 分钟',
+                  if (st != null && st.known) '用过 ${st.used} 次',
+                ].join(' · '),
+                style: const TextStyle(fontSize: 10, color: Color(0xFF94A3B8)),
+              ),
+            ]),
+          ),
+          const Icon(Icons.chevron_right, size: 17, color: Color(0xFFCBD5E1)),
+        ]),
       ),
     );
+  }
+
+  Future<void> _newTreat() async {
+    final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(
+      builder: (_) => RoutineEditPage(
+        db: widget.db,
+        initialDomain: kDomMedical,
+      ),
+    ));
+    if (ok == true) await _load();
   }
 
   Widget _treatPick(RoutineDef p) {
@@ -1478,7 +1683,8 @@ class _MedicalPageState extends State<MedicalPage> {
         ]),
         Padding(
           padding: const EdgeInsets.only(right: 8),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(p.name,
                 style: const TextStyle(
                     fontSize: 21, fontWeight: FontWeight.w800, color: kMedInk)),
@@ -1509,8 +1715,7 @@ class _MedicalPageState extends State<MedicalPage> {
               st == null || !st.known
                   ? '第一次试，做完告诉我管不管用'
                   : '用过 ${st.used} 次 · ${st.good} 次说好一点',
-              style:
-                  const TextStyle(fontSize: 10.5, color: Color(0xFF94A3B8)),
+              style: const TextStyle(fontSize: 10.5, color: Color(0xFF94A3B8)),
             ),
           ]),
         ),
@@ -1543,9 +1748,8 @@ class _MedicalPageState extends State<MedicalPage> {
         helped: helped, battery: _battery);
     await _load();
     if (!mounted) return;
-    _toast(helped == 1
-        ? '记下了：这个管用'
-        : (helped == -1 ? '记下了：这次没用' : '记下了，已进医疗流水'));
+    _toast(
+        helped == 1 ? '记下了：这个管用' : (helped == -1 ? '记下了：这次没用' : '记下了，已进医疗流水'));
   }
 
   /// 只问一句。返回 1 好一点 / -1 没感觉 / 0 不评。
@@ -1581,8 +1785,8 @@ class _MedicalPageState extends State<MedicalPage> {
             ),
             ListTile(
               dense: true,
-              leading: const Icon(Icons.sentiment_neutral,
-                  size: 20, color: kMedSub),
+              leading:
+                  const Icon(Icons.sentiment_neutral, size: 20, color: kMedSub),
               title: const Text('没感觉', style: TextStyle(fontSize: 13)),
               onTap: () => Navigator.pop(context, -1),
             ),
@@ -1612,7 +1816,9 @@ class _MedicalPageState extends State<MedicalPage> {
               child: Text(p.name,
                   maxLines: 2,
                   style: const TextStyle(
-                      fontSize: 13, fontWeight: FontWeight.w700, color: kMedSub)),
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: kMedSub)),
             ),
             ListTile(
               dense: true,
@@ -1678,12 +1884,15 @@ class _MedicalPageState extends State<MedicalPage> {
           Expanded(
             child: Text(title,
                 style: const TextStyle(
-                    fontSize: 12.5, fontWeight: FontWeight.w700, color: Color(0xFF7F1D1D))),
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFF7F1D1D))),
           ),
         ]),
         const SizedBox(height: 5),
         Text(body,
-            style: const TextStyle(fontSize: 11, height: 1.6, color: Color(0xFF9F1239))),
+            style: const TextStyle(
+                fontSize: 11, height: 1.6, color: Color(0xFF9F1239))),
       ]),
     );
   }
@@ -1698,12 +1907,15 @@ class _MedicalPageState extends State<MedicalPage> {
         border: Border.all(color: kMedLine),
       ),
       child: Column(children: [
-        const Icon(Icons.medical_information_outlined, size: 34, color: Color(0xFFCBD5E1)),
+        const Icon(Icons.medical_information_outlined,
+            size: 34, color: Color(0xFFCBD5E1)),
         const SizedBox(height: 8),
         Text(title,
-            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: kMedSub)),
+            style: const TextStyle(
+                fontSize: 12.5, fontWeight: FontWeight.w600, color: kMedSub)),
         const SizedBox(height: 4),
-        Text(action, style: const TextStyle(fontSize: 10.5, color: Color(0xFF94A3B8))),
+        Text(action,
+            style: const TextStyle(fontSize: 10.5, color: Color(0xFF94A3B8))),
       ]),
     );
   }
@@ -1725,7 +1937,9 @@ class _MedicalPageState extends State<MedicalPage> {
               child: Text('${plan['title']}',
                   maxLines: 2,
                   style: const TextStyle(
-                      fontSize: 13, fontWeight: FontWeight.w700, color: kMedSub)),
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: kMedSub)),
             ),
             ListTile(
               dense: true,
@@ -1735,7 +1949,8 @@ class _MedicalPageState extends State<MedicalPage> {
             ),
             ListTile(
               dense: true,
-              leading: const Icon(Icons.delete_outline, size: 19, color: Color(0xFFDC2626)),
+              leading: const Icon(Icons.delete_outline,
+                  size: 19, color: Color(0xFFDC2626)),
               title: const Text('删除',
                   style: TextStyle(fontSize: 13, color: Color(0xFFDC2626))),
               onTap: () => Navigator.pop(context, 'delete'),
@@ -1756,9 +1971,12 @@ class _MedicalPageState extends State<MedicalPage> {
         title: Text(title, style: const TextStyle(fontSize: 16)),
         content: Text(body, style: const TextStyle(fontSize: 13, height: 1.6)),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: const Color(0xFFDC2626)),
+            style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFFDC2626)),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('确定'),
           ),
@@ -1796,18 +2014,27 @@ class _MedicalPageState extends State<MedicalPage> {
           top: false,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
-            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: const [
-              Text('医疗这一栏在解决什么',
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
-              SizedBox(height: 12),
-              _MedHelpLine('治疗', '现在补一点。一次只给你一个动作，点开就计时，做完回一句「有没有好一点」。用得多的、真管用的，自己会排到前面。'),
-              _MedHelpLine('急救', '已经崩了就别分析。全屏一步一步走，一次只看一条，不用做选择。走完会问你一句「这次是被什么打穿的」。'),
-              _MedHelpLine('预防', '不是提前写预案，是看排行。最近 30 天哪几件事最常把你打穿，就给那件事写一句「下次怎么拆」。'),
-              SizedBox(height: 4),
-              Text('顶上的电量只有三档：够用 / 吃紧 / 见底，点一下就是一次记录，不用估百分比。'
-                  '\n选「见底」会直接把急救按钮顶出来。',
-                  style: TextStyle(fontSize: 11.5, height: 1.6, color: kMedSub)),
-            ]),
+            child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: const [
+                  Text('医疗这一栏在解决什么',
+                      style:
+                          TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+                  SizedBox(height: 12),
+                  _MedHelpLine('治疗',
+                      '现在补一点。一次只给你一个动作，点开就计时，做完回一句「有没有好一点」。用得多的、真管用的，自己会排到前面。'),
+                  _MedHelpLine('急救',
+                      '已经崩了就别分析。全屏一步一步走，一次只看一条，不用做选择。走完会问你一句「这次是被什么打穿的」。'),
+                  _MedHelpLine(
+                      '预防', '不是提前写预案，是看排行。最近 30 天哪几件事最常把你打穿，就给那件事写一句「下次怎么拆」。'),
+                  SizedBox(height: 4),
+                  Text(
+                      '顶上的电量只有三档：够用 / 吃紧 / 见底，点一下就是一次记录，不用估百分比。'
+                      '\n选「见底」会直接把急救按钮顶出来。',
+                      style: TextStyle(
+                          fontSize: 11.5, height: 1.6, color: kMedSub)),
+                ]),
           ),
         ),
       ),
@@ -1826,9 +2053,13 @@ class _MedHelpLine extends StatelessWidget {
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text(title,
             style: const TextStyle(
-                fontSize: 12.5, fontWeight: FontWeight.w700, color: kMedAccent)),
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+                color: kMedAccent)),
         const SizedBox(height: 2),
-        Text(body, style: const TextStyle(fontSize: 11.5, height: 1.6, color: kMedSub)),
+        Text(body,
+            style:
+                const TextStyle(fontSize: 11.5, height: 1.6, color: kMedSub)),
       ]),
     );
   }
@@ -1936,8 +2167,7 @@ class _MedicalTreatTimerPageState extends State<MedicalTreatTimerPage> {
                 color: Colors.white,
                 height: 1)),
         const SizedBox(height: 10),
-        const Text('还剩',
-            style: TextStyle(fontSize: 12, color: Colors.white38)),
+        const Text('还剩', style: TextStyle(fontSize: 12, color: Colors.white38)),
         const SizedBox(height: 6),
         const Text('不用做别的，也不用看手机',
             style: TextStyle(fontSize: 11.5, color: Colors.white24)),
@@ -1963,7 +2193,9 @@ class _MedicalTreatTimerPageState extends State<MedicalTreatTimerPage> {
       children: [
         const Text('缓过来一点了吗？',
             style: TextStyle(
-                fontSize: 20, fontWeight: FontWeight.w700, color: Colors.white)),
+                fontSize: 20,
+                fontWeight: FontWeight.w700,
+                color: Colors.white)),
         const SizedBox(height: 8),
         const Text('不用打分，就一句',
             style: TextStyle(fontSize: 11.5, color: Colors.white38)),
@@ -2069,8 +2301,7 @@ class _MedicalCauseSheetState extends State<MedicalCauseSheet> {
             Wrap(spacing: 8, runSpacing: 8, children: [
               for (final c in kMedicalCauses) _chip(c),
               _chip('其他…',
-                  dashed: true,
-                  onTap: () => setState(() => _other = !_other)),
+                  dashed: true, onTap: () => setState(() => _other = !_other)),
             ]),
             if (_other) ...[
               const SizedBox(height: 10),
@@ -2123,8 +2354,8 @@ class _MedicalCauseSheetState extends State<MedicalCauseSheet> {
         decoration: BoxDecoration(
           color: dashed ? Colors.transparent : kMedSoft,
           borderRadius: BorderRadius.circular(9),
-          border: Border.all(
-              color: dashed ? kMedLine : const Color(0xFFFCA5A5)),
+          border:
+              Border.all(color: dashed ? kMedLine : const Color(0xFFFCA5A5)),
         ),
         child: Text(label,
             style: TextStyle(
@@ -2166,16 +2397,20 @@ class _MedicalEmergencyPageState extends State<MedicalEmergencyPage> {
       body: SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(22, 14, 22, 20),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
               const Icon(Icons.emergency, color: Colors.white, size: 20),
               const SizedBox(width: 7),
               const Text('急救模式',
                   style: TextStyle(
-                      fontSize: 13, color: Colors.white70, fontWeight: FontWeight.w600)),
+                      fontSize: 13,
+                      color: Colors.white70,
+                      fontWeight: FontWeight.w600)),
               const Spacer(),
               Text('${_step + 1} / $total',
-                  style: const TextStyle(fontSize: 12.5, color: Colors.white70)),
+                  style:
+                      const TextStyle(fontSize: 12.5, color: Colors.white70)),
               const SizedBox(width: 10),
               TextButton(
                 onPressed: () => Navigator.pop(context),
@@ -2186,7 +2421,9 @@ class _MedicalEmergencyPageState extends State<MedicalEmergencyPage> {
             const SizedBox(height: 8),
             Text(widget.title,
                 style: const TextStyle(
-                    fontSize: 19, fontWeight: FontWeight.w800, color: Colors.white)),
+                    fontSize: 19,
+                    fontWeight: FontWeight.w800,
+                    color: Colors.white)),
             const SizedBox(height: 4),
             Text('当前血条 ${widget.battery}% · 不用想，按顺序做',
                 style: const TextStyle(fontSize: 11.5, color: Colors.white54)),
@@ -2200,21 +2437,26 @@ class _MedicalEmergencyPageState extends State<MedicalEmergencyPage> {
                     borderRadius: BorderRadius.circular(16),
                     border: Border.all(color: Colors.white24),
                   ),
-                  child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                    Text('${_step + 1}',
-                        style: const TextStyle(
-                            fontSize: 44,
-                            fontWeight: FontWeight.w800,
-                            color: Colors.white24,
-                            height: 1)),
-                    const SizedBox(height: 12),
-                    Text(
-                      widget.steps[_step],
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                          fontSize: 21, height: 1.5, fontWeight: FontWeight.w600, color: Colors.white),
-                    ),
-                  ]),
+                  child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text('${_step + 1}',
+                            style: const TextStyle(
+                                fontSize: 44,
+                                fontWeight: FontWeight.w800,
+                                color: Colors.white24,
+                                height: 1)),
+                        const SizedBox(height: 12),
+                        Text(
+                          widget.steps[_step],
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                              fontSize: 21,
+                              height: 1.5,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.white),
+                        ),
+                      ]),
                 ),
               ),
             ),
@@ -2226,7 +2468,8 @@ class _MedicalEmergencyPageState extends State<MedicalEmergencyPage> {
                   backgroundColor: Colors.white,
                   foregroundColor: const Color(0xFF7F1D1D),
                   padding: const EdgeInsets.symmetric(vertical: 16),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12)),
                 ),
                 onPressed: () {
                   if (last) {
@@ -2236,14 +2479,16 @@ class _MedicalEmergencyPageState extends State<MedicalEmergencyPage> {
                   }
                 },
                 child: Text(last ? '做完了，回到最低日程' : '下一步',
-                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
+                    style: const TextStyle(
+                        fontSize: 15, fontWeight: FontWeight.w800)),
               ),
             ),
             const SizedBox(height: 8),
             Center(
               child: Text(
                 '现在不做任何决定，也不回任何消息',
-                style: TextStyle(fontSize: 11, color: Colors.white.withOpacity(0.45)),
+                style: TextStyle(
+                    fontSize: 11, color: Colors.white.withOpacity(0.45)),
               ),
             ),
           ]),

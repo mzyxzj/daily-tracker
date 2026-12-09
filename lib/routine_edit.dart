@@ -100,7 +100,8 @@ class _RoutineListPageState extends State<RoutineListPage> {
         db: widget.db,
         routine: r,
         initialDomain: widget.domain,
-        initialSteps: r == null ? const [] : (_versions[r.id]?.steps ?? const []),
+        initialSteps:
+            r == null ? const [] : (_versions[r.id]?.steps ?? const []),
       ),
     ));
     if (ok == true) await _load();
@@ -126,12 +127,12 @@ class _RoutineListPageState extends State<RoutineListPage> {
         elevation: 0,
         title: Text(
             widget.domain == null ? '全部事件' : '${domainName(widget.domain!)}事件',
-            style:
-                const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
         actions: [
           TextButton(
             onPressed: () => _openEdit(),
-            child: const Text('+ 新建', style: TextStyle(fontSize: 13, color: _kBlue)),
+            child: const Text('+ 新建',
+                style: TextStyle(fontSize: 13, color: _kBlue)),
           ),
           const SizedBox(width: 6),
         ],
@@ -141,7 +142,8 @@ class _RoutineListPageState extends State<RoutineListPage> {
               child: SizedBox(
                   width: 20,
                   height: 20,
-                  child: CircularProgressIndicator(strokeWidth: 2, color: _kSub)))
+                  child:
+                      CircularProgressIndicator(strokeWidth: 2, color: _kSub)))
           : _defs.isEmpty
               ? _empty()
               : RefreshIndicator(
@@ -162,7 +164,9 @@ class _RoutineListPageState extends State<RoutineListPage> {
                           '全部来源都在这里。各模块页只列自己的那一类，'
                           '「现在」页不看来源，谁合适推谁。',
                           style: TextStyle(
-                              fontSize: 10.5, height: 1.6, color: Colors.white24),
+                              fontSize: 10.5,
+                              height: 1.6,
+                              color: Colors.white24),
                         ),
                       ],
                       const SizedBox(height: 14),
@@ -170,7 +174,8 @@ class _RoutineListPageState extends State<RoutineListPage> {
                       const SizedBox(height: 18),
                       const Text(
                         '关掉开关只是不再推它，记录留着。\n点一行进去改时间、结束条件、步骤脚本。',
-                        style: TextStyle(fontSize: 10.5, height: 1.7, color: Colors.white30),
+                        style: TextStyle(
+                            fontSize: 10.5, height: 1.7, color: Colors.white30),
                       ),
                     ],
                   ),
@@ -217,7 +222,8 @@ class _RoutineListPageState extends State<RoutineListPage> {
     if ((_toolCounts[r.id] ?? 0) > 0) sub.add('${_toolCounts[r.id]} 个工具');
     if (done > 0) sub.add('本周完成 $done 次');
     if (last != null && last.feel == 2) sub.add('上次：太难');
-    if (last != null && last.abortedAt > 0) sub.add('上次断在第 ${last.abortedAt} 步');
+    if (last != null && last.abortedAt > 0)
+      sub.add('上次断在第 ${last.abortedAt} 步');
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
@@ -321,8 +327,12 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
   late String _icon;
   late String _domain;
   late String _kind;
-  late int _ws;
-  late int _we;
+
+  /// 这个事件的时段，至少一段。每项 [开始, 结束]，分钟。
+  late List<List<int>> _wins;
+
+  /// 预设 chip 套用到哪一段（点过哪个时间段就是哪个）。
+  int _seg = 0;
   late Set<int> _days;
   late int _minEnergy;
   late int _quota;
@@ -352,8 +362,11 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
     _icon = r?.icon ?? '🏋️';
     _domain = r?.domain ?? widget.initialDomain ?? kDomSelf;
     _kind = r?.kind ?? 'drain';
-    _ws = r?.windowStart ?? 19 * 60;
-    _we = r?.windowEnd ?? 21 * 60;
+    _wins = r == null
+        ? [
+            [19 * 60, 21 * 60]
+          ]
+        : r.spans.map((e) => [e[0], e[1]]).toList();
     _days = <int>{
       for (final p in (r?.weekdays ?? '').split(','))
         if (int.tryParse(p.trim()) != null) int.parse(p.trim())
@@ -365,8 +378,9 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
     _enabled = r?.enabled ?? true;
     _quick = List<RoutineStep>.from(r?.quickSteps ?? const []);
     _quickOn = _quick.isNotEmpty;
-    _steps = List<RoutineStep>.from(
-        r == null ? widget.initialSteps : (widget.initialSteps.isEmpty ? const [] : widget.initialSteps));
+    _steps = List<RoutineStep>.from(r == null
+        ? widget.initialSteps
+        : (widget.initialSteps.isEmpty ? const [] : widget.initialSteps));
     if (r != null && _steps.isEmpty) _loadSteps();
     if (r != null) _loadHistory();
     _loadPresets();
@@ -400,7 +414,8 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
     if (r == null) return;
     final map = await RoutineDb.loadVersions(widget.db, [r]);
     if (!mounted) return;
-    setState(() => _steps = List<RoutineStep>.from(map[r.id]?.steps ?? const []));
+    setState(
+        () => _steps = List<RoutineStep>.from(map[r.id]?.steps ?? const []));
   }
 
   Future<void> _loadHistory() async {
@@ -417,6 +432,9 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
     setState(() => _presets = list);
   }
 
+  /// 当前编辑的那一段。删到只剩一段时 _seg 归零，越界也夹住。
+  List<int> get _cur => _wins[_seg.clamp(0, _wins.length - 1)];
+
   Future<void> _persistPresets(List<TimePreset> list) async {
     await RoutineDb.savePresets(widget.db, list);
     if (!mounted) return;
@@ -425,15 +443,17 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
 
   /// 把当前这对时间存成一档。同名就覆盖——「上班」改时间不该留两行。
   Future<void> _savePreset() async {
-    final c = TextEditingController(text: suggestPresetName(_ws, _we));
+    final c = TextEditingController(text: suggestPresetName(_cur[0], _cur[1]));
     final v = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF151B26),
-        title: const Text('存成模板',
-            style: TextStyle(fontSize: 15, color: _kInk)),
+        title: const Text('存成模板', style: TextStyle(fontSize: 15, color: _kInk)),
         content: Column(mainAxisSize: MainAxisSize.min, children: [
-          Text('时段 ${_hm(_ws)}–${_hm(_we)}',
+          Text(
+              _wins.length > 1
+                  ? '第 ${_seg + 1} 段 ${_hm(_cur[0])}–${_hm(_cur[1])}'
+                  : '时段 ${_hm(_cur[0])}–${_hm(_cur[1])}',
               style: const TextStyle(fontSize: 11.5, color: _kSub)),
           const SizedBox(height: 12),
           TextField(
@@ -446,11 +466,13 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('算了', style: TextStyle(fontSize: 13, color: _kSub)),
+            child:
+                const Text('算了', style: TextStyle(fontSize: 13, color: _kSub)),
           ),
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(c.text.trim()),
-            child: const Text('存下', style: TextStyle(fontSize: 13, color: _kBlue)),
+            child:
+                const Text('存下', style: TextStyle(fontSize: 13, color: _kBlue)),
           ),
         ],
       ),
@@ -460,9 +482,9 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
     if (label.isEmpty || !mounted) return;
     final list = List<TimePreset>.from(_presets)
       ..removeWhere((e) => e.label == label);
-    list.add(TimePreset(label, _ws, _we));
+    list.add(TimePreset(label, _cur[0], _cur[1]));
     await _persistPresets(list);
-    if (mounted) _snack('存好了：$label ${_hm(_ws)}–${_hm(_we)}');
+    if (mounted) _snack('存好了：$label ${_hm(_cur[0])}–${_hm(_cur[1])}');
   }
 
   Future<void> _presetMenu(TimePreset p) async {
@@ -486,7 +508,7 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
             leading: const Icon(Icons.update, size: 18, color: _kBlue),
             title: const Text('用现在的时间覆盖它',
                 style: TextStyle(fontSize: 13.5, color: _kInk)),
-            subtitle: Text('${_hm(_ws)}–${_hm(_we)}',
+            subtitle: Text('${_hm(_cur[0])}–${_hm(_cur[1])}',
                 style: const TextStyle(fontSize: 10.5, color: _kSub)),
             onTap: () => Navigator.of(ctx).pop('update'),
           ),
@@ -513,14 +535,16 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
     if (act == 'update') {
       final list = [
         for (final e in _presets)
-          e.label == p.label ? TimePreset(e.label, _ws, _we) : e
+          e.label == p.label ? TimePreset(e.label, _cur[0], _cur[1]) : e
       ];
       await _persistPresets(list);
       return;
     }
     if (act == 'delete') {
-      await _persistPresets(
-          [for (final e in _presets) if (e.label != p.label) e]);
+      await _persistPresets([
+        for (final e in _presets)
+          if (e.label != p.label) e
+      ]);
       return;
     }
     final c = TextEditingController(text: p.label);
@@ -528,8 +552,7 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF151B26),
-        title: const Text('改个名字',
-            style: TextStyle(fontSize: 15, color: _kInk)),
+        title: const Text('改个名字', style: TextStyle(fontSize: 15, color: _kInk)),
         content: TextField(
           controller: c,
           autofocus: true,
@@ -539,11 +562,13 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('算了', style: TextStyle(fontSize: 13, color: _kSub)),
+            child:
+                const Text('算了', style: TextStyle(fontSize: 13, color: _kSub)),
           ),
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(c.text.trim()),
-            child: const Text('改', style: TextStyle(fontSize: 13, color: _kBlue)),
+            child:
+                const Text('改', style: TextStyle(fontSize: 13, color: _kBlue)),
           ),
         ],
       ),
@@ -606,8 +631,9 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
       name: name,
       kind: _kind,
       icon: _icon,
-      windowStart: _ws,
-      windowEnd: _we,
+      windowStart: _wins.first[0],
+      windowEnd: _wins.first[1],
+      windows: _wins.length > 1 ? _wins : const [],
       weekdays: (_days.toList()..sort()).join(','),
       endCondition: _end.text.trim(),
       minEnergy: _minEnergy,
@@ -674,8 +700,9 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
     Navigator.of(context).pop(true);
   }
 
-  Future<void> _pickTime(bool start) async {
-    final cur = start ? _ws : _we;
+  Future<void> _pickTime(int i, bool start) async {
+    final seg = _wins[i];
+    final cur = start ? seg[0] : seg[1];
     final t = await showTimePicker(
       context: context,
       initialTime: TimeOfDay(hour: cur ~/ 60, minute: cur % 60),
@@ -699,16 +726,18 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
     setState(() {
       final v = t.hour * 60 + t.minute;
       if (start) {
-        _ws = v;
+        _wins[i][0] = v;
       } else {
-        _we = v;
+        _wins[i][1] = v;
       }
+      _seg = i;
     });
   }
 
   // ---------- 步骤编辑 ----------
 
-  Future<RoutineStep?> _stepDialog({RoutineStep? init, String title = '这一步做什么'}) async {
+  Future<RoutineStep?> _stepDialog(
+      {RoutineStep? init, String title = '这一步做什么'}) async {
     final text = TextEditingController(text: init?.text ?? '');
     final secs = TextEditingController(
         text: (init != null && init.secs > 0) ? '${init.secs}' : '');
@@ -768,7 +797,8 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
                             goLabel = t.label;
                           });
                         },
-                        icon: const Icon(Icons.arrow_forward, size: 15, color: _kBlue),
+                        icon: const Icon(Icons.arrow_forward,
+                            size: 15, color: _kBlue),
                         label: const Text('去某个模块做',
                             style: TextStyle(fontSize: 12, color: _kBlue)),
                       )
@@ -800,8 +830,7 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
                               });
                             },
                             child: const Text('换',
-                                style:
-                                    TextStyle(fontSize: 11.5, color: _kSub)),
+                                style: TextStyle(fontSize: 11.5, color: _kSub)),
                           ),
                           IconButton(
                             padding: EdgeInsets.zero,
@@ -844,7 +873,9 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
                 Navigator.pop(
                   c,
                   RoutineStep(
-                    t.isEmpty ? (goLabel.isEmpty ? describeGo(go) : goLabel) : t,
+                    t.isEmpty
+                        ? (goLabel.isEmpty ? describeGo(go) : goLabel)
+                        : t,
                     secs: int.tryParse(secs.text.trim()) ?? 0,
                     counts: int.tryParse(counts.text.trim()) ?? 0,
                     ref: useMaterial ? 'culture' : '',
@@ -980,8 +1011,8 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
                                 if (list[i].detail.isNotEmpty) list[i].detail,
                                 if (list[i].ref == 'culture') '用素材库',
                               ].join(' · '),
-                              style: const TextStyle(
-                                  fontSize: 10, color: _kBlue),
+                              style:
+                                  const TextStyle(fontSize: 10, color: _kBlue),
                             ),
                           ],
                         ],
@@ -1024,7 +1055,8 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
         hintStyle: const TextStyle(fontSize: 12.5, color: Colors.white24),
         filled: true,
         fillColor: Colors.white.withOpacity(0.04),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(10),
           borderSide: BorderSide.none,
@@ -1045,8 +1077,8 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
       decoration: BoxDecoration(
         color: on ? _kBlue.withOpacity(0.14) : Colors.transparent,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-            color: on ? _kBlue.withOpacity(0.5) : Colors.white12),
+        border:
+            Border.all(color: on ? _kBlue.withOpacity(0.5) : Colors.white12),
       ),
       child: Column(mainAxisSize: MainAxisSize.min, children: [
         Text(p.label,
@@ -1061,7 +1093,8 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
     );
   }
 
-  Widget _chip(String label, bool on, VoidCallback onTap, {Color accent = _kBlue}) {
+  Widget _chip(String label, bool on, VoidCallback onTap,
+      {Color accent = _kBlue}) {
     return GestureDetector(
       onTap: onTap,
       child: Container(
@@ -1069,7 +1102,8 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
         decoration: BoxDecoration(
           color: on ? accent.withOpacity(0.14) : Colors.transparent,
           borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: on ? accent.withOpacity(0.5) : Colors.white12),
+          border:
+              Border.all(color: on ? accent.withOpacity(0.5) : Colors.white12),
         ),
         child: Text(label,
             style: TextStyle(
@@ -1118,7 +1152,9 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
             onPressed: _saving ? null : _save,
             child: Text(_saving ? '存…' : '保存',
                 style: const TextStyle(
-                    fontSize: 13.5, fontWeight: FontWeight.w600, color: _kGreen)),
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: _kGreen)),
           ),
           const SizedBox(width: 6),
         ],
@@ -1177,17 +1213,21 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
             ),
             const SizedBox(height: 12),
             Row(children: [
-              _chip('耗电', _kind == 'drain', () => setState(() => _kind = 'drain')),
+              _chip('耗电', _kind == 'drain',
+                  () => setState(() => _kind = 'drain')),
               const SizedBox(width: 6),
               _chip('回电', _kind == 'charge',
-                  () => setState(() => _kind = 'charge'), accent: _kAmber),
+                  () => setState(() => _kind = 'charge'),
+                  accent: _kAmber),
               const SizedBox(width: 6),
               _chip('中性', _kind == 'neutral',
-                  () => setState(() => _kind = 'neutral'), accent: _kSub),
+                  () => setState(() => _kind = 'neutral'),
+                  accent: _kSub),
             ]),
             const SizedBox(height: 4),
             const Text('耗电＝要费脑子的事，累的时候不推；回电＝刷手机、散步这种，越累越推。',
-                style: TextStyle(fontSize: 10.5, height: 1.6, color: Colors.white30)),
+                style: TextStyle(
+                    fontSize: 10.5, height: 1.6, color: Colors.white30)),
             const SizedBox(height: 10),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
@@ -1203,37 +1243,85 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
             ),
           ]),
           _section('什么时候', [
-            Row(children: [
-              Expanded(child: _timeBox('开始', _ws, () => _pickTime(true))),
-              const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 8),
-                child: Text('–', style: TextStyle(color: _kSub)),
-              ),
-              Expanded(child: _timeBox('结束', _we, () => _pickTime(false))),
-            ]),
-            if (_ws > _we)
-              const Padding(
-                padding: EdgeInsets.only(top: 8),
-                child: Text('结束早于开始＝跨零点（睡前那一档就该这样）',
-                    style: TextStyle(fontSize: 10.5, color: _kAmber)),
-              ),
+            for (var i = 0; i < _wins.length; i++) ...[
+              Row(children: [
+                GestureDetector(
+                  onTap: () => setState(() => _seg = i),
+                  child: Container(
+                    width: 44,
+                    alignment: Alignment.center,
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    decoration: BoxDecoration(
+                      color: _seg == i
+                          ? _kBlue.withOpacity(0.10)
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      _wins.length == 1 ? '时段' : '第 ${i + 1} 段',
+                      style: TextStyle(
+                          fontSize: 10.5, color: _seg == i ? _kBlue : _kSub),
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: _timeBox('开始', _wins[i][0], () => _pickTime(i, true)),
+                ),
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 6),
+                  child: Text('–', style: TextStyle(color: _kSub)),
+                ),
+                Expanded(
+                  child: _timeBox('结束', _wins[i][1], () => _pickTime(i, false)),
+                ),
+                if (_wins.length > 1)
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.close, size: 16, color: _kSub),
+                    tooltip: '去掉这一段',
+                    onPressed: () => setState(() {
+                      _wins.removeAt(i);
+                      if (_seg >= _wins.length) _seg = _wins.length - 1;
+                    }),
+                  ),
+              ]),
+              if (_wins[i][0] > _wins[i][1])
+                const Padding(
+                  padding: EdgeInsets.only(top: 4, bottom: 2),
+                  child: Text('结束早于开始＝跨零点（睡前那一档就该这样）',
+                      style: TextStyle(fontSize: 10.5, color: _kAmber)),
+                ),
+              const SizedBox(height: 6),
+            ],
+            Align(
+              alignment: Alignment.centerLeft,
+              child: _chip('＋ 再加一段', false, () {
+                setState(() {
+                  // 新段默认接在上一段之后两小时，省得每次都从 19:00 拖。
+                  final last = _wins.isEmpty ? 12 * 60 : _wins.last[1];
+                  final st = (last + 30) % (24 * 60);
+                  _wins.add([st, (st + 60) % (24 * 60)]);
+                  _seg = _wins.length - 1;
+                });
+              }),
+            ),
             const SizedBox(height: 10),
             Wrap(spacing: 6, runSpacing: 6, children: [
               for (final p in _presets)
                 GestureDetector(
                   onLongPress: () => _presetMenu(p),
                   onTap: () => setState(() {
-                    _ws = p.start;
-                    _we = p.end;
+                    _wins[_seg.clamp(0, _wins.length - 1)] = [p.start, p.end];
                   }),
-                  child: _presetChip(p, _ws == p.start && _we == p.end),
+                  child: _presetChip(p, _cur[0] == p.start && _cur[1] == p.end),
                 ),
               _chip('＋ 存这一档', false, _savePreset),
             ]),
-            const Padding(
-              padding: EdgeInsets.only(top: 8),
-              child: Text('点一下套用；长按能改名、用现在的时间覆盖或删掉。',
-                  style: TextStyle(fontSize: 10.5, color: Colors.white30)),
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text('点一下套用到第 ${_seg + 1} 段；长按能改名、用现在的时间覆盖或删掉。',
+                  style:
+                      const TextStyle(fontSize: 10.5, color: Colors.white30)),
             ),
             const SizedBox(height: 14),
             _label('哪几天'),
@@ -1272,7 +1360,9 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
                 padding: const EdgeInsets.symmetric(horizontal: 12),
                 child: Text('$_quota',
                     style: const TextStyle(
-                        fontSize: 15, fontWeight: FontWeight.w600, color: _kInk)),
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: _kInk)),
               ),
               _stepBtn(Icons.add, () {
                 if (_quota < 6) setState(() => _quota++);
@@ -1281,13 +1371,16 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
             const SizedBox(height: 10),
             _label('至少要剩多少电才推它'),
             Row(children: [
-              _chip('累也行', _minEnergy == 0, () => setState(() => _minEnergy = 0)),
+              _chip(
+                  '累也行', _minEnergy == 0, () => setState(() => _minEnergy = 0)),
               const SizedBox(width: 6),
-              _chip('一般以上', _minEnergy == 1,
-                  () => setState(() => _minEnergy = 1), accent: _kAmber),
+              _chip(
+                  '一般以上', _minEnergy == 1, () => setState(() => _minEnergy = 1),
+                  accent: _kAmber),
               const SizedBox(width: 6),
-              _chip('得清醒', _minEnergy == 2,
-                  () => setState(() => _minEnergy = 2), accent: _kGreen),
+              _chip(
+                  '得清醒', _minEnergy == 2, () => setState(() => _minEnergy = 2),
+                  accent: _kGreen),
             ]),
             const SizedBox(height: 6),
           ]),
@@ -1340,11 +1433,11 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                                 fontSize: 13.5,
-                                color: _pkg.text.trim().isEmpty
-                                    ? _kSub
-                                    : _kInk),
+                                color:
+                                    _pkg.text.trim().isEmpty ? _kSub : _kInk),
                           ),
-                          if (_appName.isNotEmpty && _pkg.text.trim().isNotEmpty)
+                          if (_appName.isNotEmpty &&
+                              _pkg.text.trim().isNotEmpty)
                             Padding(
                               padding: const EdgeInsets.only(top: 2),
                               child: Text(_pkg.text.trim(),
@@ -1389,7 +1482,8 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
               ),
               const SizedBox(height: 10),
               const Text('点了「去打开」会先试包名，没装就开网页；玩完回来点一下就算完成。',
-                  style: TextStyle(fontSize: 10.5, height: 1.6, color: Colors.white30)),
+                  style: TextStyle(
+                      fontSize: 10.5, height: 1.6, color: Colors.white30)),
             ] else ...[
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
@@ -1498,8 +1592,7 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
                         style: TextStyle(fontSize: 10.5, color: _kSub)),
                   ]),
             ),
-            const Text('管理 ›',
-                style: TextStyle(fontSize: 11.5, color: _kBlue)),
+            const Text('管理 ›', style: TextStyle(fontSize: 11.5, color: _kBlue)),
           ]),
         ),
       ),
@@ -1524,8 +1617,7 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
                           : _kSub)),
               const SizedBox(width: 10),
               Expanded(
-                child: Text(
-                    '${_dateOf(v.createdAt)}  ${v.note}'.trim(),
+                child: Text('${_dateOf(v.createdAt)}  ${v.note}'.trim(),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontSize: 11, color: _kSub)),

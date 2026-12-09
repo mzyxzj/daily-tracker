@@ -16,6 +16,7 @@ import 'empire_page.dart';
 import 'culture_page.dart';
 import 'battery.dart';
 import 'active_routine.dart';
+import 'quick_entry.dart';
 import 'routine.dart';
 import 'routine_tool.dart';
 import 'culture_techtree.dart';
@@ -77,7 +78,7 @@ class AppDatabase {
     final dir = await getApplicationDocumentsDirectory();
     return openDatabase(
       p.join(dir.path, 'daily_tracker.db'),
-      version: 25,
+      version: 26,
       onCreate: (db, v) async {
         await db.execute('CREATE TABLE status_items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, type TEXT NOT NULL, allow_inherit INTEGER DEFAULT 1, sort_order INTEGER DEFAULT 0)');
         await db.execute('CREATE TABLE status_records (id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, date TEXT NOT NULL, value TEXT DEFAULT "", UNIQUE(item_id, date))');
@@ -109,6 +110,11 @@ class AppDatabase {
           // v24：工具也能标「什么电量才用」。routine_tools 补一列 min_tier，
           // 老工具一律按「累也行」——它们以前就是一直摆在那儿的。
           try { await ToolDb.ensureTables(db); } catch (_) {}
+        }
+        if (oldV.compareTo(26) == -1) {
+          // v26：事件可以有几个时段。routines 补 windows_json，
+          // 老数据留空就是原来那一段，行为不变。
+          try { await RoutineDb.ensureTables(db); } catch (_) {}
         }
         if (oldV.compareTo(25) == -1) {
           // v25：事件带来源，医疗的「治疗」搬进事件表。
@@ -468,13 +474,38 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   /// 例如「今日 · 战略聚焦」、 「医疗 · 急救」。
   String? _navArg;
 
-  /// 抽屉从右边开。首页标题行那个 ≡ 和右边缘的把手都走它。
+  /// 左边抽屉（从左边划出来）。右边不挂抽屉了：右滑推进一整页。
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
+
+  /// 右滑的累计位移。松手时超过阈值才开，避免和竖滑/点击抢。
+  double _swipeDx = 0;
 
   /// 抽屉里点一个模块。
   ///
   /// 不走底栏了，所以「切过去」这件事只在这里发生；深链（事件里的跳转工具）
   /// 走 [_onNavIntent]，那条路要多带一个 arg。
+  /// 右滑推进来的整页模块列表。选完把 tab 带回来。
+  Future<void> _openModules() async {
+    if (!mounted) return;
+    final tab = await Navigator.of(context).push<String>(
+      PageRouteBuilder<String>(
+        transitionDuration: const Duration(milliseconds: 230),
+        reverseTransitionDuration: const Duration(milliseconds: 190),
+        pageBuilder: (_, __, ___) =>
+            ModulesPage(db: widget.db, current: NavIntent.tabs[_idx]),
+        transitionsBuilder: (_, anim, __, child) {
+          final t = CurvedAnimation(parent: anim, curve: Curves.easeOutCubic);
+          return SlideTransition(
+            position: Tween(begin: const Offset(1, 0), end: Offset.zero)
+                .animate(t),
+            child: child,
+          );
+        },
+      ),
+    );
+    if (tab != null) _go(tab);
+  }
+
   void _go(String tab) {
     final i = NavIntent.tabs.indexOf(tab);
     if (i < 0) return;
@@ -552,9 +583,19 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     _clip = ClipboardIntakeWatcher(db: widget.db, onFound: _onShareFound);
     _clip!.start();
     _wireNative();
+    _wireQuick();
     navIntent.addListener(_onNavIntent);
     // 执行页的「去」要用它推子页。各模块页在这个文件里，只能反过来挂。
     openModulePeek = _openPeek;
+  }
+
+  /// 桌面长按「记一件家事」→ 直接落在家庭页，顶部那一行就在等着。
+  Future<void> _wireQuick() async {
+    QuickEntry.onOpen((who) {
+      if (mounted) _go(who.isEmpty ? NavIntent.kFamily : who);
+    });
+    final who = await QuickEntry.getInitial();
+    if (who.isNotEmpty && mounted) _go(who);
   }
 
   void _onNavIntent() {
@@ -742,7 +783,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
           CulturePage(
             db: activeDb,
             reloadToken: _cultureTick,
-            onOpenMenu: () => _scaffoldKey.currentState?.openEndDrawer(),
+            onOpenMenu: _openModules,
           ),
           TodayPage(db: activeDb, section: _navArg, intentTick: _navTick),
           SearchPage(db: activeDb, initialQuery: _navArg, intentTick: _navTick),
@@ -762,19 +803,23 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
           },
           child: Scaffold(
             key: _scaffoldKey,
-            // 八个模块收进抽屉。左右两边挂同一份——右手持机的人拇指在右，
-            // 左手持机的人在左，不该让人先记方向。
+            // 左边还留着抽屉（左手拇指顺手）。右边不再挂抽屉：
+            // 右滑是「整页推进来」，不是拉开一层半透明的。
             drawer: ModulesDrawer(
               db: activeDb,
               current: NavIntent.tabs[_idx],
               onPick: _go,
             ),
-            endDrawer: ModulesDrawer(
-              db: activeDb,
-              current: NavIntent.tabs[_idx],
-              onPick: _go,
-            ),
-            body: Stack(children: [
+            body: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onHorizontalDragStart: (_) => _swipeDx = 0,
+              onHorizontalDragUpdate: (d) => _swipeDx += d.delta.dx,
+              onHorizontalDragEnd: (d) {
+                final v = d.primaryVelocity ?? 0;
+                if (_swipeDx > 56 || v > 520) _openModules();
+                _swipeDx = 0;
+              },
+              child: Stack(children: [
               pages[_idx],
               if (_pending != null)
                 Positioned(
@@ -800,45 +845,14 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                   bottom: 8,
                   child: RoutineToolBar(db: activeDb),
                 ),
-              // 右边缘一个细把手。抽屉能划出来，但得让人先知道有这么个东西；
-              // 放在垂直居中——各页右上角都有自己的按钮，那里不能占。
-              //
-              // 「现在」页不放：那一页右上角就有 ≡，再贴一条把手显得脏。
-              if (_idx != 0)
-                Positioned(
-                  right: 0,
-                  top: 0,
-                  bottom: 0,
-                  child: Center(child: _drawerHandle()),
-                ),
-            ]),
+              ]),
+            ),
           ),
         );
       },
     );
   }
 
-  /// 右边缘的细把手。点一下开抽屉，也可以直接从边缘划。
-  Widget _drawerHandle() {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () => _scaffoldKey.currentState?.openEndDrawer(),
-      child: Container(
-        width: 18,
-        height: 62,
-        alignment: Alignment.centerRight,
-        child: Container(
-          width: 5,
-          height: 46,
-          decoration: BoxDecoration(
-            color: const Color(0xFF78716C).withOpacity(0.45),
-            borderRadius: const BorderRadius.horizontal(
-                left: Radius.circular(4), right: Radius.zero),
-          ),
-        ),
-      ),
-    );
-  }
 }
 
 class TodayPage extends StatefulWidget {

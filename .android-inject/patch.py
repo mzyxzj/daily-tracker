@@ -75,9 +75,29 @@ def main():
     write(strings, """<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="dt_clip_service_desc">复制抖音、B站等分享链接时，在屏幕上方问你要不要整理进「文化」。只读剪贴板里的链接，不看别的内容。</string>
+    <string name="dt_shortcut_family">记一件家事</string>
+    <string name="dt_shortcut_family_long">想到就记，回头再补步骤</string>
 </resources>
 """)
     print("wrote res/values/dt_strings.xml")
+
+    # 桌面长按图标的快捷方式。静态声明，不占运行时权限。
+    shortcuts = os.path.join(ROOT, "android/app/src/main/res/xml/shortcuts.xml")
+    write(shortcuts, """<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="family_idea"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/dt_shortcut_family"
+        android:shortcutLongLabel="@string/dt_shortcut_family_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="dailytracker://quick/family" />
+    </shortcut>
+</shortcuts>
+""")
+    print("wrote res/xml/shortcuts.xml")
 
     # ---- 固定签名 ----
     # 模板默认 release 用 debug keystore，而 CI 每次 runner 的 debug 都是新生成的，
@@ -264,6 +284,15 @@ def main():
         print("added ApkProvider")
 
 
+    if "@xml/shortcuts" not in mf:
+        meta = '            <meta-data\n                android:name="android.app.shortcuts"\n                android:resource="@xml/shortcuts" />\n'
+        idx = mf.find("</activity>")
+        if idx < 0:
+            fail("</activity> 没找到")
+        mf = mf[:idx] + meta + "        " + mf[idx:]
+        changed = True
+        print("added app shortcuts meta-data")
+
     if "android.intent.action.SEND" not in mf:
         send_filter = """            <intent-filter>
                 <action android:name="android.intent.action.SEND" />
@@ -285,7 +314,7 @@ def main():
 
     # 编译前自查：这几行缺一个就会在 build 时才炸。
     check = read(manifest)
-    for needle in (".ClipWatchService", "@xml/clip_service"):
+    for needle in (".ClipWatchService", "@xml/clip_service", "@xml/shortcuts"):
         if needle not in check:
             fail("manifest 缺少 " + needle)
     if not os.path.exists(res_xml):
