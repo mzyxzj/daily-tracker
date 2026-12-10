@@ -424,6 +424,11 @@ class MedicalDb {
         'cause TEXT PRIMARY KEY, '
         "note TEXT DEFAULT '', "
         'updated_at TEXT NOT NULL)');
+    // 归因的选项。以前是写死的六条，现在自己加、自己改、自己删。
+    await db.execute('CREATE TABLE IF NOT EXISTS medical_cause_presets ('
+        'name TEXT PRIMARY KEY, '
+        'sort_order INTEGER DEFAULT 0, '
+        'created_at TEXT NOT NULL)');
     await db.execute(
         'CREATE INDEX IF NOT EXISTS idx_med_logs_date ON medical_logs(date)');
     await db.execute(
@@ -440,6 +445,27 @@ class MedicalDb {
     } catch (_) {}
     await _cleanupPrevent(db);
     await seedBuiltins(db);
+    await _seedCausePresets(db);
+  }
+
+  /// 六条默认选项只在第一次落库。
+  ///
+  /// 和内置预案一样打标记：人删掉的那条不该因为重启又长回来。
+  static Future<void> _seedCausePresets(Database db) async {
+    try {
+      if (await _getState(db, 'medical_causes_seeded') == '1') return;
+      final have = await db.query('medical_cause_presets');
+      if (have.isEmpty) {
+        final now = DateTime.now().toIso8601String();
+        for (var i = 0; i < kMedicalCauses.length; i++) {
+          await db.insert(
+              'medical_cause_presets',
+              {'name': kMedicalCauses[i], 'sort_order': i, 'created_at': now},
+              conflictAlgorithm: ConflictAlgorithm.ignore);
+        }
+      }
+      await _setState(db, 'medical_causes_seeded', '1');
+    } catch (_) {}
   }
 
   /// 内置只种一次。`medical_seeded` 打过标记，删掉的不会因为重启又长回来。
@@ -579,6 +605,79 @@ class MedicalDb {
         conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
+  /// 归因选项。库还没建好（很老的库）时退回内置那六条，
+  /// 至少「急救后问你一句」这件事不会忽然空掉。
+  static Future<List<String>> causePresets(Database db) async {
+    try {
+      final rows = await db.query('medical_cause_presets',
+          orderBy: 'sort_order ASC, name ASC');
+      if (rows.isEmpty) return const [];
+      return rows.map((r) => '${r['name']}').toList();
+    } catch (_) {
+      return const [...kMedicalCauses];
+    }
+  }
+
+  static Future<bool> addCausePreset(Database db, String name) async {
+    final t = name.trim();
+    if (t.isEmpty) return false;
+    final dup = await db
+        .query('medical_cause_presets', where: 'name = ?', whereArgs: [t]);
+    if (dup.isNotEmpty) return false;
+    final rows = await db.rawQuery(
+        'SELECT COALESCE(MAX(sort_order), -1) AS m FROM medical_cause_presets');
+    final next = ((rows.first['m'] as num?)?.toInt() ?? -1) + 1;
+    await db.insert('medical_cause_presets', {
+      'name': t,
+      'sort_order': next,
+      'created_at': DateTime.now().toIso8601String(),
+    });
+    return true;
+  }
+
+  /// 改名要连历史一起改。
+  ///
+  /// 排行是按 `medical_events.note` 分组的：只改选项不改记录，同一种打穿方式
+  /// 会在排行里裂成新旧两行，次数还都被砍掉一半。
+  static Future<bool> renameCausePreset(
+      Database db, String from, String to) async {
+    final t = to.trim();
+    if (t.isEmpty || t == from) return false;
+    final rows = await db.query('medical_cause_presets',
+        where: 'name = ?', whereArgs: [from]);
+    if (rows.isEmpty) return false;
+    final sort = (rows.first['sort_order'] as num?)?.toInt() ?? 0;
+    final now = DateTime.now().toIso8601String();
+    // 改成一个已经存在的名字 = 合并：排序先让位，再删掉旧行。
+    await db.delete('medical_cause_presets', where: 'name = ?', whereArgs: [t]);
+    await db.insert('medical_cause_presets',
+        {'name': t, 'sort_order': sort, 'created_at': now});
+    await db
+        .delete('medical_cause_presets', where: 'name = ?', whereArgs: [from]);
+    await db.update('medical_events', {'note': t},
+        where: "kind = 'cause' AND note = ?", whereArgs: [from]);
+    final note = await db
+        .query('medical_causes', where: 'cause = ?', whereArgs: [from]);
+    if (note.isNotEmpty) {
+      await db.insert(
+          'medical_causes',
+          {
+            'cause': t,
+            'note': '${note.first['note'] ?? ''}',
+            'updated_at': now,
+          },
+          conflictAlgorithm: ConflictAlgorithm.replace);
+      await db.delete('medical_causes', where: 'cause = ?', whereArgs: [from]);
+    }
+    return true;
+  }
+
+  /// 删选项不是删记录。以前的打穿还发生过，排行里照旧算数，
+  /// 只是急救之后不再把它端到面前。
+  static Future<void> removeCausePreset(Database db, String name) async {
+    await db.delete('medical_cause_presets', where: 'name = ?', whereArgs: [name]);
+  }
+
   /// v22 一次性清理：预防页不再有「自己写的预案」。
   ///
   /// 用户自己加的原地删掉（他明确不要了）；内置三条只停用，
@@ -696,6 +795,8 @@ class MedicalPage extends StatefulWidget {
 class _MedicalPageState extends State<MedicalPage> {
   int _tab = 0; // 0 治疗 1 急救 2 预防
   List<MedicalCause> _causes = const [];
+  // 急救后那张单子上的选项，来自库，可以自己加、改名、删。
+  List<String> _presets = const [...kMedicalCauses];
   List<RoutineDef> _treats = const []; // 排好序的候选，一次只给一个
   Map<int, RoutineVersion> _versions = const {};
   Map<int, TreatStat> _treatStats = const {};
@@ -754,9 +855,11 @@ class _MedicalPageState extends State<MedicalPage> {
       final versions = await RoutineDb.loadVersions(db, events);
       List<MedicalCause> causes = const [];
       Map<int, TreatStat> tstats = const {};
+      var presets = const [...kMedicalCauses];
       try {
         causes = await MedicalDb.causes(db);
         tstats = await MedicalDb.treatStatsByRoutine(db);
+        presets = await MedicalDb.causePresets(db);
       } catch (_) {}
       // 治疗也是事件：来源是医疗、开着、没被删掉的那些。
       final treats = medicalRankTreatEvents(
@@ -768,6 +871,7 @@ class _MedicalPageState extends State<MedicalPage> {
         _plans = plans;
         _stats = stats;
         _causes = causes;
+        _presets = presets;
         _treatStats = tstats;
         _versions = versions;
         _treats = treats;
@@ -825,6 +929,7 @@ class _MedicalPageState extends State<MedicalPage> {
         padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
         child: MedicalCauseSheet(
           battery: _battery,
+          presets: _presets,
           onPick: (c) => Navigator.pop(ctx, c),
         ),
       ),
@@ -844,39 +949,21 @@ class _MedicalPageState extends State<MedicalPage> {
   }
 
   Future<void> _editCauseNote(MedicalCause c) async {
-    final ctrl = TextEditingController(text: c.note);
-    final ok = await showDialog<bool>(
+    final note = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(c.name, style: const TextStyle(fontSize: 15)),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          maxLines: 3,
-          style: const TextStyle(fontSize: 13),
-          decoration: const InputDecoration(
-            hintText: '下次它一出现，我先……',
-            isDense: true,
-            border: OutlineInputBorder(),
-          ),
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消', style: TextStyle(fontSize: 13))),
-          FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              style: FilledButton.styleFrom(backgroundColor: kMedAccent),
-              child: const Text('存下来', style: TextStyle(fontSize: 13))),
-        ],
+      builder: (_) => _TextPromptDialog(
+        title: c.name,
+        action: '存下来',
+        initial: c.note,
+        hint: '下次它一出现，我先……',
+        maxLines: 3,
       ),
     );
-    if (ok == true) {
-      await MedicalDb.saveCauseNote(widget.db, c.name, ctrl.text);
-      await _load();
-    }
-    ctrl.dispose();
+    if (note == null) return;
+    await MedicalDb.saveCauseNote(widget.db, c.name, note);
+    await _load();
   }
+
 
   Future _editPlan({String kind = 'prevent', Map? plan}) async {
     final titleCtrl = TextEditingController(text: '${plan?['title'] ?? ''}');
@@ -1165,6 +1252,7 @@ class _MedicalPageState extends State<MedicalPage> {
     }
   }
 
+
   // ---------- 预防 ----------
 
   // 这一页不再以「你写了什么」为主，而以「数据说你这几件事最伤人」为主。
@@ -1197,8 +1285,59 @@ class _MedicalPageState extends State<MedicalPage> {
           const SizedBox(height: 7),
           for (var i = 0; i < _causes.length; i++) _causeRow(_causes[i], i + 1),
         ],
+        const SizedBox(height: 10),
+        _presetEntry(),
       ],
     );
+  }
+
+  /// 「预设原因」那颗入口。
+  ///
+  /// 排行是数据，选项是配置。两者都长在这一页，但先给数据让位——
+  /// 排在下面一行，用完就滑走。
+  Widget _presetEntry() {
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: _openPresets,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: kMedLine),
+        ),
+        child: Row(children: [
+          const Icon(Icons.tune, size: 16, color: kMedSub),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('预设原因',
+                      style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: kMedInk)),
+                  const SizedBox(height: 2),
+                  Text(
+                    _presets.isEmpty
+                        ? '一条都没有了，急救后会直接让你写一句'
+                        : '${_presets.length} 条 · 急救后从这几条里选，可以自己改',
+                    style: const TextStyle(fontSize: 10.5, color: kMedSub),
+                  ),
+                ]),
+          ),
+          const Icon(Icons.chevron_right, size: 18, color: Color(0xFFCBD5E1)),
+        ]),
+      ),
+    );
+  }
+
+  Future<void> _openPresets() async {
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => CausePresetPage(db: widget.db),
+    ));
+    await _load();
   }
 
   Widget _causeEmpty() {
@@ -1984,20 +2123,310 @@ class _MedicalTreatTimerPageState extends State<MedicalTreatTimerPage> {
 
 /// 急救之后的那一问。一个格子点下去就结束，不做二次确认——
 /// 这个时刻的注意力撑不住第二屏。
+/// 一句文本的输入框。
+///
+/// 单独做成 StatefulWidget，是为了让 controller 跟着路由一起销毁：
+/// 在 `showDialog` 返回后立刻 dispose，退场动画还在用它，会报
+/// 「A TextEditingController was used after being disposed」。
+class _TextPromptDialog extends StatefulWidget {
+  final String title;
+  final String action;
+  final String initial;
+  final String hint;
+  final String? helper;
+  final int maxLines;
+  final int? maxLength;
+  const _TextPromptDialog({
+    required this.title,
+    required this.action,
+    this.initial = '',
+    this.hint = '',
+    this.helper,
+    this.maxLines = 1,
+    this.maxLength,
+  });
+  @override
+  State<_TextPromptDialog> createState() => _TextPromptDialogState();
+}
+
+class _TextPromptDialogState extends State<_TextPromptDialog> {
+  late final TextEditingController _ctrl =
+      TextEditingController(text: widget.initial);
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _done() => Navigator.pop(context, _ctrl.text.trim());
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(widget.title, style: const TextStyle(fontSize: 15)),
+      content: TextField(
+        controller: _ctrl,
+        autofocus: true,
+        maxLines: widget.maxLines,
+        maxLength: widget.maxLength,
+        style: const TextStyle(fontSize: 13),
+        decoration: InputDecoration(
+          hintText: widget.hint,
+          helperText: widget.helper,
+          isDense: true,
+          counterText: widget.maxLength == null ? null : '',
+          border: const OutlineInputBorder(),
+        ),
+        onSubmitted: (_) => _done(),
+      ),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消', style: TextStyle(fontSize: 13))),
+        FilledButton(
+            onPressed: _done,
+            style: FilledButton.styleFrom(backgroundColor: kMedAccent),
+            child: Text(widget.action, style: const TextStyle(fontSize: 13))),
+      ],
+    );
+  }
+}
+
+/// 归因选项的编辑页。
+///
+/// 急救走完之后那张「这次是被什么打穿的」，选项就是从这儿来的。
+/// 三件事：加一条、改个名字、删掉。删掉只影响「以后还问不问它」，
+/// 已经发生过的记录不动——那是事实，不是配置。
+class CausePresetPage extends StatefulWidget {
+  final Database db;
+  const CausePresetPage({super.key, required this.db});
+  @override
+  State<CausePresetPage> createState() => _CausePresetPageState();
+}
+
+class _CausePresetPageState extends State<CausePresetPage> {
+  List<String> _list = const [];
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final list = await MedicalDb.causePresets(widget.db);
+    if (!mounted) return;
+    setState(() {
+      _list = list;
+      _loading = false;
+    });
+  }
+
+  void _toast(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(text), duration: const Duration(seconds: 2)));
+  }
+
+  /// [from] 为空 = 加一条，否则是给这一条改名。
+  Future<void> _edit({String? from}) async {
+    final text = await showDialog<String>(
+      context: context,
+      builder: (_) => _TextPromptDialog(
+        title: from == null ? '加一条' : '改个名字',
+        action: from == null ? '加上' : '存下来',
+        initial: from ?? '',
+        hint: '一句话：被谁 / 做了什么',
+        helper: from == null ? null : '以前的记录会跟着改',
+        maxLength: 24,
+      ),
+    );
+    if (text == null || text.isEmpty) return;
+    final done = from == null
+        ? await MedicalDb.addCausePreset(widget.db, text)
+        : await MedicalDb.renameCausePreset(widget.db, from, text);
+    if (!done) _toast('「$text」已经有了');
+    await _load();
+  }
+
+  Future<void> _remove(String name) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('删掉这条选项？', style: TextStyle(fontSize: 15)),
+        content: Text(
+            '「$name」不再出现在急救之后那张单子上。\n'
+            '以前的记录还留着，排行照旧算它。',
+            style: const TextStyle(fontSize: 13, height: 1.6)),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消', style: TextStyle(fontSize: 13))),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              style: FilledButton.styleFrom(backgroundColor: kMedAccent),
+              child: const Text('删掉', style: TextStyle(fontSize: 13))),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await MedicalDb.removeCausePreset(widget.db, name);
+    await _load();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFFF7F8FA),
+      appBar: AppBar(
+        toolbarHeight: 50,
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.white,
+        elevation: 0,
+        iconTheme: const IconThemeData(color: kMedInk),
+        title: const Text('预设原因',
+            style: TextStyle(
+                fontSize: 16, fontWeight: FontWeight.w600, color: kMedInk)),
+        actions: [
+          TextButton(
+            onPressed: () => _edit(),
+            child: const Text('+ 加一条',
+                style: TextStyle(fontSize: 13, color: kMedAccent)),
+          ),
+          const SizedBox(width: 6),
+        ],
+      ),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : ListView(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 24),
+              children: [
+                const Text(
+                  '急救走完会问一句「这次是被什么打穿的」，选项就是这几条。\n'
+                  '改名字会连以前的记录一起改；删掉只是不再问你，记录还留着。',
+                  style: TextStyle(fontSize: 11, height: 1.7, color: kMedSub),
+                ),
+                const SizedBox(height: 10),
+                if (_list.isEmpty)
+                  _emptyCard()
+                else
+                  for (final c in _list) _row(c),
+                if (_list.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: () => _edit(),
+                      icon: const Icon(Icons.add, size: 16),
+                      label: const Text('加一条',
+                          style: TextStyle(fontSize: 12.5)),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: kMedAccent,
+                        side: BorderSide(
+                            color: kMedAccent.withOpacity(0.35)),
+                        padding: const EdgeInsets.symmetric(vertical: 11),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(11)),
+                      ),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 14),
+                const Text(
+                  '一条都没有也不影响用——急救之后会直接张开输入框，让你写一句。',
+                  style: TextStyle(fontSize: 10.5, height: 1.7, color: Color(0xFF94A3B8)),
+                ),
+              ],
+            ),
+    );
+  }
+
+  Widget _emptyCard() {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 16, 14, 16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: kMedLine),
+      ),
+      child: const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('一条选项都没有',
+            style: TextStyle(
+                fontSize: 13, fontWeight: FontWeight.w700, color: kMedInk)),
+        SizedBox(height: 5),
+        Text('加一条，比如「开会 / 连续说话」。',
+            style: TextStyle(fontSize: 11, height: 1.6, color: kMedSub)),
+      ]),
+    );
+  }
+
+  Widget _row(String name) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: kMedLine),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => _edit(from: name),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+          child: Row(children: [
+            Expanded(
+              child: Text(name,
+                  style: const TextStyle(
+                      fontSize: 13, fontWeight: FontWeight.w600, color: kMedInk)),
+            ),
+            Semantics(
+              label: '改名',
+              button: true,
+              child: IconButton(
+                onPressed: () => _edit(from: name),
+                icon: const Icon(Icons.edit_outlined, size: 17),
+                color: kMedSub,
+                visualDensity: VisualDensity.compact,
+              ),
+            ),
+            Semantics(
+              label: '删掉',
+              button: true,
+              child: IconButton(
+                onPressed: () => _remove(name),
+                icon: const Icon(Icons.delete_outline, size: 17),
+                color: const Color(0xFFB91C1C),
+                visualDensity: VisualDensity.compact,
+              ),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
 class MedicalCauseSheet extends StatefulWidget {
   final int battery;
   final ValueChanged<String> onPick;
+
+  /// 单子上的选项。库里的那几张，人自己改过就以库为准。
+  final List<String> presets;
   const MedicalCauseSheet({
     super.key,
     required this.battery,
     required this.onPick,
+    this.presets = kMedicalCauses,
   });
   @override
   State<MedicalCauseSheet> createState() => _MedicalCauseSheetState();
 }
 
 class _MedicalCauseSheetState extends State<MedicalCauseSheet> {
-  bool _other = false;
+  // 选项目录空了就没得选，直接张开那张输入框，别让人再点一次「其他」。
+  late bool _other = widget.presets.isEmpty;
   final _ctrl = TextEditingController();
 
   @override
@@ -2038,8 +2467,8 @@ class _MedicalCauseSheetState extends State<MedicalCauseSheet> {
                 style: const TextStyle(fontSize: 11.5, color: kMedSub)),
             const SizedBox(height: 12),
             Wrap(spacing: 8, runSpacing: 8, children: [
-              for (final c in kMedicalCauses) _chip(c),
-              _chip('其他…',
+              for (final c in widget.presets) _chip(c),
+              _chip(widget.presets.isEmpty ? '写一句' : '其他…',
                   dashed: true, onTap: () => setState(() => _other = !_other)),
             ]),
             if (_other) ...[

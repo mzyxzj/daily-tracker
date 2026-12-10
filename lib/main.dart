@@ -80,7 +80,7 @@ class AppDatabase {
     final dir = await getApplicationDocumentsDirectory();
     return openDatabase(
       p.join(dir.path, 'daily_tracker.db'),
-      version: 26,
+      version: 27,
       onCreate: (db, v) async {
         await db.execute('CREATE TABLE status_items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, type TEXT NOT NULL, allow_inherit INTEGER DEFAULT 1, sort_order INTEGER DEFAULT 0)');
         await db.execute('CREATE TABLE status_records (id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, date TEXT NOT NULL, value TEXT DEFAULT "", UNIQUE(item_id, date))');
@@ -117,6 +117,11 @@ class AppDatabase {
           // v26：事件可以有几个时段。routines 补 windows_json，
           // 老数据留空就是原来那一段，行为不变。
           try { await RoutineDb.ensureTables(db); } catch (_) {}
+        }
+        if (oldV.compareTo(27) == -1) {
+          // v27：归因的选项从写死的六条搬进 medical_cause_presets，
+          // 建表时顺手把原来那六条种进去，老的用法一点没变。
+          try { await MedicalDb.ensureTables(db); } catch (_) {}
         }
         if (oldV.compareTo(25) == -1) {
           // v25：事件带来源，医疗的「治疗」搬进事件表。

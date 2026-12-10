@@ -1,7 +1,7 @@
 name: daily_tracker
 description: 纯本地个人信息管理工具
 publish_to: 'none'
-version: 6.6.0+35
+version: 6.7.0+36
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
