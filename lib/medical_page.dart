@@ -442,7 +442,7 @@ class MedicalDb {
     await seedBuiltins(db);
   }
 
-  /// 内置只种一次；用户删掉的不再自动复活，可在菜单里「恢复内置」。
+  /// 内置只种一次；用户删掉的不再自动复活，只有治疗列表空了才给一颗「补回」。
   static Future<void> seedBuiltins(Database db) async {
     final seeded = await _getState(db, 'medical_seeded');
     if (seeded == '1') return;
@@ -1118,29 +1118,6 @@ class _MedicalPageState extends State<MedicalPage> {
           const Text('🩺 医疗',
               style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
         ]),
-        actions: [
-          PopupMenuButton<String>(
-            onSelected: (v) async {
-              if (v == 'restore') {
-                // 急救 / 预防还在 medical_plans；治疗已经搬进事件表，两边都要补。
-                final n = await MedicalDb.restoreBuiltins(widget.db);
-                final t = await RoutineDb.restoreDefaultTreats(widget.db);
-                await _load();
-                final total = n + t;
-                _toast(total == 0 ? '内置动作都在' : '已恢复 $total 条内置动作');
-              }
-              if (v == 'help') _showHelp();
-            },
-            itemBuilder: (_) => const [
-              PopupMenuItem(
-                  value: 'restore',
-                  child: Text('恢复内置动作', style: TextStyle(fontSize: 13))),
-              PopupMenuItem(
-                  value: 'help',
-                  child: Text('这一页怎么用', style: TextStyle(fontSize: 13))),
-            ],
-          ),
-        ],
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
@@ -1547,16 +1524,29 @@ class _MedicalPageState extends State<MedicalPage> {
                 borderRadius: BorderRadius.circular(14),
                 border: Border.all(color: kTreatLine),
               ),
-              child: const Column(children: [
-                Text('还没有恢复动作',
+              child: Column(children: [
+                const Text('还没有恢复动作',
                     style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w600,
                         color: kTreatInk)),
-                SizedBox(height: 6),
-                Text('新建一条，或从右上角菜单恢复内置的。',
+                const SizedBox(height: 6),
+                const Text('自己写一条，或者先把内置的那几条补回来。',
                     textAlign: TextAlign.center,
                     style: TextStyle(fontSize: 11.5, color: kTreatSub)),
+                const SizedBox(height: 4),
+                // 删光了才出现。平时不占地方，也就没有「菜单里还有一项」这种负担。
+                TextButton(
+                  onPressed: _restoreTreats,
+                  style: TextButton.styleFrom(
+                    foregroundColor: kTreatAccent,
+                    minimumSize: const Size(0, 34),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  child: const Text('补回内置的 8 条',
+                      style: TextStyle(
+                          fontSize: 12, fontWeight: FontWeight.w600)),
+                ),
               ]),
             )
           else
@@ -1574,7 +1564,14 @@ class _MedicalPageState extends State<MedicalPage> {
                   badge: i == 0 ? '推荐' : null,
                   onTap: () => _startTreat(_treats[i]),
                   onLongPress: () => _treatMenu(_treats[i]),
-                  trailing: _startPill(_treats[i]),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _startPill(_treats[i]),
+                      const SizedBox(width: 2),
+                      _moreBtn(_treats[i]),
+                    ],
+                  ),
                 ),
               ),
           const SizedBox(height: 6),
@@ -1646,6 +1643,39 @@ class _MedicalPageState extends State<MedicalPage> {
       ),
     ));
     if (ok == true) await _load();
+  }
+
+  /// 删除之后能把内置的那 8 条补回来。
+  ///
+  /// 只补缺的，不动自己加的；已经被「先不推」关掉的，一并重新打开——
+  /// 因为人是在「一条都没有」的空态里点的这颗按钮，意思就是「给我恢复原样」。
+  Future<void> _restoreTreats() async {
+    final n = await RoutineDb.restoreDefaultTreats(widget.db);
+    for (final t in RoutineDb.kDefaultTreatEvents) {
+      await widget.db.update('routines', {'enabled': 1},
+          where: 'domain = ? AND name = ?',
+          whereArgs: [kDomMedical, '${t['title']}']);
+    }
+    await _load();
+    if (mounted) _toast(n == 0 ? '内置的 8 条都在了' : '已补回 $n 条');
+  }
+
+  /// 行尾那颗 ⋯。长按也能出同一张单子，但那是个没人告诉你的手势；
+  /// 删除这种「不常用、但要用时必须找得到」的东西，得有个看得见的入口。
+  Widget _moreBtn(RoutineDef e) {
+    return Semantics(
+      label: '更多',
+      button: true,
+      child: GestureDetector(
+        onTap: () => _treatMenu(e),
+        behavior: HitTestBehavior.opaque,
+        child: SizedBox(
+          width: 26,
+          height: 32,
+          child: Icon(Icons.more_horiz, size: 17, color: kTreatSub),
+        ),
+      ),
+    );
   }
 
   /// 给 toast 用的：直接开排在最前的那一个。
@@ -1926,68 +1956,6 @@ class _MedicalPageState extends State<MedicalPage> {
     ));
   }
 
-  void _showHelp() {
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.transparent,
-      builder: (_) => Container(
-        decoration: const BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-        ),
-        child: SafeArea(
-          top: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
-            child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: const [
-                  Text('医疗这一栏在解决什么',
-                      style:
-                          TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
-                  SizedBox(height: 12),
-                  _MedHelpLine('治疗',
-                      '现在补一点。一次只给你一个动作，点开就计时，做完回一句「有没有好一点」。用得多的、真管用的，自己会排到前面。'),
-                  _MedHelpLine('急救',
-                      '已经崩了就别分析。全屏一步一步走，一次只看一条，不用做选择。走完会问你一句「这次是被什么打穿的」。'),
-                  _MedHelpLine(
-                      '预防', '不是提前写预案，是看排行。最近 30 天哪几件事最常把你打穿，就给那件事写一句「下次怎么拆」。'),
-                  SizedBox(height: 4),
-                  Text(
-                      '顶上的电量只有三档：够用 / 吃紧 / 见底，点一下就是一次记录，不用估百分比。'
-                      '\n选「见底」会直接把急救按钮顶出来。',
-                      style: TextStyle(
-                          fontSize: 11.5, height: 1.6, color: kMedSub)),
-                ]),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _MedHelpLine extends StatelessWidget {
-  final String title;
-  final String body;
-  const _MedHelpLine(this.title, this.body);
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 9),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(title,
-            style: const TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w700,
-                color: kMedAccent)),
-        const SizedBox(height: 2),
-        Text(body,
-            style:
-                const TextStyle(fontSize: 11.5, height: 1.6, color: kMedSub)),
-      ]),
-    );
-  }
 }
 
 // ==================== 治疗计时（全屏） ====================
