@@ -442,7 +442,7 @@ class MedicalDb {
     await seedBuiltins(db);
   }
 
-  /// 内置只种一次；用户删掉的不再自动复活，只有治疗列表空了才给一颗「补回」。
+  /// 内置只种一次。`medical_seeded` 打过标记，删掉的不会因为重启又长回来。
   static Future<void> seedBuiltins(Database db) async {
     final seeded = await _getState(db, 'medical_seeded');
     if (seeded == '1') return;
@@ -465,34 +465,6 @@ class MedicalDb {
       });
     }
     await _setState(db, 'medical_seeded', '1');
-  }
-
-  /// 恢复内置预案（不动用户自己加的）。
-  static Future<int> restoreBuiltins(Database db) async {
-    final now = DateTime.now().toIso8601String();
-    final existing = await db.query('medical_plans', where: 'builtin = 1');
-    final titles = existing.map((e) => '${e['title']}').toSet();
-    var added = 0;
-    for (var i = 0; i < kMedicalBuiltinPlans.length; i++) {
-      final p = kMedicalBuiltinPlans[i];
-      if (titles.contains('${p['title']}')) continue;
-      await db.insert('medical_plans', {
-        'kind': p['kind'],
-        'title': p['title'],
-        'trigger': p['trigger'] ?? '',
-        'steps': jsonEncode(p['steps'] ?? []),
-        'note': '',
-        'tier': p['tier'] ?? 0,
-        'minutes': p['minutes'] ?? 0,
-        'gain': p['gain'] ?? 0,
-        'sort_order': 100 + i,
-        'active': 1,
-        'builtin': 1,
-        'created_at': now,
-      });
-      added++;
-    }
-    return added;
   }
 
   static Future<int> addLog(Database db, int battery,
@@ -808,16 +780,6 @@ class _MedicalPageState extends State<MedicalPage> {
 
   List _byKind(String kind) => _plans.where((e) => e['kind'] == kind).toList();
 
-  Future _openWorstEmergency() async {
-    final list = _byKind('emergency');
-    if (list.isEmpty) return;
-    final picked = list.firstWhere(
-      (e) => ((e['tier'] as num?)?.toInt() ?? 0) == 4,
-      orElse: () => list.first,
-    );
-    _openEmergency(Map<String, dynamic>.from(picked as Map));
-  }
-
   // ---------- 急救 ----------
 
   Future _openEmergency(Map plan) async {
@@ -1093,15 +1055,9 @@ class _MedicalPageState extends State<MedicalPage> {
   Future _deletePlan(Map plan) async {
     final ok = await _confirm('删除这条预案？', '「${plan['title']}」会被移除，历史记录保留。');
     if (!ok) return;
-    final db = widget.db;
-    if ((plan['builtin'] as num?)?.toInt() == 1) {
-      // 内置的只停用，方便「恢复内置」找回
-      await db.update('medical_plans', {'active': 0},
-          where: 'id = ?', whereArgs: [plan['id']]);
-    } else {
-      await db
-          .delete('medical_plans', where: 'id = ?', whereArgs: [plan['id']]);
-    }
+    // 不再区分内置：没有「恢复」这条路了，留一行看不见的停用记录只是垃圾。
+    await widget.db
+        .delete('medical_plans', where: 'id = ?', whereArgs: [plan['id']]);
     _load();
   }
 
@@ -1132,15 +1088,15 @@ class _MedicalPageState extends State<MedicalPage> {
               backgroundColor: kMedAccent,
               onPressed: () {
                 if (_tab == 1) {
-                  _openWorstEmergency();
+                  _editPlan(kind: 'emergency');
                 } else {
                   _askCause(0);
                 }
               },
               icon: Icon(
-                  _tab == 1 ? Icons.emergency : Icons.add_comment_outlined,
+                  _tab == 1 ? Icons.add : Icons.add_comment_outlined,
                   size: 18),
-              label: Text(_tab == 1 ? '急救' : '补记一次',
+              label: Text(_tab == 1 ? '新建条目' : '补记一次',
                   style: const TextStyle(fontSize: 12.5)),
             ),
     );
@@ -1372,7 +1328,7 @@ class _MedicalPageState extends State<MedicalPage> {
               '血条 <15% 时红色那条会排在最前。',
         ),
         const SizedBox(height: 10),
-        if (sorted.isEmpty) _emptyCard('还没有急救预案', '点右下角「急救」新增一条'),
+        if (sorted.isEmpty) _emptyCard('还没有急救预案', '点右下角「新建条目」加一条'),
         for (final p in sorted) _emergencyCard(p),
       ],
     );
@@ -1524,29 +1480,16 @@ class _MedicalPageState extends State<MedicalPage> {
                 borderRadius: BorderRadius.circular(14),
                 border: Border.all(color: kTreatLine),
               ),
-              child: Column(children: [
-                const Text('还没有恢复动作',
+              child: const Column(children: [
+                Text('还没有恢复动作',
                     style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w600,
                         color: kTreatInk)),
-                const SizedBox(height: 6),
-                const Text('自己写一条，或者先把内置的那几条补回来。',
+                SizedBox(height: 6),
+                Text('新建一条，写一句怎么做就行。',
                     textAlign: TextAlign.center,
                     style: TextStyle(fontSize: 11.5, color: kTreatSub)),
-                const SizedBox(height: 4),
-                // 删光了才出现。平时不占地方，也就没有「菜单里还有一项」这种负担。
-                TextButton(
-                  onPressed: _restoreTreats,
-                  style: TextButton.styleFrom(
-                    foregroundColor: kTreatAccent,
-                    minimumSize: const Size(0, 34),
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                  ),
-                  child: const Text('补回内置的 8 条',
-                      style: TextStyle(
-                          fontSize: 12, fontWeight: FontWeight.w600)),
-                ),
               ]),
             )
           else
@@ -1562,16 +1505,10 @@ class _MedicalPageState extends State<MedicalPage> {
                   card: Colors.white,
                   line: kTreatLine,
                   badge: i == 0 ? '推荐' : null,
-                  onTap: () => _startTreat(_treats[i]),
-                  onLongPress: () => _treatMenu(_treats[i]),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      _startPill(_treats[i]),
-                      const SizedBox(width: 2),
-                      _moreBtn(_treats[i]),
-                    ],
-                  ),
+                  // 和文化事件一样：点一行进去改；删除在编辑页底下。
+                  // 行上只留这一页自己的动作——「开始」，不再挂第二个菜单。
+                  onTap: () => _openTreatEdit(_treats[i]),
+                  trailing: _startPill(_treats[i]),
                 ),
               ),
           const SizedBox(height: 6),
@@ -1645,37 +1582,17 @@ class _MedicalPageState extends State<MedicalPage> {
     if (ok == true) await _load();
   }
 
-  /// 删除之后能把内置的那 8 条补回来。
-  ///
-  /// 只补缺的，不动自己加的；已经被「先不推」关掉的，一并重新打开——
-  /// 因为人是在「一条都没有」的空态里点的这颗按钮，意思就是「给我恢复原样」。
-  Future<void> _restoreTreats() async {
-    final n = await RoutineDb.restoreDefaultTreats(widget.db);
-    for (final t in RoutineDb.kDefaultTreatEvents) {
-      await widget.db.update('routines', {'enabled': 1},
-          where: 'domain = ? AND name = ?',
-          whereArgs: [kDomMedical, '${t['title']}']);
-    }
-    await _load();
-    if (mounted) _toast(n == 0 ? '内置的 8 条都在了' : '已补回 $n 条');
-  }
-
-  /// 行尾那颗 ⋯。长按也能出同一张单子，但那是个没人告诉你的手势；
-  /// 删除这种「不常用、但要用时必须找得到」的东西，得有个看得见的入口。
-  Widget _moreBtn(RoutineDef e) {
-    return Semantics(
-      label: '更多',
-      button: true,
-      child: GestureDetector(
-        onTap: () => _treatMenu(e),
-        behavior: HitTestBehavior.opaque,
-        child: SizedBox(
-          width: 26,
-          height: 32,
-          child: Icon(Icons.more_horiz, size: 17, color: kTreatSub),
-        ),
+  /// 点一行 = 进编辑页，和文化事件同一条路。
+  /// 删掉、停用、改步骤都在那一页里，行上不再摆第二套菜单。
+  Future<void> _openTreatEdit(RoutineDef p) async {
+    final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(
+      builder: (_) => RoutineEditPage(
+        db: widget.db,
+        routine: p,
+        initialSteps: _versions[p.id]?.steps ?? const [],
       ),
-    );
+    ));
+    if (ok == true) await _load();
   }
 
   /// 给 toast 用的：直接开排在最前的那一个。
@@ -1751,77 +1668,6 @@ class _MedicalPageState extends State<MedicalPage> {
       ),
     );
     return r ?? 0;
-  }
-
-  /// 治疗卡的 ⋯：改事件 / 停用 / 删掉。
-  Future<void> _treatMenu(RoutineDef p) async {
-    final act = await showModalBottomSheet<String>(
-      context: context,
-      backgroundColor: Colors.transparent,
-      builder: (_) => Container(
-        decoration: const BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-        ),
-        child: SafeArea(
-          top: false,
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
-              child: Text(p.name,
-                  maxLines: 2,
-                  style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: kMedSub)),
-            ),
-            ListTile(
-              dense: true,
-              leading: const Icon(Icons.edit_outlined, size: 19),
-              title: const Text('编辑这条事件', style: TextStyle(fontSize: 13)),
-              onTap: () => Navigator.pop(context, 'edit'),
-            ),
-            ListTile(
-              dense: true,
-              leading: const Icon(Icons.visibility_off_outlined, size: 19),
-              title: const Text('先不推它', style: TextStyle(fontSize: 13)),
-              onTap: () => Navigator.pop(context, 'off'),
-            ),
-            ListTile(
-              dense: true,
-              leading: const Icon(Icons.delete_outline,
-                  size: 19, color: Color(0xFFDC2626)),
-              title: const Text('删除',
-                  style: TextStyle(fontSize: 13, color: Color(0xFFDC2626))),
-              onTap: () => Navigator.pop(context, 'delete'),
-            ),
-            const SizedBox(height: 8),
-          ]),
-        ),
-      ),
-    );
-    if (act == 'edit') {
-      final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(
-        builder: (_) => RoutineEditPage(
-          db: widget.db,
-          routine: p,
-          initialSteps: _versions[p.id]?.steps ?? const [],
-        ),
-      ));
-      if (ok == true) await _load();
-    }
-    if (act == 'off') {
-      await RoutineDb.setEnabled(widget.db, p.id, false);
-      await _load();
-      if (mounted) _toast('先不推它了，记录还在');
-    }
-    if (act == 'delete') {
-      final ok = await _confirm('删除这条治疗事件？', '「${p.name}」会被移除，历史记录保留。');
-      if (ok) {
-        await RoutineDb.remove(widget.db, p.id);
-        await _load();
-      }
-    }
   }
 
   Widget _tipCard(IconData icon, String title, String body) {

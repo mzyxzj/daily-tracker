@@ -805,66 +805,6 @@ class RoutineDb {
     return out;
   }
 
-  /// 把医学默认的那几条治疗补回事件表。只在用户删光了医疗事件之后手动用。
-  static const List<Map<String, Object>> kDefaultTreatEvents = [
-    {'title': '闭眼放空', 'minutes': 10, 'gain': 10},
-    {'title': '户外快走', 'minutes': 20, 'gain': 20},
-    {'title': '力量训练', 'minutes': 30, 'gain': 25},
-    {'title': '晒太阳', 'minutes': 15, 'gain': 12},
-    {'title': '冷水洗脸 / 冲个澡', 'minutes': 5, 'gain': 8},
-    {'title': '23:00 前上床', 'minutes': 30, 'gain': 30},
-    {'title': '和人聊 15 分钟（不谈工作）', 'minutes': 15, 'gain': 15},
-    {'title': '断网 30 分钟', 'minutes': 30, 'gain': 15},
-  ];
-
-  static Future<int> restoreDefaultTreats(Database db) async {
-    final have = await db.query('routines',
-        columns: ['name'], where: 'domain = ?', whereArgs: [kDomMedical]);
-    final names = have.map((e) => '${e['name'] ?? ''}').toSet();
-    final now = DateTime.now().toIso8601String();
-    var n = 0;
-    for (final t in kDefaultTreatEvents) {
-      final title = '${t['title']}';
-      if (names.contains(title)) continue;
-      final minutes = (t['minutes'] as num).toInt();
-      final id = await db.insert('routines', {
-        'name': title,
-        'kind': 'charge',
-        'icon': '🩹',
-        'window_start': 0,
-        'window_end': 0,
-        'weekdays': '',
-        'end_condition': '到点就停',
-        'min_energy': 0,
-        'quota_per_day': 3,
-        'mode': 'steps',
-        'open_package': '',
-        'open_app_name': '',
-        'open_url': '',
-        'material': '',
-        'domain': kDomMedical,
-        'gain': (t['gain'] as num).toInt(),
-        'minutes': minutes,
-        'sort_order': 2000 + n,
-        'active_version': 1,
-        'enabled': 1,
-        'quick_json': '[]',
-        'created_at': now,
-      });
-      await db.insert('routine_versions', {
-        'routine_id': id,
-        'version': 1,
-        'steps_json':
-            jsonEncode([RoutineStep(title, secs: minutes * 60).toJson()]),
-        'source': 'seed',
-        'note': '恢复内置治疗',
-        'created_at': now,
-      });
-      n++;
-    }
-    return n;
-  }
-
   /// 首次进来落四条种子事件。只在「一条都没有」的时候插，之后用户删了也不会复活。
   ///
   /// 迁移来的治疗事件不算——否则新装时先搬了 8 条医疗事件，
