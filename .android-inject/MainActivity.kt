@@ -20,10 +20,11 @@ import java.io.File
  *                                 / openSettings / openOverlaySettings / readClip
  *   daily_tracker/clip_events  -> 运行中收到分享或悬浮条带进来的链接时推给 Dart
  *
- * 进 App 的三种方式都收口到 consumeIntent：
+ * 进 App 的方式都收口到 consumeIntent：
  *   1. 系统分享面板选本 App（ACTION_SEND，text/plain）；
  *   2. 无障碍服务弹出的悬浮条点「整理」；
- *   3. 直接点开 http(s) 链接（ACTION_VIEW）。
+ *   3. 直接点开 http(s) 链接（ACTION_VIEW）；
+ *   4. 工具箱小窗里长按「改这一条」（带 dt_tool_id），落在工具库的编辑上。
  *
  * 还有一种特殊情况：悬浮条是「盲弹」的（系统不给服务读剪贴板），
  * 这时 Intent 只带 EXTRA_READ_CLIP=true，正文要等 App 真正拿到焦点后再读——
@@ -40,6 +41,8 @@ class MainActivity : FlutterActivity() {
     // 不占分享通道（那条会把文字当链接塞进文化素材），单独走一根线。
     private var quickChannel: MethodChannel? = null
     private var pendingQuick: String = ""
+    /// 冷启动时 Flutter 还没起来，先把「要改哪条工具」记着。
+    private var pendingToolId: Int = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -73,6 +76,14 @@ class MainActivity : FlutterActivity() {
 
     private fun consumeIntent(intent: Intent?) {
         if (intent == null) return
+        // 工具箱小窗里长按「改这一条」：先看这条，别让它被当成分享文本。
+        val toolId = intent.getIntExtra(EXTRA_TOOL_ID, 0)
+        if (toolId > 0) {
+            // 同一个 Intent 会被 onCreate / onNewIntent 各读一次，读走就清掉。
+            intent.removeExtra(EXTRA_TOOL_ID)
+            requestEditTool(toolId)
+            return
+        }
         // 自己喊自己：dailytracker://quick/family（桌面长按的快捷方式）。
         val d = intent.data
         if (intent.action == Intent.ACTION_VIEW && d != null && d.scheme == "dailytracker") {
@@ -115,6 +126,16 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    /// 把「改哪条工具」送给 Flutter。冷启动时先存着，起来后自己来取。
+    private fun requestEditTool(id: Int) {
+        val ch = quickChannel
+        if (ch == null) {
+            pendingToolId = id
+        } else {
+            ch.invokeMethod("editTool", mapOf("id" to id))
+        }
+    }
+
     private fun emit(text: String) {
         val t = text.trim()
         if (t.isEmpty() || t == lastHandled) return
@@ -149,6 +170,11 @@ class MainActivity : FlutterActivity() {
                 "getInitial" -> {
                     val t = pendingQuick
                     pendingQuick = ""
+                    result.success(t)
+                }
+                "getInitialEditTool" -> {
+                    val t = pendingToolId
+                    pendingToolId = 0
                     result.success(t)
                 }
                 else -> result.notImplemented()
@@ -416,5 +442,6 @@ class MainActivity : FlutterActivity() {
     companion object {
         const val EXTRA_TEXT = "dt_clip_text"
         const val EXTRA_READ_CLIP = "dt_read_clip"
+        const val EXTRA_TOOL_ID = "dt_tool_id"
     }
 }

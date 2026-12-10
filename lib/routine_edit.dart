@@ -303,8 +303,6 @@ class RoutineEditPage extends StatefulWidget {
 class _RoutineEditPageState extends State<RoutineEditPage> {
   late final TextEditingController _name;
   late final TextEditingController _end;
-  late final TextEditingController _pkg;
-  late final TextEditingController _url;
 
   late String _icon;
   late String _domain;
@@ -318,13 +316,11 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
   late Set<int> _days;
   late int _minEnergy;
   late int _quota;
-  late String _mode;
   late bool _material;
   late bool _enabled;
   late bool _quickOn;
   late List<RoutineStep> _steps;
   late List<RoutineStep> _quick;
-  late String _appName; // 选过的 App 名字；空＝还没选
   List<TimePreset> _presets = kDefaultTimePresets;
 
   List<RoutineVersion> _history = [];
@@ -338,9 +334,6 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
     final r = widget.routine;
     _name = TextEditingController(text: r?.name ?? '');
     _end = TextEditingController(text: r?.endCondition ?? '');
-    _pkg = TextEditingController(text: r?.openPackage ?? '');
-    _appName = r?.openAppName ?? '';
-    _url = TextEditingController(text: r?.openUrl ?? '');
     _icon = r?.icon ?? '🏋️';
     _domain = r?.domain ?? widget.initialDomain ?? kDomSelf;
     _kind = r?.kind ?? 'drain';
@@ -355,7 +348,6 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
     };
     _minEnergy = r?.minEnergy ?? 1;
     _quota = r?.quotaPerDay ?? 1;
-    _mode = r?.mode ?? 'steps';
     _material = r?.material == 'culture';
     _enabled = r?.enabled ?? true;
     _quick = List<RoutineStep>.from(r?.quickSteps ?? const []);
@@ -363,6 +355,13 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
     _steps = List<RoutineStep>.from(r == null
         ? widget.initialSteps
         : (widget.initialSteps.isEmpty ? const [] : widget.initialSteps));
+    // 老的「直接打开 App」事件：那个 App 现在就是第一步。
+    if (r != null && r.isOpen && r.openPackage.trim().isNotEmpty) {
+      _steps.insert(
+          0,
+          RoutineStep.openApp(r.openPackage,
+              name: r.openAppName, url: r.openUrl));
+    }
     if (r != null && _steps.isEmpty) _loadSteps();
     if (r != null) _loadHistory();
     _loadPresets();
@@ -386,8 +385,6 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
   void dispose() {
     _name.dispose();
     _end.dispose();
-    _pkg.dispose();
-    _url.dispose();
     super.dispose();
   }
 
@@ -396,8 +393,12 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
     if (r == null) return;
     final map = await RoutineDb.loadVersions(widget.db, [r]);
     if (!mounted) return;
-    setState(
-        () => _steps = List<RoutineStep>.from(map[r.id]?.steps ?? const []));
+    final list = List<RoutineStep>.from(map[r.id]?.steps ?? const []);
+    if (r.isOpen && r.openPackage.trim().isNotEmpty) {
+      list.insert(0,
+          RoutineStep.openApp(r.openPackage, name: r.openAppName, url: r.openUrl));
+    }
+    setState(() => _steps = list);
   }
 
   Future<void> _loadHistory() async {
@@ -564,21 +565,6 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
     ]);
   }
 
-  /// 从装了的 App 里挑一个：存包名，顺手记下名字给界面看。
-  Future<void> _pickApp() async {
-    final picked = await Navigator.of(context).push<InstalledApp>(
-      MaterialPageRoute(
-        builder: (_) => AppPickerPage(currentPackage: _pkg.text.trim()),
-      ),
-    );
-    if (picked == null || !mounted) return;
-    setState(() {
-      _pkg.text = picked.package;
-      // 手填包名时 name == package，界面上就别重复显示两行一样的
-      _appName = picked.name == picked.package ? '' : picked.name;
-    });
-  }
-
   void _snack(String s) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
@@ -599,11 +585,11 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
       _snack('先给它起个名字');
       return;
     }
-    if (_mode == 'steps' && _steps.isEmpty) {
-      _snack('至少写一步，不然它不知道让你干什么');
+    if (_steps.isEmpty) {
+      _snack('至少写一步：打开 App、或者「深蹲 15 个」都行');
       return;
     }
-    if (_mode == 'steps' && _end.text.trim().isEmpty) {
+    if (_end.text.trim().isEmpty) {
       _snack('写一句「做到哪算完」，这是它和刷手机的区别');
       return;
     }
@@ -620,10 +606,11 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
       endCondition: _end.text.trim(),
       minEnergy: _minEnergy,
       quotaPerDay: _quota,
-      mode: _mode,
-      openPackage: _pkg.text.trim(),
-      openAppName: _appName.trim(),
-      openUrl: _url.text.trim(),
+      // V6.9：不再有「整件事就是打开一个 App」这种模式。打开 App 是
+      // 步骤里的一步，老字段留空，读的人只有一个来源。
+      mode: 'steps',
+      openPackage: '',
+      openUrl: '',
       activeVersion: widget.routine?.activeVersion ?? 1,
       material: _material ? 'culture' : '',
       domain: _domain,
@@ -636,8 +623,8 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
       final res = await RoutineDb.save(
         widget.db,
         def: def,
-        steps: _mode == 'steps' ? _steps : const [],
-        quickSteps: _mode == 'steps' && _quickOn ? _quick : const [],
+        steps: _steps,
+        quickSteps: _quickOn ? _quick : const [],
       );
       if (!mounted) return;
       final messenger = ScaffoldMessenger.of(context);
@@ -921,11 +908,28 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
                 style: TextStyle(fontSize: 11, color: _kSub)),
             onTap: () => Navigator.pop(c, 'go'),
           ),
+          // V6.9：以前「直接打开 App」是整件事件的一种模式，现在它就是一步。
+          // 一个事件可以先打开游戏、再回来记一句，不用二选一。
+          ListTile(
+            leading: const Icon(Icons.phone_iphone, size: 19, color: _kAmber),
+            title: const Text('打开一个 App',
+                style: TextStyle(fontSize: 13.5, color: _kInk)),
+            subtitle: const Text('点开就走，玩够 / 用完回来点一下就算完成',
+                style: TextStyle(fontSize: 11, color: _kSub)),
+            onTap: () => Navigator.pop(c, 'app'),
+          ),
           const SizedBox(height: 8),
         ]),
       ),
     );
     if (how == null) return;
+
+    if (how == 'app') {
+      final made = await _appStepDialog();
+      if (made == null || !mounted) return;
+      setState(() => list.add(made));
+      return;
+    }
 
     RoutineStep? init;
     if (how == 'go') {
@@ -940,9 +944,137 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
 
   Future<void> _editStepAt(bool quick, int i) async {
     final list = quick ? _quick : _steps;
-    final s = await _stepDialog(init: list[i]);
+    final cur = list[i];
+    final s = cur.opensApp
+        ? await _appStepDialog(init: cur)
+        : await _stepDialog(init: cur);
     if (s == null) return;
     setState(() => list[i] = s);
+  }
+
+  /// 「打开某个 App」这一步。
+  ///
+  /// 不给它文字 / 时长 / 去处三个输入框：这一步只有两件事要定——打开谁、
+  /// 打不开时退到哪。多问一个「这一步叫什么」，人就得多想一次。
+  Future<RoutineStep?> _appStepDialog({RoutineStep? init}) async {
+    var pkg = init?.appPackage ?? '';
+    var name = init?.opensApp == true ? init!.appName : '';
+    final url = TextEditingController(text: init?.url ?? '');
+    final out = await showDialog<RoutineStep>(
+      context: context,
+      builder: (c) => StatefulBuilder(
+        builder: (c, setLocal) {
+          final chosen = pkg.trim().isNotEmpty;
+          return AlertDialog(
+            backgroundColor: _kCard,
+            title: Text(init == null ? '打开哪个 App' : '改这一步',
+                style: const TextStyle(fontSize: 15.5)),
+            content: SingleChildScrollView(
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                InkWell(
+                  onTap: () async {
+                    final picked = await Navigator.of(context)
+                        .push<InstalledApp>(MaterialPageRoute(
+                            builder: (_) =>
+                                AppPickerPage(currentPackage: pkg.trim())));
+                    if (picked == null) return;
+                    setLocal(() {
+                      pkg = picked.package;
+                      name = picked.name == picked.package ? '' : picked.name;
+                    });
+                  },
+                  borderRadius: BorderRadius.circular(12),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 13),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withOpacity(0.03),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                          color: chosen ? _kAmber.withOpacity(0.35) : _kLine),
+                    ),
+                    child: Row(children: [
+                      Icon(
+                          chosen
+                              ? Icons.check_circle_outline
+                              : Icons.apps_outlined,
+                          size: 17,
+                          color: chosen ? _kAmber : _kSub),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              chosen
+                                  ? (name.isEmpty ? pkg : name)
+                                  : '点这里挑一个',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                  fontSize: 13.5,
+                                  color: chosen ? _kInk : _kSub),
+                            ),
+                            if (chosen && name.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 2),
+                                child: Text(pkg.trim(),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                        fontSize: 10, color: Colors.white24)),
+                              ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(chosen ? '换一个 ›' : '选择 ›',
+                          style:
+                              const TextStyle(fontSize: 11.5, color: _kBlue)),
+                    ]),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: url,
+                  style: const TextStyle(fontSize: 12.5, color: _kInk),
+                  decoration: _dec('打不开 App 时退到的网页（可选）'),
+                ),
+                const SizedBox(height: 8),
+                const Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    '装了就打开 App，没装就开网页。从那边回来，点「这一步做完了」。',
+                    style: TextStyle(
+                        fontSize: 10.5, height: 1.6, color: Colors.white30),
+                  ),
+                ),
+              ]),
+            ),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(c),
+                  child: const Text('取消', style: TextStyle(color: _kSub))),
+              TextButton(
+                onPressed: () {
+                  if (pkg.trim().isEmpty) {
+                    Navigator.pop(c);
+                    return;
+                  }
+                  Navigator.pop(
+                      c,
+                      RoutineStep.openApp(pkg,
+                          name: name, url: url.text.trim()));
+                },
+                child: const Text('定了', style: TextStyle(color: _kBlue)),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    url.dispose();
+    return out;
   }
 
   void _moveStep(bool quick, int i, int d) {
@@ -979,16 +1111,30 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(list[i].text,
-                              style: const TextStyle(
-                                  fontSize: 13, height: 1.4, color: _kInk)),
+                          Row(children: [
+                            if (list[i].opensApp) ...[
+                              const Text('📱 ',
+                                  style: TextStyle(fontSize: 11.5)),
+                            ],
+                            Expanded(
+                              child: Text(list[i].text,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                      fontSize: 13,
+                                      height: 1.4,
+                                      color: _kInk)),
+                            ),
+                          ]),
                           if (list[i].detail.isNotEmpty ||
                               list[i].ref == 'culture' ||
                               list[i].hasGo) ...[
                             const SizedBox(height: 2),
                             Text(
                               [
-                                if (list[i].hasGo)
+                                if (list[i].opensApp)
+                                  '打开 App${list[i].url.trim().isEmpty ? '' : ' · 有退路网页'}'
+                                else if (list[i].hasGo)
                                   '去 ${list[i].goLabel.isNotEmpty ? list[i].goLabel : describeGo(list[i].go)}',
                                 if (list[i].detail.isNotEmpty) list[i].detail,
                                 if (list[i].ref == 'culture') '用素材库',
@@ -1367,138 +1513,37 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
             const SizedBox(height: 6),
           ]),
           _section('怎么执行', [
-            Row(children: [
-              _chip('按步骤做', _mode == 'steps', () {
-                setState(() => _mode = 'steps');
-              }),
-              const SizedBox(width: 6),
-              _chip('直接打开 App', _mode == 'open', () {
-                setState(() => _mode = 'open');
-              }, accent: _kAmber),
-            ]),
-            const SizedBox(height: 14),
-            if (_mode == 'open') ...[
-              _label('打开哪个 App'),
-              InkWell(
-                onTap: _pickApp,
-                borderRadius: BorderRadius.circular(12),
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withOpacity(0.03),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                        color: _pkg.text.trim().isEmpty
-                            ? _kLine
-                            : _kAmber.withOpacity(0.35)),
-                  ),
-                  child: Row(children: [
-                    Icon(
-                        _pkg.text.trim().isEmpty
-                            ? Icons.apps_outlined
-                            : Icons.check_circle_outline,
-                        size: 17,
-                        color: _pkg.text.trim().isEmpty ? _kSub : _kAmber),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            _appName.isNotEmpty
-                                ? _appName
-                                : (_pkg.text.trim().isEmpty
-                                    ? '点这里挑一个'
-                                    : _pkg.text.trim()),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                                fontSize: 13.5,
-                                color:
-                                    _pkg.text.trim().isEmpty ? _kSub : _kInk),
-                          ),
-                          if (_appName.isNotEmpty &&
-                              _pkg.text.trim().isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 2),
-                              child: Text(_pkg.text.trim(),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                      fontSize: 10, color: Colors.white24)),
-                            ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      _pkg.text.trim().isEmpty ? '选择 ›' : '换一个 ›',
-                      style: const TextStyle(fontSize: 11.5, color: _kBlue),
-                    ),
-                  ]),
-                ),
-              ),
-              if (_pkg.text.trim().isNotEmpty)
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TextButton(
-                    onPressed: () => setState(() {
-                      _pkg.clear();
-                      _appName = '';
-                    }),
-                    style: TextButton.styleFrom(
-                        padding: EdgeInsets.zero,
-                        minimumSize: const Size(0, 30),
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap),
-                    child: const Text('不用 App，只开网页',
-                        style: TextStyle(fontSize: 11, color: _kSub)),
-                  ),
-                ),
-              const SizedBox(height: 12),
-              _label('打不开 App 时退到网页（可选）'),
-              TextField(
-                controller: _url,
-                style: const TextStyle(fontSize: 12.5, color: _kInk),
-                decoration: _dec('https://…'),
-              ),
-              const SizedBox(height: 10),
-              const Text('点了「去打开」会先试包名，没装就开网页；玩完回来点一下就算完成。',
-                  style: TextStyle(
-                      fontSize: 10.5, height: 1.6, color: Colors.white30)),
-            ] else ...[
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                value: _material,
-                activeColor: _kGreen,
-                activeTrackColor: _kGreen.withOpacity(0.4),
-                onChanged: (v) => setState(() => _material = v),
-                title: const Text('用素材库今天那条',
-                    style: TextStyle(fontSize: 13, color: _kInk)),
-                subtitle: const Text('比如「早上·学习」，第一步会带出今天该看的那条',
-                    style: TextStyle(fontSize: 10.5, color: _kSub)),
-              ),
-              const SizedBox(height: 6),
-              _label('步骤'),
-              _stepsBlock(quick: false),
-              const Divider(height: 22, color: _kLine),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                value: _quickOn,
-                activeColor: _kGreen,
-                activeTrackColor: _kGreen.withOpacity(0.4),
-                onChanged: (v) => setState(() => _quickOn = v),
-                title: const Text('准备一个 2 分钟版',
-                    style: TextStyle(fontSize: 13, color: _kInk)),
-                subtitle: const Text('累到做不完时，用缩水版顶一下，别整天归零',
-                    style: TextStyle(fontSize: 10.5, color: _kSub)),
-              ),
-              if (_quickOn) ...[
-                const SizedBox(height: 4),
-                _stepsBlock(quick: true),
-              ],
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              value: _material,
+              activeColor: _kGreen,
+              activeTrackColor: _kGreen.withOpacity(0.4),
+              onChanged: (v) => setState(() => _material = v),
+              title: const Text('用素材库今天那条',
+                  style: TextStyle(fontSize: 13, color: _kInk)),
+              subtitle: const Text('比如「早上·学习」，第一步会带出今天该看的那条',
+                  style: TextStyle(fontSize: 10.5, color: _kSub)),
+            ),
+            const SizedBox(height: 6),
+            _label('步骤'),
+            _stepsBlock(quick: false),
+            const Divider(height: 22, color: _kLine),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              value: _quickOn,
+              activeColor: _kGreen,
+              activeTrackColor: _kGreen.withOpacity(0.4),
+              onChanged: (v) => setState(() => _quickOn = v),
+              title: const Text('准备一个 2 分钟版',
+                  style: TextStyle(fontSize: 13, color: _kInk)),
+              subtitle: const Text('累到做不完时，用缩水版顶一下，别整天归零',
+                  style: TextStyle(fontSize: 10.5, color: _kSub)),
+            ),
+            if (_quickOn) ...[
+              const SizedBox(height: 4),
+              _stepsBlock(quick: true),
             ],
           ]),
           if (!_isNew) _toolsSection(),

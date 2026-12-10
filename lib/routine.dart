@@ -99,12 +99,35 @@ class RoutineStep {
   /// 而人改了称呼之后，旧步骤也该保留当时那句话。
   final String goLabel;
 
+  /// 打开 App 失败时退到的网页。只有「打开 App」这一步会用。
+  ///
+  /// V6.9 之前这个字段在事件上（openUrl），「直接打开 App」和「按步骤做」
+  /// 是两套执行方式。合并之后它就跟着那一步走——一个事件里可以有好几步
+  /// 分别打开不同的 App，各带各的退路。
+  final String url;
+
+  /// 打开别的 App 的那一步，`go` 存成 `app:<包名>`。
+  ///
+  /// 不为一个动作单开一列：`go` 本来就是「这一步在哪儿做」，去别的 App
+  /// 也算去哪儿。老库不用迁，读出来就是一步。
+  static const String appPrefix = 'app:';
+
   const RoutineStep(this.text,
       {this.secs = 0,
       this.counts = 0,
       this.ref = '',
       this.go = '',
-      this.goLabel = ''});
+      this.goLabel = '',
+      this.url = ''});
+
+  /// 造一步「打开某个 App」。
+  factory RoutineStep.openApp(String pkg,
+      {String name = '', String url = ''}) {
+    final p = pkg.trim();
+    final n = name.trim().isEmpty ? p : name.trim();
+    return RoutineStep('打开 $n',
+        go: '$appPrefix$p', goLabel: n, url: url.trim());
+  }
 
   Map<String, dynamic> toJson() => {
         'text': text,
@@ -113,6 +136,7 @@ class RoutineStep {
         'ref': ref,
         'go': go,
         'goLabel': goLabel,
+        'url': url,
       };
 
   static RoutineStep fromJson(Map m) => RoutineStep(
@@ -122,10 +146,20 @@ class RoutineStep {
         ref: '${m['ref'] ?? ''}',
         go: '${m['go'] ?? ''}',
         goLabel: '${m['goLabel'] ?? ''}',
+        url: '${m['url'] ?? ''}',
       );
 
   /// 这一步要不要跳去别的模块做。
   bool get hasGo => go.trim().isNotEmpty;
+
+  /// 这一步是「打开另一个 App」，不是跳到 App 里的某个模块。
+  bool get opensApp => go.trim().startsWith(appPrefix);
+
+  String get appPackage =>
+      opensApp ? go.trim().substring(appPrefix.length) : '';
+
+  /// 界面上怎么喊这个 App。选了 App 就有名字，手填包名时退回包名。
+  String get appName => goLabel.trim().isNotEmpty ? goLabel.trim() : appPackage;
 
   String get detail => secs > 0 ? '$secs 秒' : (counts > 0 ? '$counts 个' : '');
 }

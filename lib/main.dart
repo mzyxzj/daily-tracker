@@ -34,6 +34,7 @@ import 'content_fetch.dart';
 import 'content_intake.dart';
 import 'native_clip.dart';
 import 'overlay_bubble.dart';
+import 'routine_tools.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -663,11 +664,47 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
 
   /// 桌面长按「记一件家事」→ 直接落在家庭页，顶部那一行就在等着。
   Future<void> _wireQuick() async {
-    QuickEntry.onOpen((who) {
-      if (mounted) _go(who.isEmpty ? NavIntent.kFamily : who);
-    });
+    QuickEntry.bind(
+      onOpen: (who) {
+        if (mounted) _go(who.isEmpty ? NavIntent.kFamily : who);
+      },
+      // 工具箱小窗里长按「改这一条」：带着 id 回来，直接进那一条的编辑页。
+      onEditTool: (id) {
+        if (mounted) _openToolEditor(id);
+      },
+    );
     final who = await QuickEntry.getInitial();
     if (who.isNotEmpty && mounted) _go(who);
+    final toolId = await QuickEntry.getInitialEditTool();
+    if (toolId > 0 && mounted) await _openToolEditor(toolId);
+  }
+
+  /// 从工具球的小窗回来改某一条。
+  ///
+  /// 只传了 id：routine 名和归属都现查一次。查不到就静默算了——
+  /// 人可能刚在别处把那条删了，弹个错只会更糊涂。
+  Future<void> _openToolEditor(int toolId) async {
+    try {
+      final rows = await widget.db.query('routine_tools',
+          columns: ['routine_id'],
+          where: 'id = ?',
+          whereArgs: [toolId],
+          limit: 1);
+      if (rows.isEmpty) return;
+      final rid = (rows.first['routine_id'] as num?)?.toInt() ?? 0;
+      if (rid <= 0) return;
+      final rr = await widget.db.query('routines',
+          columns: ['name'], where: 'id = ?', whereArgs: [rid], limit: 1);
+      if (rr.isEmpty || !mounted) return;
+      await Navigator.of(context, rootNavigator: true).push(MaterialPageRoute(
+        builder: (_) => RoutineToolsPage(
+          db: widget.db,
+          routineId: rid,
+          routineName: '${rr.first['name'] ?? ''}',
+          openToolId: toolId,
+        ),
+      ));
+    } catch (_) {}
   }
 
   void _onNavIntent() {

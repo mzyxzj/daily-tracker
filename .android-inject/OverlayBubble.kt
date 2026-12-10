@@ -18,7 +18,15 @@ package __PKG__
 //   - 单击那条边：球和小窗一起出来。
 //   - 窗里点一条：先看详情，详情底下才是「用浏览器打开 / 打开 App」，
 //     所以任何一次误触都不会把人弹走。
+//
+// V6.9：窗里的内容能改、能抄。
+//   - 长按一条：改这一条（回 App 的工具库里改）/ 复制这一条 / 从这条复制到另一条。
+//   - 区间复制：长按 →「复制一段」，再点结尾那条，中间几条一起进剪贴板。
+//     抄攻略、抄清单的时候，一条一条复制是最烦的那件事。
+//   - 文本能长按选中：窗子改成可聚焦，系统那套选择手柄才出得来。
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -35,6 +43,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -43,8 +52,10 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
 
 object OverlayBubble {
@@ -62,6 +73,8 @@ object OverlayBubble {
     private var panelWidth = 0
     private var panelMaxH = 0
     private var items: List<Array<String>> = emptyList()
+    /// 区间复制的起点。>= 0 表示正在挑结尾那一条。
+    private var pickFrom = -1
     private var title: String = ""
     private var ballAttached = false
 
@@ -103,9 +116,15 @@ object OverlayBubble {
         hide()
         app = a
         this.title = title.trim()
+        // 每条是 "id\u0001kind\u0001title\u0001target"。V6.8 存下的没有 id
+        // （3 段），读进来记 0：那几条改不了，但还能看、能抄。
         items = raw.mapNotNull {
             val p = it.split("\u0001")
-            if (p.size >= 3) p.toTypedArray() else null
+            when {
+                p.size >= 4 -> p.take(4).toTypedArray()
+                p.size == 3 -> arrayOf("0", p[0], p[1], p[2])
+                else -> null
+            }
         }
         val manager = a.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         wm = manager
@@ -144,6 +163,15 @@ object OverlayBubble {
         ballAttached = true
         return true
     }
+
+    private fun idOf(i: Int): Int =
+        items.getOrNull(i)?.getOrNull(0)?.toIntOrNull() ?: 0
+
+    private fun kindOf(i: Int): String = items.getOrNull(i)?.getOrNull(1) ?: ""
+
+    private fun labelOf(i: Int): String = items.getOrNull(i)?.getOrNull(2) ?: ""
+
+    private fun targetOf(i: Int): String = items.getOrNull(i)?.getOrNull(3) ?: ""
 
     /// 球的三种手势：拖 / 单击 / 双击。
     ///
@@ -334,9 +362,25 @@ object OverlayBubble {
         val manager = wm ?: return
         hidePanel()
 
+        pickFrom = -1
         val root = LinearLayout(a).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg(a)
+            // 可聚焦，长按文本才出得来系统那套选择手柄。
+            isFocusableInTouchMode = true
+            setOnKeyListener { _, keyCode, event ->
+                if (keyCode == KeyEvent.KEYCODE_BACK && event?.action == KeyEvent.ACTION_UP) {
+                    if (pickFrom >= 0) {
+                        pickFrom = -1
+                        fillList()
+                    } else {
+                        hidePanel()
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
         }
 
         val header = LinearLayout(a).apply {
@@ -383,9 +427,13 @@ object OverlayBubble {
             (h - dp(a, 40)).coerceAtLeast(dp(a, 60))
         )
 
+        // 不挂 FLAG_NOT_FOCUSABLE：窗口拿不到焦点，TextView 的选区手柄
+        // 就弹不出来，「选一段复制」也就成了句空话。
+        // FLAG_NOT_TOUCH_MODAL 仍在——点窗外面还是能操作后面的 App。
         val lpp = WindowManager.LayoutParams(
             pw, h, windowType(),
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -409,6 +457,7 @@ object OverlayBubble {
             panelContent = content
             panelTitle = tv
             fillList()
+            root.requestFocus()
         } catch (_: Exception) {
             panel = null
         }
@@ -418,11 +467,18 @@ object OverlayBubble {
         val a = app ?: return
         val content = panelContent ?: return
         content.removeAllViews()
-        panelTitle?.text = if (title.isEmpty()) "工具箱" else "工具箱 · $title"
+        if (pickFrom >= 0) {
+            panelTitle?.text = "从第 ${pickFrom + 1} 条复制到…"
+        } else {
+            panelTitle?.text = if (title.isEmpty()) "工具箱" else "工具箱 · $title"
+        }
 
         if (items.isEmpty()) {
             content.addView(noteText(a, "这件事还没有挂工具。回去在工具库里加一个。"))
             return
+        }
+        if (pickFrom >= 0) {
+            content.addView(noteText(a, "点结尾那一条，中间几条会一起进剪贴板。长按取消。"))
         }
         for (i in items.indices) {
             content.addView(rowView(a, i))
@@ -438,10 +494,9 @@ object OverlayBubble {
     }
 
     private fun rowView(a: Context, i: Int): View {
-        val it = items[i]
-        val kind = it.getOrNull(0) ?: ""
-        val label = it.getOrNull(1) ?: ""
-        val target = it.getOrNull(2) ?: ""
+        val kind = kindOf(i)
+        val label = labelOf(i)
+        val target = targetOf(i)
 
         val row = LinearLayout(a).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -475,7 +530,17 @@ object OverlayBubble {
             ellipsize = TextUtils.TruncateAt.END
         })
         row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        row.setOnClickListener { showDetail(i) }
+        // 挑区间的时候，点一条就是「到这儿」。
+        row.setOnClickListener { if (pickFrom >= 0) copyRange(pickFrom, i) else showDetail(i) }
+        row.setOnLongClickListener {
+            if (pickFrom >= 0) {
+                pickFrom = -1
+                fillList()
+            } else {
+                showRowMenu(i)
+            }
+            true
+        }
         return row
     }
 
@@ -514,26 +579,30 @@ object OverlayBubble {
     /// 详情。任何一条工具都先进这里——看清是什么，再决定要不要出去。
     private fun showDetail(i: Int) {
         val a = app ?: return
-        val it = items.getOrNull(i) ?: return
         val content = panelContent ?: return
-        val kind = it.getOrNull(0) ?: ""
-        val label = it.getOrNull(1) ?: ""
-        val target = it.getOrNull(2) ?: ""
+        if (i < 0 || i >= items.size) return
+        val kind = kindOf(i)
+        val label = labelOf(i)
+        val target = targetOf(i)
 
         content.removeAllViews()
         panelTitle?.text = label.ifBlank { "工具" }
 
-        val back = TextView(a).apply {
-            text = "‹  返回"
-            textSize = 11.5f
-            setTextColor(0xFF93C5FD.toInt())
-            setPadding(dp(a, 8), dp(a, 4), dp(a, 8), dp(a, 6))
-        }
-        back.setOnClickListener { fillList() }
-        content.addView(back)
+        content.addView(backRow(a) { fillList() })
 
         when (kind) {
-            "note" -> content.addView(noteText(a, target.ifBlank { "这条备注是空的。" }))
+            "note" -> {
+                // 可选中：长按拖出一段区间，系统菜单里就能复制。
+                content.addView(
+                    noteText(a, target.ifBlank { "这条备注是空的。" }, selectable = true)
+                )
+                content.addView(
+                    actionButton(a, "复制全文", primary = false) {
+                        copyToClipboard(target)
+                        toast("复制好了")
+                    }
+                )
+            }
             "image" -> {
                 val bm = loadBitmap(a, target, panelWidth - dp(a, 16))
                 if (bm == null) {
@@ -566,6 +635,14 @@ object OverlayBubble {
                         openItem(i)
                         if (kind == "go") hide() else hidePanel()
                     })
+                }
+                if (kind == "url") {
+                    content.addView(
+                        actionButton(a, "复制链接", primary = false) {
+                            copyToClipboard(target)
+                            toast("复制好了")
+                        }
+                    )
                 }
             }
         }
@@ -603,26 +680,166 @@ object OverlayBubble {
         }
     }
 
-    private fun noteText(a: Context, text: String): TextView {
+    private fun noteText(a: Context, text: String, selectable: Boolean = false): TextView {
         return TextView(a).apply {
-            this.text = text
+            setText(text)
             textSize = 12.5f
             setTextColor(0xFFE5E7EB.toInt())
             setLineSpacing(dp(a, 3).toFloat(), 1f)
             setPadding(dp(a, 8), dp(a, 6), dp(a, 8), dp(a, 8))
+            setTextIsSelectable(selectable)
         }
     }
 
-    private fun actionButton(a: Context, label: String, onClick: () -> Unit): View {
+    private fun backRow(a: Context, onClick: () -> Unit): View {
+        val back = TextView(a).apply {
+            text = "‹  返回"
+            textSize = 11.5f
+            setTextColor(0xFF93C5FD.toInt())
+            setPadding(dp(a, 8), dp(a, 4), dp(a, 8), dp(a, 6))
+        }
+        back.setOnClickListener { onClick() }
+        return back
+    }
+
+    /// 长按一条之后的那一屏。
+    ///
+    /// 不做真正的系统菜单：窗子只有 236dp 宽，往外弹一个 PopupMenu 会盖掉
+    /// 半个屏幕，还容易点错。就在这扇窗里换一屏，位置不动，人的眼睛不用找。
+    private fun showRowMenu(i: Int) {
+        val a = app ?: return
+        val content = panelContent ?: return
+        content.removeAllViews()
+        panelTitle?.text = "这一条"
+        content.addView(backRow(a) { fillList() })
+        content.addView(noteText(a, labelOf(i)))
+        if (idOf(i) > 0) {
+            content.addView(menuButton(a, "改这一条 · 回 App 里改") { openEditor(i) })
+        } else {
+            content.addView(noteText(a, "这条是旧版本存的，回工具库里能改。"))
+        }
+        content.addView(menuButton(a, "复制这一条") { copyRange(i, i) })
+        content.addView(menuButton(a, "复制一段 · 从这条到另一条") {
+            pickFrom = i
+            fillList()
+        })
+        fitPanel()
+    }
+
+    private fun menuButton(a: Context, label: String, onClick: () -> Unit): View {
+        val v = TextView(a).apply {
+            text = label
+            textSize = 12.5f
+            setTextColor(0xFFE5E7EB.toInt())
+            setPadding(dp(a, 10), dp(a, 11), dp(a, 10), dp(a, 11))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(a, 9).toFloat()
+                setColor(0x14FFFFFF)
+            }
+        }
+        v.setOnClickListener { onClick() }
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        lp.setMargins(dp(a, 8), dp(a, 3), dp(a, 8), dp(a, 3))
+        v.layoutParams = lp
+        return v
+    }
+
+    /// 把第 from 到 to 条（含两端）拼成一段文本放进剪贴板。
+    ///
+    /// 顺序按列表来，不按点击顺序——「从这条到那条」人心里就是一段。
+    private fun copyRange(from: Int, to: Int) {
+        if (items.isEmpty()) return
+        val lo = min(from, to).coerceAtLeast(0)
+        val hi = max(from, to).coerceAtMost(items.size - 1)
+        if (lo > hi) return
+        val sb = StringBuilder()
+        for (i in lo..hi) {
+            if (sb.isNotEmpty()) sb.append("\n\n")
+            val label = labelOf(i)
+            val body = bodyOf(i)
+            if (label.isNotEmpty()) sb.append(label)
+            if (body.isNotEmpty() && body != label) {
+                if (label.isNotEmpty()) sb.append("\n")
+                sb.append(body)
+            }
+        }
+        copyToClipboard(sb.toString())
+        pickFrom = -1
+        fillList()
+        toast(if (lo == hi) "复制好了" else "复制了 ${hi - lo + 1} 条")
+    }
+
+    private fun bodyOf(i: Int): String = when (kindOf(i)) {
+        "url", "note", "app" -> targetOf(i)
+        else -> ""
+    }
+
+    private fun copyToClipboard(text: String) {
+        val a = app ?: return
+        if (text.isEmpty()) return
+        try {
+            val cm = a.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("工具箱", text))
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun toast(msg: String) {
+        val a = app ?: return
+        try {
+            Toast.makeText(a, msg, Toast.LENGTH_SHORT).show()
+        } catch (_: Exception) {
+        }
+    }
+
+    /// 长按 →「改这一条」：回 App，落在这一条工具的编辑上。
+    ///
+    /// 不在这里做编辑表单——窗子就两百多 dp 宽，改个链接要来回滚。
+    /// 用一个 extra 告诉 MainActivity「打开哪条」，Flutter 那边直接进编辑页。
+    private fun openEditor(i: Int) {
+        val a = app ?: return
+        val id = idOf(i)
+        if (id <= 0) {
+            toast("这条是旧版存的，回工具库里改")
+            return
+        }
+        try {
+            val it = Intent(a, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                putExtra("dt_tool_id", id)
+            }
+            a.startActivity(it)
+            hide()
+        } catch (_: Exception) {
+            toast("没能回到 App，从桌面点开也一样")
+        }
+    }
+
+    private fun actionButton(
+        a: Context,
+        label: String,
+        primary: Boolean = true,
+        onClick: () -> Unit
+    ): View {
         val v = TextView(a).apply {
             text = label
             textSize = 12f
             gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
+            setTextColor(if (primary) Color.WHITE else 0xFFCBD5E1.toInt())
             setPadding(dp(a, 12), dp(a, 9), dp(a, 12), dp(a, 9))
             background = GradientDrawable().apply {
                 cornerRadius = dp(a, 9).toFloat()
-                setColor(0xFF3B82F6.toInt())
+                if (primary) {
+                    setColor(0xFF3B82F6.toInt())
+                } else {
+                    setColor(0x1AFFFFFF)
+                    setStroke(dp(a, 1), 0x33FFFFFF)
+                }
             }
         }
         v.setOnClickListener { onClick() }
@@ -680,6 +897,7 @@ object OverlayBubble {
         panelBody = null
         panelContent = null
         panelTitle = null
+        pickFrom = -1
     }
 
     fun hide() {
@@ -708,9 +926,9 @@ object OverlayBubble {
     }
 
     private fun openItem(i: Int) {
-        val it = items.getOrNull(i) ?: return
-        val kind = it.getOrNull(0) ?: ""
-        val target = it.getOrNull(2) ?: ""
+        if (i < 0 || i >= items.size) return
+        val kind = kindOf(i)
+        val target = targetOf(i)
         val a = app ?: return
         when (kind) {
             "url" -> try {

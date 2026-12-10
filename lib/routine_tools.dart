@@ -55,6 +55,10 @@ class RoutineToolsPage extends StatefulWidget {
   /// 那一行的意思就是「给这件事配个东西」，再让人自己点一下加号是白走一步。
   final bool autoAdd;
 
+  /// 从工具球的小窗长按「改这一条」进来：落地就把这条的编辑摊开。
+  /// 0 = 不是这个入口。
+  final int openToolId;
+
   const RoutineToolsPage({
     super.key,
     required this.db,
@@ -62,6 +66,7 @@ class RoutineToolsPage extends StatefulWidget {
     required this.routineName,
     this.now,
     this.autoAdd = false,
+    this.openToolId = 0,
   });
 
   @override
@@ -75,6 +80,8 @@ class _RoutineToolsPageState extends State<RoutineToolsPage> {
   /// 有没有「显示在其他应用上层」。没有的话，跳到外部 App 时球出不来。
   /// 默认 true（先不显示提示），查完再决定，避免每次进来闪一下红条。
   bool _overlayOk = true;
+  /// 从球上带进来的那条已经开过编辑了，别每刷新一次就再弹一遍。
+  bool _openToolDone = false;
 
   DateTime get _now => widget.now ?? DateTime.now();
 
@@ -103,9 +110,29 @@ class _RoutineToolsPageState extends State<RoutineToolsPage> {
         _tools = list;
         _loading = false;
       });
+      _openRequested(list);
     } catch (_) {
       if (mounted) setState(() => _loading = false);
     }
+  }
+
+  /// 小窗里长按「改这一条」——落地就是那一张编辑，不用再翻一遍列表。
+  void _openRequested(List<RoutineTool> list) {
+    final id = widget.openToolId;
+    if (id <= 0 || _openToolDone) return;
+    _openToolDone = true;
+    RoutineTool? hit;
+    for (final t in list) {
+      if (t.id == id) {
+        hit = t;
+        break;
+      }
+    }
+    final t = hit;
+    if (t == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _editTool(t);
+    });
   }
 
   Future<void> _refresh() async {

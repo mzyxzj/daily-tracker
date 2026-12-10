@@ -1027,6 +1027,33 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
     super.dispose();
   }
 
+  /// 走到「打开某个 App」这一步。
+  ///
+  /// 这和老的「整件事就是打开 App」是同一条路：先试包名、失败退网页、
+  /// 成功就把工具球挂到他眼前——只不过现在它只是脚本里的一步。
+  Future<void> _openStepApp(RoutineStep s) async {
+    final pkg = s.appPackage;
+    var ok = pkg.isNotEmpty && await AppNative.openApp(pkg);
+    final fallback = s.url.trim();
+    if (!ok && fallback.isNotEmpty) ok = await AppNative.openUrl(fallback);
+    if (!mounted) return;
+    if (!ok) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(
+              '打不开「${s.appName.isEmpty ? '这个 App' : s.appName}」，可能卸了或者包名变了。'),
+          duration: const Duration(seconds: 3)));
+      return;
+    }
+    setState(() => _openStarted = true);
+    await OverlayBubble.show(widget.routine.name, _tools);
+    activeRoutine.value = ActiveRoutine(
+      id: widget.routine.id,
+      name: widget.routine.name,
+      tools: _tools,
+      tier: _tier,
+    );
+  }
+
   Future<void> _openTarget() async {
     final r = widget.routine;
     var ok = false;
@@ -1114,6 +1141,7 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
 
   void _stepDone() {
     _done++;
+    _openStarted = false;
     if (_idx + 1 >= _steps.length) {
       setState(() => _finished = true);
     } else {
@@ -1123,6 +1151,7 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
 
   void _stepSkip() {
     _skipped++;
+    _openStarted = false;
     if (_idx + 1 >= _steps.length) {
       setState(() => _finished = true);
     } else {
@@ -1261,8 +1290,65 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
                     ]),
                   ),
                 ],
+                // 这一步就是去用某个 App：点开就走，回来点下面那条算完成。
+                if (s.opensApp) ...[
+                  const SizedBox(height: 18),
+                  Material(
+                    color: _kCard,
+                    borderRadius: BorderRadius.circular(12),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: () => _openStepApp(s),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+                        child: Row(children: [
+                          const Icon(Icons.open_in_new,
+                              size: 18, color: _kAmber),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    s.appName.isEmpty ? '这个 App' : s.appName,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w600,
+                                        color: _kInk),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    s.url.trim().isEmpty
+                                        ? '点开就走，回来点下面那条'
+                                        : '点开就走；没装就开网页',
+                                    style: const TextStyle(
+                                        fontSize: 10.5, color: _kSub),
+                                  ),
+                                ]),
+                          ),
+                          Text('去',
+                              style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: _kAmber)),
+                          const Icon(Icons.chevron_right,
+                              size: 17, color: _kSub),
+                        ]),
+                      ),
+                    ),
+                  ),
+                  if (_openStarted)
+                    const Padding(
+                      padding: EdgeInsets.only(top: 10),
+                      child: Text('已经送你去 App 了，回来点「做完了」就是',
+                          style:
+                              TextStyle(fontSize: 10.5, color: _kSub)),
+                    ),
+                ],
                 // 这一步要去别的模块做：只开那一小块，退回来还停在这一步。
-                if (s.hasGo) ...[
+                if (s.hasGo && !s.opensApp) ...[
                   const SizedBox(height: 18),
                   Material(
                     color: _kCard,
