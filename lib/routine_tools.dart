@@ -1089,7 +1089,10 @@ class _RoutineToolsPageState extends State<RoutineToolsPage> {
       child: InkWell(
         borderRadius: BorderRadius.circular(12),
         onTap: () => _use(t),
-        onLongPress: () => _menuFor(t),
+        // V6.9.1：长按就是「改一下」。
+        // 以前长按弹一张菜单，改东西还要再点一次；真要删 / 钉 / 搬运，
+        // 右边那颗 ⋯ 里有全套，不必占着长按这个最顺手的手势。
+        onLongPress: () => _editTool(t),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(12, 11, 4, 11),
           child: Row(children: [
@@ -1335,43 +1338,101 @@ class _ToolPickSheetState extends State<_ToolPickSheet> {
 // ==================== 文本 / 图片 ====================
 
 /// 只读看一段规划。执行页点进来，不让人误编辑。
-class ToolNoteReadPage extends StatelessWidget {
+/// 读一条笔记。
+///
+/// 复制在这里只做「节选」：整段抄走很少是想要的，想要的往往是其中一句——
+/// 一句口令、一串坐标、一行注意事项。所以正文可选中，按钮只复制选中的那一段。
+class ToolNoteReadPage extends StatefulWidget {
   final RoutineTool tool;
   final String routineName;
   const ToolNoteReadPage(
       {super.key, required this.tool, this.routineName = ''});
 
   @override
+  State<ToolNoteReadPage> createState() => _ToolNoteReadPageState();
+}
+
+class _ToolNoteReadPageState extends State<ToolNoteReadPage> {
+  /// 当前选区。
+  TextSelection _sel = const TextSelection.collapsed(offset: 0);
+
+  /// 最近一次真的选了一段。
+  ///
+  /// 点右上角那颗按钮会让正文失焦，有的机型会顺手把选区收掉；
+  /// 记一份，人刚拖出来的那段就不会白拖。
+  TextSelection _picked = const TextSelection.collapsed(offset: 0);
+
+  TextSelection get _range =>
+      (_sel.isValid && _sel.end > _sel.start) ? _sel : _picked;
+
+  bool get _hasRange => _range.end > _range.start;
+
+  Future<void> _copyPicked() async {
+    final body = widget.tool.target;
+    final a = _range.start.clamp(0, body.length);
+    final b = _range.end.clamp(a, body.length);
+    if (!_hasRange || b <= a) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('长按正文，拖出要复制的一段'),
+          duration: Duration(seconds: 2)));
+      return;
+    }
+    await Clipboard.setData(ClipboardData(text: body.substring(a, b)));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('复制了选中的 ${b - a} 个字'),
+        duration: const Duration(seconds: 1)));
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final n = _hasRange ? _range.end - _range.start : 0;
     return Scaffold(
       backgroundColor: _kBg,
       appBar: AppBar(
         backgroundColor: _kBg,
         elevation: 0,
-        title: Text(tool.title,
+        title: Text(widget.tool.title,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(fontSize: 14)),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.copy, size: 18),
-            tooltip: '复制全文',
-            onPressed: () async {
-              await Clipboard.setData(ClipboardData(text: tool.target));
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                    content: Text('复制好了'),
-                    duration: Duration(seconds: 1)));
-              }
-            },
+          TextButton(
+            onPressed: _copyPicked,
+            child: Text(
+              n > 0 ? '复制这段 $n 字' : '选一段复制',
+              style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: n > 0 ? FontWeight.w600 : FontWeight.w400,
+                  color: n > 0 ? _kGreen : _kSub),
+            ),
           ),
+          const SizedBox(width: 4),
         ],
       ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(22, 8, 22, 40),
-        child: SelectableText(
-          tool.target,
-          style: const TextStyle(fontSize: 13.5, height: 1.9, color: _kInk),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SelectableText(
+              widget.tool.target,
+              onSelectionChanged: (sel, cause) {
+                if (sel.start == _sel.start && sel.end == _sel.end) return;
+                setState(() {
+                  _sel = sel;
+                  if (sel.end > sel.start) _picked = sel;
+                });
+              },
+              style:
+                  const TextStyle(fontSize: 13.5, height: 1.9, color: _kInk),
+            ),
+            const Padding(
+              padding: EdgeInsets.only(top: 22),
+              child: Text('长按正文拖出一段，右上角就只复制这一段',
+                  style: TextStyle(fontSize: 10.5, color: Color(0xFF64748B))),
+            ),
+          ],
         ),
       ),
     );

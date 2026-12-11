@@ -24,6 +24,11 @@ package __PKG__
 //   - 区间复制：长按 →「复制一段」，再点结尾那条，中间几条一起进剪贴板。
 //     抄攻略、抄清单的时候，一条一条复制是最烦的那件事。
 //   - 文本能长按选中：窗子改成可聚焦，系统那套选择手柄才出得来。
+//
+// V6.9.1：复制改成「节选」。
+//   - 点开一条笔记，看到的是全文，不是一颗「复制全文」——整段抄走很少是
+//     想要的，想要的往往只是其中一句口令、一串坐标。
+//   - 长按正文拖出一段，下面那颗「复制选中的一段」只抄这一段。
 
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -592,16 +597,27 @@ object OverlayBubble {
 
         when (kind) {
             "note" -> {
-                // 可选中：长按拖出一段区间，系统菜单里就能复制。
-                content.addView(
-                    noteText(a, target.ifBlank { "这条备注是空的。" }, selectable = true)
-                )
-                content.addView(
-                    actionButton(a, "复制全文", primary = false) {
-                        copyToClipboard(target)
-                        toast("复制好了")
-                    }
-                )
+                val body = target.ifBlank { "这条备注是空的。" }
+                if (target.isBlank()) {
+                    content.addView(noteText(a, body))
+                } else {
+                    // 可选中：长按拖出一段，下面那颗只抄这一段。
+                    val tv = selectNote(a, body)
+                    content.addView(tv)
+                    content.addView(noteText(a, "长按正文拖出一段，再点下面这颗。"))
+                    content.addView(
+                        actionButton(a, "复制选中的一段", primary = false) {
+                            val from = tv.pickedFrom
+                            val to = tv.pickedTo
+                            if (from >= 0 && to > from && to <= body.length) {
+                                copyToClipboard(body.substring(from, to))
+                                toast("复制了 ${to - from} 个字")
+                            } else {
+                                toast("先长按正文，拖出要复制的一段")
+                            }
+                        }
+                    )
+                }
             }
             "image" -> {
                 val bm = loadBitmap(a, target, panelWidth - dp(a, 16))
@@ -688,6 +704,35 @@ object OverlayBubble {
             setLineSpacing(dp(a, 3).toFloat(), 1f)
             setPadding(dp(a, 8), dp(a, 6), dp(a, 8), dp(a, 8))
             setTextIsSelectable(selectable)
+        }
+    }
+
+    /// 可节选的正文。
+    ///
+    /// 选区在失焦（去点下面那颗按钮）时会被系统收掉，所以自己记住最后一次
+    /// 真的划出来的区间——人刚拖好的那段不能白拖。
+    private class SelectNote(a: Context) : TextView(a) {
+        var pickedFrom = -1
+        var pickedTo = -1
+
+        override fun onSelectionChanged(selStart: Int, selEnd: Int) {
+            super.onSelectionChanged(selStart, selEnd)
+            if (selStart >= 0 && selEnd > selStart) {
+                pickedFrom = selStart
+                pickedTo = selEnd
+            }
+        }
+    }
+
+    private fun selectNote(a: Context, text: String): SelectNote {
+        return SelectNote(a).apply {
+            setText(text)
+            textSize = 12.5f
+            setTextColor(0xFFE5E7EB.toInt())
+            setLineSpacing(dp(a, 3).toFloat(), 1f)
+            setPadding(dp(a, 8), dp(a, 6), dp(a, 8), dp(a, 8))
+            setTextIsSelectable(true)
+            isFocusableInTouchMode = true
         }
     }
 
