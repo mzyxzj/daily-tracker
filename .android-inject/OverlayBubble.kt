@@ -20,15 +20,16 @@ package __PKG__
 //     所以任何一次误触都不会把人弹走。
 //
 // V6.9：窗里的内容能改、能抄。
-//   - 长按一条：改这一条（回 App 的工具库里改）/ 复制这一条 / 从这条复制到另一条。
-//   - 区间复制：长按 →「复制一段」，再点结尾那条，中间几条一起进剪贴板。
-//     抄攻略、抄清单的时候，一条一条复制是最烦的那件事。
+//   - 区间复制：点开一条 →「从这条复制到另一条」→ 点结尾那条，
+//     中间几条一起进剪贴板。抄攻略、抄清单时，一条一条复制是最烦的。
 //   - 文本能长按选中：窗子改成可聚焦，系统那套选择手柄才出得来。
 //
-// V6.9.1：复制改成「节选」。
+// V6.9.1：复制改成「节选」，长按改成「直接改」。
 //   - 点开一条笔记，看到的是全文，不是一颗「复制全文」——整段抄走很少是
 //     想要的，想要的往往只是其中一句口令、一串坐标。
 //   - 长按正文拖出一段，下面那颗「复制选中的一段」只抄这一段。
+//   - 列表里长按一条：直接回 App 改那一条，不再弹菜单让人再点一次。
+//     要抄一段，就点开它，详情底下有「从这条复制到另一条」。
 
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -542,7 +543,10 @@ object OverlayBubble {
                 pickFrom = -1
                 fillList()
             } else {
-                showRowMenu(i)
+                // V6.9.1：长按就是「改一下」。
+                // 以前长按弹一张只有三个选项的菜单，改东西还要再点一次；
+                // 复制挪进详情页——那本来就是看清内容之后才做的事。
+                openEditor(i)
             }
             true
         }
@@ -662,6 +666,14 @@ object OverlayBubble {
                 }
             }
         }
+        // 复制一段：从这一条起，点结尾那条，中间一起进剪贴板。
+        // 放在详情里而不是长按菜单：抄东西是「看清了再抄」，不是随手一个手势。
+        if (kind != "image") {
+            content.addView(menuButton(a, "从这条复制到另一条") {
+                pickFrom = i
+                fillList()
+            })
+        }
         fitPanel()
     }
 
@@ -747,30 +759,7 @@ object OverlayBubble {
         return back
     }
 
-    /// 长按一条之后的那一屏。
-    ///
-    /// 不做真正的系统菜单：窗子只有 236dp 宽，往外弹一个 PopupMenu 会盖掉
-    /// 半个屏幕，还容易点错。就在这扇窗里换一屏，位置不动，人的眼睛不用找。
-    private fun showRowMenu(i: Int) {
-        val a = app ?: return
-        val content = panelContent ?: return
-        content.removeAllViews()
-        panelTitle?.text = "这一条"
-        content.addView(backRow(a) { fillList() })
-        content.addView(noteText(a, labelOf(i)))
-        if (idOf(i) > 0) {
-            content.addView(menuButton(a, "改这一条 · 回 App 里改") { openEditor(i) })
-        } else {
-            content.addView(noteText(a, "这条是旧版本存的，回工具库里能改。"))
-        }
-        content.addView(menuButton(a, "复制这一条") { copyRange(i, i) })
-        content.addView(menuButton(a, "复制一段 · 从这条到另一条") {
-            pickFrom = i
-            fillList()
-        })
-        fitPanel()
-    }
-
+    /// 详情页里那一列灰底按钮：复制、跳区间、回 App 改。
     private fun menuButton(a: Context, label: String, onClick: () -> Unit): View {
         val v = TextView(a).apply {
             text = label
