@@ -72,9 +72,23 @@ String describeGo(String go) {
   if (it == null) return '';
   final m = _modOf(it.tab);
   final name = m?.name ?? NavIntent.labelOf(it.tab);
-  final a = '${it.arg ?? ''}'.trim();
+  var a = '${it.arg ?? ''}'.trim();
+  if (it.tab == NavIntent.kToday) {
+    // 今日的 arg 可能是「y」或「y:focus」——开头带 y 表示昨天。
+    // 老数据 today:focus 没有前缀，仍然是今天。
+    var day = '';
+    if (a == 'y') {
+      day = '昨天';
+      a = '';
+    } else if (a.startsWith('y:')) {
+      day = '昨天';
+      a = a.substring(2);
+    }
+    if (a.isEmpty) return day.isEmpty ? name : '$name · $day';
+    final sec = _todaySections[a] ?? a;
+    return day.isEmpty ? '$name · $sec' : '$name · $day · $sec';
+  }
   if (a.isEmpty) return name;
-  if (it.tab == NavIntent.kToday) return '$name · ${_todaySections[a] ?? a}';
   if (it.tab == NavIntent.kMedical) return '$name · ${_medicalTabs[a] ?? a}';
   if (it.tab == NavIntent.kCulture) return '$name · ${_cultureParts[a] ?? a}';
   if (it.tab == NavIntent.kSearch) return '$name · $a';
@@ -112,6 +126,9 @@ class _PickSheet extends StatefulWidget {
 class _PickSheetState extends State<_PickSheet> {
   _Mod? _cur;
 
+  /// 今日那块选了「昨天」。默认今天；只在今日的二级页里有效。
+  bool _yesterday = false;
+
   /// 二级列表：家庭的人、文化的素材要查库，别的直接在内存里给。
   bool _loading = false;
   List<MapEntry<String, String>> _items = const [];
@@ -126,6 +143,7 @@ class _PickSheetState extends State<_PickSheet> {
   Future<void> _open(_Mod m) async {
     setState(() {
       _cur = m;
+      _yesterday = false;
       _items = const [];
       _loading = true;
     });
@@ -155,12 +173,20 @@ class _PickSheetState extends State<_PickSheet> {
   }
 
   void _take(_Mod m, String? arg, String? name) {
-    final label = (name == null || name.isEmpty) ? m.name : '${m.name} · $name';
+    var a = arg ?? '';
+    final parts = <String>[m.name];
+    if (m.tab == NavIntent.kToday && _yesterday) {
+      // 今天保持老编码（today:focus），昨天加前缀（today:y:focus），
+      // 这样旧版本的事件、旧工具里的 today:focus 不用动。
+      a = a.isEmpty ? 'y' : 'y:$a';
+      parts.add('昨天');
+    }
+    if (name != null && name.isNotEmpty) parts.add(name);
     Navigator.pop(
         context,
         ModuleTarget(
-          NavIntent(m.tab, (arg == null || arg.isEmpty) ? null : arg),
-          label,
+          NavIntent(m.tab, a.isEmpty ? null : a),
+          parts.join(' · '),
         ));
   }
 
@@ -186,10 +212,38 @@ class _PickSheetState extends State<_PickSheet> {
         if (back)
           TextButton(
             onPressed: () => _take(_cur!, null, null),
-            child: Text('就打开${_cur!.name}',
+            child: Text(
+                _cur!.tab == NavIntent.kToday && _yesterday
+                    ? '就打开昨天'
+                    : '就打开${_cur!.name}',
                 style: const TextStyle(fontSize: 11.5, color: _kBlue)),
           ),
       ]),
+    );
+  }
+
+  /// 今天 / 昨天。看昨天的今日页是常事：补昨晚没填的日程、回看昨天漏了什么。
+  Widget _dayChip(String label, bool y) {
+    final on = _yesterday == y;
+    return Material(
+      color: on ? _kBlue.withOpacity(0.16) : Colors.white.withOpacity(0.03),
+      borderRadius: BorderRadius.circular(9),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(9),
+        onTap: () => setState(() => _yesterday = y),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 9),
+          child: Center(
+            child: Text(
+              label,
+              style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: on ? FontWeight.w600 : FontWeight.w400,
+                  color: on ? _kBlue : _kSub),
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -346,6 +400,15 @@ class _PickSheetState extends State<_PickSheet> {
     }
     return Column(mainAxisSize: MainAxisSize.min, children: [
       _header('${m.name} · 哪一块', back: true),
+      if (m.tab == NavIntent.kToday)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+          child: Row(children: [
+            Expanded(child: _dayChip('今天', false)),
+            const SizedBox(width: 6),
+            Expanded(child: _dayChip('昨天', true)),
+          ]),
+        ),
       if (_loading)
         const Padding(
           padding: EdgeInsets.symmetric(vertical: 26),

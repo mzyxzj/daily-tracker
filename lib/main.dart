@@ -620,7 +620,24 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   Widget _peekPage(NavIntent it, Database db, int tick) {
     switch (it.tab) {
       case NavIntent.kToday:
-        return TodayPage(db: db, section: it.arg, intentTick: tick);
+        // today / today:focus 是今天（老编码）；
+        // today:y / today:y:focus 是昨天。
+        final raw = '${it.arg ?? ''}';
+        var offset = 0;
+        var sec = raw;
+        if (raw == 'y') {
+          offset = -1;
+          sec = '';
+        } else if (raw.startsWith('y:')) {
+          offset = -1;
+          sec = raw.substring(2);
+        }
+        return TodayPage(
+          db: db,
+          section: sec.isEmpty ? null : sec,
+          dayOffset: offset,
+          intentTick: tick,
+        );
       case NavIntent.kSearch:
         return SearchPage(db: db, initialQuery: it.arg, intentTick: tick);
       case NavIntent.kFamily:
@@ -973,12 +990,18 @@ class TodayPage extends StatefulWidget {
   /// 事件里挂「去今天的战略聚焦」，跳过来时只展开那一块，其余收起来——
   /// 一屏四块，不折叠的话跳过来还要自己找。
   final String? section;
+
+  /// 0 = 今天，-1 = 昨天。事件步骤里「去今日」可以指定看昨天，
+  /// 补昨晚没填的日程、回看漏了什么，都是从这一层进去。
+  final int dayOffset;
+
   final int intentTick;
 
   const TodayPage({
     super.key,
     required this.db,
     this.section,
+    this.dayOffset = 0,
     this.intentTick = 0,
   });
   @override
@@ -1004,9 +1027,16 @@ class _TodayPageState extends State<TodayPage> {
 
   String get _today => DateFormat('yyyy-MM-dd').format(DateTime.now());
 
+  String get _yesterday => DateFormat('yyyy-MM-dd')
+      .format(DateTime.now().subtract(const Duration(days: 1)));
+
   @override
   void initState() {
     super.initState();
+    if (widget.dayOffset != 0) {
+      _date = DateFormat('yyyy-MM-dd')
+          .format(DateTime.now().add(Duration(days: widget.dayOffset)));
+    }
     _focusSection(widget.section);
     _restoreTodayUiState();
   }
@@ -1015,6 +1045,10 @@ class _TodayPageState extends State<TodayPage> {
   void didUpdateWidget(covariant TodayPage old) {
     super.didUpdateWidget(old);
     if (old.intentTick != widget.intentTick) {
+      if (old.dayOffset != widget.dayOffset) {
+        _date = DateFormat('yyyy-MM-dd')
+            .format(DateTime.now().add(Duration(days: widget.dayOffset)));
+      }
       setState(() => _focusSection(widget.section));
       _saveTodayUiState();
     }
@@ -1752,7 +1786,12 @@ class _TodayPageState extends State<TodayPage> {
         toolbarHeight: 46,
         backgroundColor: Colors.white,
         surfaceTintColor: Colors.white,
-        title: Text(_date == _today ? '今天 · $_date' : _date, style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.bold)),
+        title: Text(
+            _date == _today
+                ? '今天 · $_date'
+                : (_date == _yesterday ? '昨天 · $_date' : _date),
+            style:
+                const TextStyle(fontSize: 16.5, fontWeight: FontWeight.bold)),
         actions: [
           TextButton.icon(
             onPressed: _importDailyDocx,
