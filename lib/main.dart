@@ -21,6 +21,7 @@ import 'routine.dart';
 import 'routine_tool.dart';
 import 'culture_techtree.dart';
 import 'medical_page.dart';
+import 'medical_recent.dart';
 import 'event_domain.dart';
 import 'modules_drawer.dart';
 import 'module_peek.dart';
@@ -1406,55 +1407,17 @@ class _TodayPageState extends State<TodayPage> {
   Future<String> _reflectExtra() async {
     final db = await AppDatabase.instance.database;
     final now = DateTime.now();
-    final today = DateFormat('yyyy-MM-dd').format(now);
-    final from = DateFormat('yyyy-MM-dd')
-        .format(now.subtract(const Duration(days: 7)));
     final buf = StringBuffer();
 
-    // ---- 医疗：这周被打穿几次、因为什么、什么管用 ----
+    // ---- 医疗：从明细重算，能分辨真实记录与 test / debug 数据 ----
+    //
+    // 以前这里直接 SELECT COUNT(*)：见底 30 次、急救 3 次、治疗 2 次。
+    // 那是二手汇总，混进一批调试记录也照样报出来。现在逐条读出来，
+    // 带关键字的 / 一分钟连记的标成疑似、不计入；剔了几条也说出来。
     try {
-      final ev = await db.rawQuery(
-          "SELECT kind, COUNT(*) c FROM medical_events "
-          "WHERE date >= ? AND date <= ? GROUP BY kind",
-          [from, today]);
-      var emergency = 0, treat = 0;
-      for (final r in ev) {
-        final c = (r['c'] as num?)?.toInt() ?? 0;
-        if (r['kind'] == 'emergency') emergency = c;
-        if (r['kind'] == 'treat') treat = c;
-      }
-      final causes = await db.rawQuery(
-          "SELECT note, COUNT(*) c FROM medical_events "
-          "WHERE kind = 'cause' AND date >= ? AND date <= ? "
-          "AND TRIM(COALESCE(note,'')) <> '' "
-          "GROUP BY note ORDER BY c DESC LIMIT 3",
-          [from, today]);
-      final causeText = causes
-          .map((r) => '${r['note']}（${r['c']} 次）')
-          .join('、');
-      final treats = await db.rawQuery(
-          "SELECT p.title t, COUNT(*) n, "
-          "SUM(CASE WHEN e.result = 1 THEN 1 ELSE 0 END) good "
-          "FROM medical_events e JOIN medical_plans p ON p.id = e.plan_id "
-          "WHERE e.kind = 'treat' AND e.date >= ? AND e.date <= ? "
-          "GROUP BY e.plan_id ORDER BY n DESC LIMIT 3",
-          [from, today]);
-      final treatText = treats
-          .map((r) =>
-              '${r['t']} ${r['n']} 次里 ${r['good'] ?? 0} 次说好一点')
-          .join('；');
-      final low = await db.rawQuery(
-          "SELECT COUNT(*) c FROM medical_logs "
-          "WHERE date >= ? AND date <= ? AND battery < 15",
-          [from, today]);
-      final lowN = (low.first['c'] as num?)?.toInt() ?? 0;
-
-      if (emergency + treat + lowN > 0 || causeText.isNotEmpty) {
-        buf.writeln('【近 7 天医疗】');
-        buf.writeln('- 跌到「见底」$lowN 次，进急救 $emergency 次，走治疗 $treat 次');
-        if (causeText.isNotEmpty) buf.writeln('- 最常见的原因：$causeText');
-        if (treatText.isNotEmpty) buf.writeln('- 治疗动作：$treatText');
-      }
+      final m = await loadMedicalRecent(db, now: now);
+      final text = buildMedicalRecentText(m);
+      if (text.isNotEmpty) buf.writeln(text);
     } catch (_) {}
 
     // ---- 事件：推了多少、做了多少、换掉多少 ----

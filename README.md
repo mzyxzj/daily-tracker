@@ -2,6 +2,20 @@
 
 本仓库只放源码（lib / pubspec / CI），Android 工程由 CI 里的 `flutter create` 生成。
 
+## 6.10.1 · 「近 7 天医疗」改读明细，能分辨 test / debug（Empire-V6.10.1）
+
+反思里给 DeepSeek 的医疗汇总，以前是直接 `SELECT COUNT(*)`：见底 30 次、
+急救 3 次、治疗 2 次。库里只要混进一批调试时写下的行，这 30 就会原样当成真的。
+
+- 新增 `medical_recent.dart`：把近 7 天 `medical_logs` / `medical_events` 逐条读出来。
+- 逐条判定可疑：备注或标题带 test / debug / mock / demo / sample / 测试 / 调试 /
+  假数据 / 占位，或同一分钟同一类记录连记 5 条以上。可疑行不计入计数。
+- 输出里说明剔了多少条，并附最近 20 条真实明细（电量、急救、原因、治疗结果），
+  让分析看得到证据，而不是只看一个数。
+- 治疗名两种来源都认：老的 `medical_plans.plan_id` 与 V6.6 起的 `routines`。
+
+> 无 DB 变更（27 不变）。动了 `main.dart` 的 `_reflectExtra`，新增 `medical_recent.dart`。
+
 ## 6.10.0 · 去今日可以选昨天（Empire-V6.10）
 
 「加一步 → 去某个模块做 → 今日」的二级页顶上加了一条：**今天 / 昨天**。
