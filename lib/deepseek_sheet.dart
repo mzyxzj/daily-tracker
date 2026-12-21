@@ -14,6 +14,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:sqflite/sqflite.dart';
 
+import 'deepseek_memory.dart';
 import 'deepseek_service.dart';
 
 const Color _ink = Color(0xFF0F172A);
@@ -194,6 +195,11 @@ class _DeepSeekSheetState extends State<DeepSeekSheet> {
 
   final List<_ChatMsg> _msgs = [];
   final List<Map<String, String>> _api = [];
+
+  /// 跨天的连续记忆：滚动摘要 + 未压缩的最近几轮。
+  /// 每 10 次对话（摘要算 1 次）自动压成一份新摘要，原文清空。
+  DeepSeekMemory _mem = DeepSeekMemory.empty;
+  bool _memoryCompressing = false;
   final List<_Preset> _presets = [];
   final Set<int> _openThink = <int>{};
   DeepSeekCall? _call;
@@ -307,7 +313,24 @@ class _DeepSeekSheetState extends State<DeepSeekSheet> {
     if (key.isEmpty) key = (cfg['apiKey'] ?? '').toString();
     _keyCtrl.text = key;
 
+    // 连续记忆：上次（哪怕是昨天）留下的滚动摘要和最近几轮原文。
+    // 打开面板就接上，历史只来自这一处。
+    try {
+      _mem = DeepSeekMemory.decode(await _getState('deepseek_memory'));
+    } catch (_) {
+      _mem = DeepSeekMemory.empty;
+    }
+    _api
+      ..clear()
+      ..addAll(_mem.toHistory());
+
     if (mounted) setState(() => _ready = true);
+  }
+
+  Future<void> _saveMemory() async {
+    try {
+      await _putState('deepseek_memory', jsonEncode(_mem.toJson()));
+    } catch (_) {}
   }
 
   Future<void> _save() async {
@@ -439,12 +462,19 @@ class _DeepSeekSheetState extends State<DeepSeekSheet> {
     final role = _roleCtrl.text.trim();
     final instr = _promptCtrl.text.trim();
     final base = role.isEmpty ? instr : '你是「$role」。$instr';
+    // 有连续记忆时，明确要求「对比着看」——不然历史只是白占上下文，
+    // 模型还是会把每天分析成同一篇东西。
+    final compare = _mem.hasMemory
+        ? '\n\n【连续分析】历史里带着此前的滚动记忆与最近对话。'
+            '请先与此前对比：哪些问题反复出现却一直没解决、哪些数字或行为真的变了；'
+            '不要照搬上次相同的结论，除非是为了说明这次的变化。'
+        : '';
     if (_jsonMode) {
-      return '$base\n\n【输出格式】严格输出 json 对象：'
+      return '$base$compare\n\n【输出格式】严格输出 json 对象：'
           '{"items":[{"title":"板块名","analysis":"具体分析"}]}，'
           '不要 Markdown 代码块，不要额外说明。';
     }
-    return '$base\n\n【排版】使用 Markdown：板块标题用 ###，要点用「- 」，关键判断加粗；'
+    return '$base$compare\n\n【排版】使用 Markdown：板块标题用 ###，要点用「- 」，关键判断加粗；'
         '单段不超过 4 句。';
   }
 
@@ -485,11 +515,13 @@ class _DeepSeekSheetState extends State<DeepSeekSheet> {
     setState(() => _msgs.add(msg));
     _scrollToEnd();
 
-    final history = _api.length > 16
-        ? List<Map<String, String>>.from(_api.sublist(_api.length - 16))
+    // 窗口最多 10 轮（20 条）+ 摘要 2 条；留一点余量。
+    final history = _api.length > 22
+        ? List<Map<String, String>>.from(_api.sublist(_api.length - 22))
         : List<Map<String, String>>.from(_api);
     final call = DeepSeekCall();
     _call = call;
+    var turnOk = false;
     try {
       await _save();
       final res = await call.run(
@@ -541,8 +573,20 @@ class _DeepSeekSheetState extends State<DeepSeekSheet> {
         if (text.isNotEmpty && !text.startsWith('⚠️')) {
           _api.add({'role': 'user', 'content': userPrompt});
           _api.add({'role': 'assistant', 'content': text});
+          turnOk = true;
         }
       });
+      if (turnOk) {
+        // 进连续记忆并立刻落库：面板关掉、App 杀进程，记忆也不丢。
+        _mem = _mem.addTurn(MemoryTurn(
+          userPrompt: userPrompt,
+          bubble: bubbleText,
+          answer: text,
+          date: widget.date,
+          isFinal: isFinal && text.isNotEmpty,
+        ));
+        await _saveMemory();
+      }
       _scrollToEnd();
     } on DeepSeekException catch (e) {
       if (!mounted) return;
@@ -564,14 +608,75 @@ class _DeepSeekSheetState extends State<DeepSeekSheet> {
       _call = null;
       if (mounted && _running) setState(() => _running = false);
     }
+    // 正常完成才整理：失败 / 取消不动记忆。
+    if (turnOk && mounted) await _maybeSummarize();
+  }
+
+  /// 窗口凑满 10 次（滚动摘要算 1 次）就把这一窗压成新摘要。
+  ///
+  /// 压缩期间占住 _running 的样子：按钮禁用，新对话等摘要写完再进来，
+  /// 不然刚压缩完的摘要会漏掉正好挤进来的那一轮。
+  Future<void> _maybeSummarize() async {
+    if (_memoryCompressing || !_mem.needsSummary) return;
+    if (_keyCtrl.text.trim().isEmpty) return;
+    setState(() {
+      _memoryCompressing = true;
+      _status = '正在整理连续记忆（${_mem.count}/${kMemoryWindow}）…';
+    });
+    final input = _mem.buildSummaryInput();
+    final call = DeepSeekCall();
+    _call = call;
+    try {
+      await _save();
+      final res = await call.run(
+        config: DeepSeekConfig(
+          apiKey: _keyCtrl.text.trim(),
+          model: _model,
+          // 总结是整理不是推理：关掉思考，省钱也快。
+          effort: 'disabled',
+          jsonMode: false,
+        ),
+        systemPrompt: DeepSeekMemory.summarySystemPrompt,
+        userPrompt: input,
+        stream: false,
+        timeout: const Duration(seconds: 90),
+      );
+      final text = res.content.trim();
+      if (!mounted || call.cancelled) return;
+      if (text.isEmpty || text.startsWith('⚠️')) {
+        setState(() => _status = '记忆整理没成功，下次对话后再试');
+        return;
+      }
+      _mem = _mem.applySummary(text);
+      _api
+        ..clear()
+        ..addAll(_mem.toHistory());
+      await _saveMemory();
+      if (mounted) {
+        setState(() {
+          _status = '连续记忆已压成摘要（第 ${_mem.summaries} 次），接着再聊 '
+              '${kMemoryWindow - 1} 次再整理';
+        });
+      }
+    } catch (_) {
+      // 原文留着，下一次成功对话后再试；窗口有兜底上限，不会无限长。
+      if (mounted) setState(() => _status = '记忆整理没成功，下次对话后再试');
+    } finally {
+      _call = null;
+      if (mounted) setState(() => _memoryCompressing = false);
+    }
   }
 
   void _start() {
-    if (_msgs.isNotEmpty && !_running) {
-      // 已经有对话：重开一轮前先确认，避免误触覆盖上下文
+    if (_running || _memoryCompressing) return;
+    if (_msgs.isNotEmpty) {
+      // 重开一轮只清界面上的气泡；连续记忆不清——
+      // 要的就是「这次跟上次比」，每次从零开始又会分析出同一篇。
       _msgs.clear();
-      _api.clear();
       _openThink.clear();
+      _api
+        ..clear()
+        ..addAll(_mem.toHistory());
     }
     _runTurn(
       userPrompt: _firstPayload(),
@@ -581,7 +686,7 @@ class _DeepSeekSheetState extends State<DeepSeekSheet> {
 
   void _followUp([String? preset]) {
     final text = (preset ?? _inputCtrl.text).trim();
-    if (text.isEmpty || _running) return;
+    if (text.isEmpty || _running || _memoryCompressing) return;
     _inputCtrl.clear();
     _runTurn(
       userPrompt: '【追问】$text\n\n请只回答这一点，不要重复前面的内容，给具体做法或判断标准。',
@@ -590,7 +695,7 @@ class _DeepSeekSheetState extends State<DeepSeekSheet> {
   }
 
   void _composeFinal() {
-    if (_running) return;
+    if (_running || _memoryCompressing) return;
     final hasAssistant =
         _msgs.any((m) => m.role == 'assistant' && m.content.trim().isNotEmpty);
     if (!hasAssistant) {
@@ -1431,6 +1536,18 @@ class _DeepSeekSheetState extends State<DeepSeekSheet> {
                   _chip(Icons.flag_outlined, '战略聚焦 ${widget.focusRows.length}'),
                   const SizedBox(width: 6),
                   _chip(Icons.bolt_outlined, '已突破 $_focusDone'),
+                  const SizedBox(width: 6),
+                  // 连续记忆：点开看滚动摘要 / 清空。次数把摘要算作 1 次。
+                  GestureDetector(
+                    onTap: _showMemory,
+                    behavior: HitTestBehavior.opaque,
+                    child: _chip(
+                      Icons.history,
+                      _mem.hasMemory
+                          ? '连续记忆 ${_mem.count}/$kMemoryWindow'
+                          : '连续记忆 空',
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -1462,6 +1579,58 @@ class _DeepSeekSheetState extends State<DeepSeekSheet> {
           Icon(icon, size: 11, color: _sub),
           const SizedBox(width: 4),
           Text(text, style: const TextStyle(fontSize: 10.5, color: _sub)),
+        ],
+      ),
+    );
+  }
+
+  /// 看 / 清连续记忆。摘要本身算一次对话，所以窗口满 10 次会自动压缩。
+  void _showMemory() {
+    final s = _mem.summary.trim();
+    final body = StringBuffer();
+    if (s.isEmpty) {
+      body.writeln('还没有滚动摘要。');
+    } else {
+      body.writeln(s);
+      body.writeln();
+    }
+    body.writeln('——');
+    body.writeln('窗口内对话：${_mem.count}/$kMemoryWindow 次（滚动摘要算 1 次）');
+    body.writeln('未压缩的对话：${_mem.turns.length} 轮');
+    body.writeln('累计对话 ${_mem.total} 次 · 已总结 ${_mem.summaries} 次');
+    body.writeln('每凑满 $kMemoryWindow 次自动整理成新摘要，之前的对话清空。');
+    showDialog(
+      context: context,
+      builder: (dctx) => AlertDialog(
+        title: const Text('连续分析记忆'),
+        content: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(dctx).size.height * 0.55,
+          ),
+          child: SingleChildScrollView(
+            child: SelectableText(body.toString().trim(),
+                style: const TextStyle(fontSize: 12, height: 1.6)),
+          ),
+        ),
+        actions: [
+          if (_mem.hasMemory)
+            TextButton(
+              onPressed: () async {
+                Navigator.pop(dctx);
+                setState(() {
+                  _mem = DeepSeekMemory.empty;
+                  _api.clear();
+                  _status = '连续记忆已清空';
+                });
+                await _saveMemory();
+              },
+              child: const Text('清空记忆',
+                  style: TextStyle(color: Color(0xFFDC2626))),
+            ),
+          TextButton(
+            onPressed: () => Navigator.pop(dctx),
+            child: const Text('关闭'),
+          ),
         ],
       ),
     );
@@ -1551,6 +1720,17 @@ class _DeepSeekSheetState extends State<DeepSeekSheet> {
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 11.5, height: 1.6, color: _sub),
             ),
+            if (_mem.hasMemory)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  '已接上连续记忆：'
+                  '${_mem.summary.trim().isEmpty ? '' : '滚动摘要 + '}'
+                  '最近 ${_mem.turns.length} 轮，会与之前对比着看',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 10.5, color: _accent),
+                ),
+              ),
             const SizedBox(height: 18),
             SizedBox(
               height: 42,
@@ -1561,7 +1741,7 @@ class _DeepSeekSheetState extends State<DeepSeekSheet> {
                   shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(21)),
                 ),
-                onPressed: _running ? null : _start,
+                onPressed: _running || _memoryCompressing ? null : _start,
                 icon: const Icon(Icons.play_arrow_rounded, size: 18),
                 label: const Text('开始分析',
                     style:
@@ -1749,7 +1929,7 @@ class _DeepSeekSheetState extends State<DeepSeekSheet> {
           visualDensity: VisualDensity.compact,
           backgroundColor: const Color(0xFFF8FAFC),
           side: const BorderSide(color: _line),
-          onPressed: _running ? null : () => _followUp(presets[i]),
+          onPressed: _running || _memoryCompressing ? null : () => _followUp(presets[i]),
         ),
       ),
     );
@@ -1884,7 +2064,7 @@ class _DeepSeekSheetState extends State<DeepSeekSheet> {
                       shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(10)),
                     ),
-                    onPressed: _running || _msgs.isEmpty ? null : _composeFinal,
+                    onPressed: _running || _memoryCompressing || _msgs.isEmpty ? null : _composeFinal,
                     icon: const Icon(Icons.auto_fix_high, size: 15),
                     label: const Text('最终结论',
                         maxLines: 1,
