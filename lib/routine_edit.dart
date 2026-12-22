@@ -7,11 +7,13 @@
 //   - 首页的「今天完成 N 件」后面，终于有地方看这一周到底跑成什么样。
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:sqflite/sqflite.dart';
 
 import 'app_picker.dart';
 import 'app_update.dart';
 import 'event_domain.dart';
+import 'event_icons.dart';
 import 'event_tile.dart';
 import 'module_pick.dart';
 import 'routine.dart';
@@ -27,8 +29,6 @@ const Color _kAmber = Color(0xFFFBBF24);
 const Color _kGreen = Color(0xFF4ADE80);
 const Color _kBlue = Color(0xFF7DD3FC);
 const Color _kRed = Color(0xFFF87171);
-
-const List<String> _kIcons = ['🏋️', '📺', '🎮', '📖', '🧘', '🚶', '🎨', '🧹'];
 
 String _hm(int minutes) {
   final m = minutes % (24 * 60);
@@ -303,6 +303,7 @@ class RoutineEditPage extends StatefulWidget {
 class _RoutineEditPageState extends State<RoutineEditPage> {
   late final TextEditingController _name;
   late final TextEditingController _end;
+  late final TextEditingController _iconCtrl;
 
   late String _icon;
   late String _domain;
@@ -334,7 +335,8 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
     final r = widget.routine;
     _name = TextEditingController(text: r?.name ?? '');
     _end = TextEditingController(text: r?.endCondition ?? '');
-    _icon = r?.icon ?? '🏋️';
+    _icon = r?.icon ?? kDefaultEventIcon;
+    _iconCtrl = TextEditingController(text: _icon);
     _domain = r?.domain ?? widget.initialDomain ?? kDomSelf;
     _kind = r?.kind ?? 'drain';
     _wins = r == null
@@ -385,6 +387,7 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
   void dispose() {
     _name.dispose();
     _end.dispose();
+    _iconCtrl.dispose();
     super.dispose();
   }
 
@@ -598,7 +601,7 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
       id: widget.routine?.id ?? 0,
       name: name,
       kind: _kind,
-      icon: _icon,
+      icon: normalizeEventIcon(_icon),
       windowStart: _wins.first[0],
       windowEnd: _wins.first[1],
       windows: _wins.length > 1 ? _wins : const [],
@@ -1242,6 +1245,99 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
     );
   }
 
+  /// 图标：当前预览 + 自己填，下面按场景分组挑。
+  Widget _iconPicker() {
+    final cur = _icon.trim().isEmpty ? kDefaultEventIcon : _icon.trim();
+    final preset = isPresetEventIcon(cur);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(children: [
+          Container(
+            width: 38,
+            height: 38,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: _kBlue.withOpacity(0.10),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: _kBlue.withOpacity(0.35)),
+            ),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Padding(
+                padding: const EdgeInsets.all(4),
+                child: Text(cur, style: const TextStyle(fontSize: 17)),
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: TextField(
+              controller: _iconCtrl,
+              maxLines: 1,
+              style: const TextStyle(fontSize: 13, color: _kInk),
+              inputFormatters: [
+                LengthLimitingTextInputFormatter(kEventIconMaxLength),
+              ],
+              decoration: _dec('点下面挑，或自己填一个 emoji / 单字'),
+              onChanged: (v) => setState(() => _icon = v.trim()),
+            ),
+          ),
+        ]),
+        if (!preset)
+          const Padding(
+            padding: EdgeInsets.only(top: 6),
+            child: Text('正在用自己填的图标',
+                style: TextStyle(fontSize: 10, color: _kSub)),
+          ),
+        const SizedBox(height: 10),
+        for (final g in kEventIconGroups) ...[
+          Padding(
+            padding: const EdgeInsets.only(top: 4, bottom: 5),
+            child: Text(g.name,
+                style: const TextStyle(fontSize: 10.5, color: _kSub)),
+          ),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final ic in g.icons)
+                GestureDetector(
+                  onTap: () => setState(() {
+                    _icon = ic;
+                    _iconCtrl.text = ic;
+                  }),
+                  child: Container(
+                    width: 38,
+                    height: 38,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: cur == ic
+                          ? _kBlue.withOpacity(0.14)
+                          : Colors.white.withOpacity(0.03),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                          color: cur == ic
+                              ? _kBlue.withOpacity(0.5)
+                              : Colors.white10),
+                    ),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Padding(
+                        padding: const EdgeInsets.all(4),
+                        child: Text(ic, style: const TextStyle(fontSize: 17)),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 4),
+        ],
+      ],
+    );
+  }
+
   Widget _section(String title, List<Widget> children) => Container(
         margin: const EdgeInsets.only(bottom: 12),
         padding: const EdgeInsets.fromLTRB(14, 14, 14, 8),
@@ -1313,32 +1409,7 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
                 style: const TextStyle(
                     fontSize: 10.5, height: 1.6, color: Colors.white30)),
             const SizedBox(height: 12),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final ic in _kIcons)
-                  GestureDetector(
-                    onTap: () => setState(() => _icon = ic),
-                    child: Container(
-                      width: 38,
-                      height: 38,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: _icon == ic
-                            ? _kBlue.withOpacity(0.14)
-                            : Colors.white.withOpacity(0.03),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                            color: _icon == ic
-                                ? _kBlue.withOpacity(0.5)
-                                : Colors.white10),
-                      ),
-                      child: Text(ic, style: const TextStyle(fontSize: 17)),
-                    ),
-                  ),
-              ],
-            ),
+            _iconPicker(),
             const SizedBox(height: 12),
             Row(children: [
               _chip('耗电', _kind == 'drain',

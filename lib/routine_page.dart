@@ -298,8 +298,17 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
           for (final r in pool)
             ListTile(
               dense: true,
-              leading: Text('${r.icon}'.isEmpty ? '·' : r.icon,
-                  style: const TextStyle(fontSize: 18)),
+              leading: SizedBox(
+                width: 28,
+                height: 28,
+                child: Center(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(r.icon.trim().isEmpty ? '·' : r.icon,
+                        style: const TextStyle(fontSize: 18)),
+                  ),
+                ),
+              ),
               title: Text(r.name,
                   style: const TextStyle(fontSize: 13.5, color: _kInk)),
               subtitle: Text('${r.endCondition} · ${r.windowLabel}',
@@ -750,7 +759,16 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(r.icon, style: const TextStyle(fontSize: 34)),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 110),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                        r.icon.trim().isEmpty ? '·' : r.icon,
+                        style: const TextStyle(fontSize: 34)),
+                  ),
+                ),
                 const SizedBox(height: 14),
                 Text(r.name,
                     style: const TextStyle(
@@ -1461,7 +1479,16 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const SizedBox(height: 24),
-                  Text(r.icon, style: const TextStyle(fontSize: 40)),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 130),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                          r.icon.trim().isEmpty ? '·' : r.icon,
+                          style: const TextStyle(fontSize: 40)),
+                    ),
+                  ),
                   const SizedBox(height: 16),
                   Text(r.name,
                       style: const TextStyle(

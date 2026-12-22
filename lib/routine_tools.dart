@@ -839,8 +839,16 @@ class _RoutineToolsPageState extends State<RoutineToolsPage> {
                     padding:
                         const EdgeInsets.symmetric(horizontal: 20, vertical: 13),
                     child: Row(children: [
-                      Text(r.icon, style: const TextStyle(fontSize: 17)),
-                      const SizedBox(width: 12),
+                      SizedBox(
+                        width: 26,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: Text(r.icon.trim().isEmpty ? '·' : r.icon,
+                              style: const TextStyle(fontSize: 17)),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
                       Expanded(
                         child: Text(r.name,
                             style: const TextStyle(

@@ -76,7 +76,13 @@ class EventTile extends StatelessWidget {
                 color: accent.withOpacity(0.13),
                 borderRadius: BorderRadius.circular(11),
               ),
-              child: Text(icon, style: const TextStyle(fontSize: 19)),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Padding(
+                  padding: const EdgeInsets.all(5),
+                  child: Text(icon, style: const TextStyle(fontSize: 19)),
+                ),
+              ),
             ),
             const SizedBox(width: 11),
             Expanded(
