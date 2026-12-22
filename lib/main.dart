@@ -578,7 +578,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
           );
         },
       ));
-      // 家庭里可能刚记下一件家事（那就是一条新事件），回来得重排一次推荐。
+      // 在家庭页动能动到事件（比如新建了一条），回来得重排一次推荐。
       if (family && mounted) setState(() => _cultureTick++);
     } finally {
       _sideBusy = false;
@@ -685,19 +685,13 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     openModulePeek = _openPeek;
   }
 
-  /// 桌面长按「记一件家事」→ 直接落在家庭页，顶部那一行就在等着。
+  /// 工具箱小窗里长按「改这一条」：带着 id 回来，直接进那一条的编辑页。
   Future<void> _wireQuick() async {
     QuickEntry.bind(
-      onOpen: (who) {
-        if (mounted) _go(who.isEmpty ? NavIntent.kFamily : who);
-      },
-      // 工具箱小窗里长按「改这一条」：带着 id 回来，直接进那一条的编辑页。
       onEditTool: (id) {
         if (mounted) _openToolEditor(id);
       },
     );
-    final who = await QuickEntry.getInitial();
-    if (who.isNotEmpty && mounted) _go(who);
     final toolId = await QuickEntry.getInitialEditTool();
     if (toolId > 0 && mounted) await _openToolEditor(toolId);
   }

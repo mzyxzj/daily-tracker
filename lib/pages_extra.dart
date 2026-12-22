@@ -11,10 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:sqflite/sqflite.dart';
 
-import 'event_domain.dart';
 import 'main.dart';
-import 'routine.dart';
-import 'routine_edit.dart';
 
 // ==================== 1. 查找与备份页面 (零尖括号防吞版) ====================
 class SearchPage extends StatefulWidget {
@@ -961,10 +958,6 @@ class FamilyPage extends StatefulWidget {
 
 class _FamilyPageState extends State<FamilyPage> {
   final Set _expandedMods = {};
-  /// 「想到一句先记下来」的那一行。写完立刻成一条家庭事件（草稿），
-  /// 之后再补步骤——先记下来，比记不下来的强。
-  final TextEditingController _idea = TextEditingController();
-  bool _ideaBusy = false;
   int? _hoverTargetId;
   String? _hoverZone;
   bool _uiLoaded = false;
@@ -2106,107 +2099,6 @@ class _FamilyPageState extends State<FamilyPage> {
     );
   }
 
-  Future<void> _quickAddIdea() async {
-    final text = _idea.text.trim();
-    if (text.isEmpty || _ideaBusy) return;
-    setState(() => _ideaBusy = true);
-    try {
-      const def = RoutineDef(
-        id: 0,
-        name: '',
-        kind: 'neutral',
-        icon: '💡',
-        windowStart: 0,
-        windowEnd: 0,
-        weekdays: '',
-        endCondition: '做到自己觉得够了',
-        minEnergy: 0,
-        quotaPerDay: 1,
-        mode: 'steps',
-        openPackage: '',
-        openUrl: '',
-        activeVersion: 1,
-        material: '',
-        domain: kDomFamily,
-      );
-      final res = await RoutineDb.save(
-        widget.db,
-        def: RoutineDef(
-          id: 0,
-          name: text,
-          kind: def.kind,
-          icon: def.icon,
-          windowStart: def.windowStart,
-          windowEnd: def.windowEnd,
-          weekdays: def.weekdays,
-          endCondition: def.endCondition,
-          minEnergy: def.minEnergy,
-          quotaPerDay: def.quotaPerDay,
-          mode: def.mode,
-          openPackage: def.openPackage,
-          openUrl: def.openUrl,
-          activeVersion: def.activeVersion,
-          material: def.material,
-          domain: kDomFamily,
-        ),
-        steps: const [],
-        quickSteps: const [],
-        note: '想到就记',
-      );
-      _idea.clear();
-      if (!mounted) return;
-      FocusScope.of(context).unfocus();
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text('记下了：$text'),
-        action: SnackBarAction(
-          label: '补步骤',
-          onPressed: () => _editIdea(res.id),
-        ),
-      ));
-    } finally {
-      if (mounted) setState(() => _ideaBusy = false);
-    }
-  }
-
-  Future<void> _editIdea(int id) async {
-    final all = await RoutineDb.load(widget.db);
-    final hit = all.where((e) => e.id == id).toList();
-    if (hit.isEmpty || !mounted) return;
-    await Navigator.of(context).push<bool>(MaterialPageRoute(
-      builder: (_) => RoutineEditPage(db: widget.db, routine: hit.first),
-    ));
-    if (mounted) setState(() {});
-  }
-
-  Widget _ideaBar() {
-    return Container(
-      color: Colors.white,
-      padding: const EdgeInsets.fromLTRB(12, 6, 8, 8),
-      child: Row(children: [
-        const Icon(Icons.lightbulb_outline, size: 17, color: Color(0xFF94A3B8)),
-        const SizedBox(width: 6),
-        Expanded(
-          child: TextField(
-            controller: _idea,
-            textInputAction: TextInputAction.done,
-            onSubmitted: (_) => _quickAddIdea(),
-            style: const TextStyle(fontSize: 13.5),
-            decoration: const InputDecoration(
-              isDense: true,
-              hintText: '想到一件家事，先写一句',
-              hintStyle: TextStyle(fontSize: 13, color: Color(0xFF9CA3AF)),
-              border: InputBorder.none,
-            ),
-          ),
-        ),
-        TextButton(
-          onPressed: _ideaBusy ? null : _quickAddIdea,
-          child: const Text('记下', style: TextStyle(fontSize: 13)),
-        ),
-      ]),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -2234,8 +2126,6 @@ class _FamilyPageState extends State<FamilyPage> {
         ],
       ),
       body: Column(children: [
-        _ideaBar(),
-        const Divider(height: 1, color: Color(0xFFF1F5F9)),
         Expanded(
           child: FutureBuilder(
             future: _loadMods(),

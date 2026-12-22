@@ -2,6 +2,18 @@
 
 本仓库只放源码（lib / pubspec / CI），Android 工程由 CI 里的 `flutter create` 生成。
 
+## 6.14.0 · 去掉「记一件家事」（Empire-V6.14）
+
+1. **家庭页顶部输入栏删掉**：「想到一件家事，先写一句」那一行（含「记下」按钮、
+   回车即建事件的逻辑）整块移除，进来就是成员与模块列表。
+2. **桌面长按快捷方式删掉**：`shortcuts.xml`、Manifest 的 `android.app.shortcuts`
+   meta-data、对应字符串、`MainActivity` 里 `dailytracker://quick/family` 的分支，
+   以及 Flutter 侧 `quick_entry` 的 `open/getInitial` 入口一起清掉。
+3. **保留不受影响**：工具箱小窗长按「改这一条」带工具 id 回来直达编辑页的通道仍在。
+
+> 无 DB 变更（28 不变）。改 `pages_extra.dart`、`main.dart`、`quick_entry.dart`、
+> `.android-inject/MainActivity.kt`、`.android-inject/patch.py`。
+
 ## 6.13.0 · 图标收成 12 枚插画，按事件名自动配（Empire-V6.13）
 
 上一版把图标扩到 6 组 83 个 emoji，想解决「没得挑」，结果又占地方又费劲，

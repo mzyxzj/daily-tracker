@@ -37,10 +37,8 @@ class MainActivity : FlutterActivity() {
     private var pendingReadClip: Boolean = false
     private var lastHandled: String = ""
 
-    // 桌面长按图标 →「记一件家事」。快捷方式的 intent 是 VIEW + dailytracker://quick/family，
-    // 不占分享通道（那条会把文字当链接塞进文化素材），单独走一根线。
-    private var quickChannel: MethodChannel? = null
-    private var pendingQuick: String = ""
+    /// 工具小窗「改这一条」的通道。
+    private var toolChannel: MethodChannel? = null
     /// 冷启动时 Flutter 还没起来，先把「要改哪条工具」记着。
     private var pendingToolId: Int = 0
 
@@ -84,12 +82,6 @@ class MainActivity : FlutterActivity() {
             requestEditTool(toolId)
             return
         }
-        // 自己喊自己：dailytracker://quick/family（桌面长按的快捷方式）。
-        val d = intent.data
-        if (intent.action == Intent.ACTION_VIEW && d != null && d.scheme == "dailytracker") {
-            requestQuick(if (d.host.isNullOrEmpty()) "family" else d.host!!)
-            return
-        }
         var text = ""
         when (intent.action) {
             Intent.ACTION_SEND -> {
@@ -116,19 +108,9 @@ class MainActivity : FlutterActivity() {
         emit(text)
     }
 
-    /// Flutter 还没起来就先记着，起来后 getInitial 取走——冷启动也不会丢。
-    private fun requestQuick(who: String) {
-        val ch = quickChannel
-        if (ch == null) {
-            pendingQuick = who
-        } else {
-            ch.invokeMethod("open", who)
-        }
-    }
-
     /// 把「改哪条工具」送给 Flutter。冷启动时先存着，起来后自己来取。
     private fun requestEditTool(id: Int) {
-        val ch = quickChannel
+        val ch = toolChannel
         if (ch == null) {
             pendingToolId = id
         } else {
@@ -164,14 +146,9 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
 
-        quickChannel = MethodChannel(messenger, "daily_tracker/quick")
-        quickChannel?.setMethodCallHandler { call, result ->
+        toolChannel = MethodChannel(messenger, "daily_tracker/quick")
+        toolChannel?.setMethodCallHandler { call, result ->
             when (call.method) {
-                "getInitial" -> {
-                    val t = pendingQuick
-                    pendingQuick = ""
-                    result.success(t)
-                }
                 "getInitialEditTool" -> {
                     val t = pendingToolId
                     pendingToolId = 0
