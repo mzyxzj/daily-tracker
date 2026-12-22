@@ -15,6 +15,7 @@ import 'package:sqflite/sqflite.dart';
 
 import 'battery.dart';
 import 'event_domain.dart';
+import 'event_icons.dart';
 import 'routine_tool.dart';
 
 /// 事件类型。用「耗电 / 回电」而不是「学习 / 娱乐」，
@@ -839,6 +840,23 @@ class RoutineDb {
     return out;
   }
 
+  /// V6.13：把老的 emoji 图标按事件名换成新的插画图标。
+  /// 只升级一次（DB 版本 28），之后用户自己挑的图标不会再被动。
+  static Future<int> adoptEventIcons(Database db) async {
+    final rows = await db.query('routines', columns: ['id', 'name', 'icon']);
+    var n = 0;
+    for (final r in rows) {
+      final old = '${r['icon'] ?? ''}'.trim();
+      if (eventIconDef(old) != null) continue;
+      final next = adaptEventIcon('${r['name'] ?? ''}', old);
+      if (next.isEmpty || next == old) continue;
+      await db.update('routines', {'icon': next},
+          where: 'id = ?', whereArgs: [r['id']]);
+      n++;
+    }
+    return n;
+  }
+
   /// 首次进来落四条种子事件。只在「一条都没有」的时候插，之后用户删了也不会复活。
   ///
   /// 迁移来的治疗事件不算——否则新装时先搬了 8 条医疗事件，
@@ -902,7 +920,7 @@ class RoutineDb {
     await add(
       name: '晚上·运动',
       kind: 'drain',
-      icon: '🏋️',
+      icon: 'ev:sport',
       ws: 19 * 60,
       we: 23 * 60,
       end: '做完 3 轮',
@@ -925,7 +943,7 @@ class RoutineDb {
     await add(
       name: '睡前·短剧',
       kind: 'charge',
-      icon: '📺',
+      icon: 'ev:drama',
       ws: 21 * 60 + 30,
       we: 30,
       end: '看完 2 集就停',
@@ -940,7 +958,7 @@ class RoutineDb {
     await add(
       name: '工作间隙·手游',
       kind: 'charge',
-      icon: '🎮',
+      icon: 'ev:game',
       ws: 9 * 60,
       we: 18 * 60,
       end: '玩完 1 局就停',
@@ -953,7 +971,7 @@ class RoutineDb {
     await add(
       name: '早上·学习',
       kind: 'drain',
-      icon: '📖',
+      icon: 'ev:review',
       ws: 7 * 60,
       we: 10 * 60,
       end: '看 1 条 + 写 3 行',

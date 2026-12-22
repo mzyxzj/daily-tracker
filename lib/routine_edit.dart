@@ -306,6 +306,13 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
   late final TextEditingController _iconCtrl;
 
   late String _icon;
+
+  /// 用户手动挑过图标之后，改名字就不再自动跟着换。
+  bool _iconTouched = false;
+
+  /// 自己填 emoji 的输入框默认收起，省地方。
+  bool _customIcon = false;
+
   late String _domain;
   late String _kind;
 
@@ -336,6 +343,8 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
     _name = TextEditingController(text: r?.name ?? '');
     _end = TextEditingController(text: r?.endCondition ?? '');
     _icon = r?.icon ?? kDefaultEventIcon;
+    _iconTouched = r != null;
+    _customIcon = r != null && r.icon.trim().isNotEmpty && !isPresetEventIcon(r.icon);
     _iconCtrl = TextEditingController(text: _icon);
     _domain = r?.domain ?? widget.initialDomain ?? kDomSelf;
     _kind = r?.kind ?? 'drain';
@@ -1245,95 +1254,114 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
     );
   }
 
-  /// 图标：当前预览 + 自己填，下面按场景分组挑。
+  /// 图标：当前预览 + 12 枚插画图标，两行挑完；自己填 emoji 收在右边。
   Widget _iconPicker() {
     final cur = _icon.trim().isEmpty ? kDefaultEventIcon : _icon.trim();
-    final preset = isPresetEventIcon(cur);
+    final def = eventIconDef(cur);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(children: [
           Container(
-            width: 38,
-            height: 38,
+            width: 46,
+            height: 46,
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              color: _kBlue.withOpacity(0.10),
-              borderRadius: BorderRadius.circular(10),
+              color: def == null ? _kBlue.withOpacity(0.10) : null,
+              borderRadius: BorderRadius.circular(12),
               border: Border.all(color: _kBlue.withOpacity(0.35)),
             ),
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Padding(
-                padding: const EdgeInsets.all(4),
-                child: Text(cur, style: const TextStyle(fontSize: 17)),
-              ),
-            ),
+            child: EventIcon(cur, size: 40, fallbackFontSize: 18),
           ),
           const SizedBox(width: 10),
           Expanded(
-            child: TextField(
-              controller: _iconCtrl,
-              maxLines: 1,
-              style: const TextStyle(fontSize: 13, color: _kInk),
-              inputFormatters: [
-                LengthLimitingTextInputFormatter(kEventIconMaxLength),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(def?.label ?? '自定义图标',
+                    style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: _kInk)),
+                const SizedBox(height: 2),
+                Text(def != null ? '点下面换一个；新事件会按名字自己挑' : '正在用自己填的图标',
+                    style: const TextStyle(fontSize: 10, color: _kSub)),
               ],
-              decoration: _dec('点下面挑，或自己填一个 emoji / 单字'),
-              onChanged: (v) => setState(() => _icon = v.trim()),
             ),
           ),
+          TextButton(
+            onPressed: () => setState(() {
+              _customIcon = !_customIcon;
+              _iconCtrl.text = _icon;
+            }),
+            child: Text(_customIcon ? '收起' : '自己填',
+                style: const TextStyle(fontSize: 11.5, color: _kBlue)),
+          ),
         ]),
-        if (!preset)
-          const Padding(
-            padding: EdgeInsets.only(top: 6),
-            child: Text('正在用自己填的图标',
-                style: TextStyle(fontSize: 10, color: _kSub)),
+        if (_customIcon) ...[
+          const SizedBox(height: 6),
+          TextField(
+            controller: _iconCtrl,
+            maxLines: 1,
+            style: const TextStyle(fontSize: 13, color: _kInk),
+            inputFormatters: [
+              LengthLimitingTextInputFormatter(kEventIconMaxLength),
+            ],
+            decoration: _dec('填一个 emoji、一个字或短词都行'),
+            onChanged: (v) => setState(() {
+              _icon = v.trim();
+              _iconTouched = true;
+            }),
           ),
-        const SizedBox(height: 10),
-        for (final g in kEventIconGroups) ...[
-          Padding(
-            padding: const EdgeInsets.only(top: 4, bottom: 5),
-            child: Text(g.name,
-                style: const TextStyle(fontSize: 10.5, color: _kSub)),
-          ),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
+        ],
+        const SizedBox(height: 12),
+        LayoutBuilder(builder: (ctx, cs) {
+          final w = ((cs.maxWidth - 5 * 8) / 6).clamp(40.0, 56.0);
+          return Wrap(
+            spacing: 8,
+            runSpacing: 8,
             children: [
-              for (final ic in g.icons)
+              for (final d in kEventIcons)
                 GestureDetector(
+                  behavior: HitTestBehavior.opaque,
                   onTap: () => setState(() {
-                    _icon = ic;
-                    _iconCtrl.text = ic;
+                    _icon = d.token;
+                    _iconTouched = true;
+                    _iconCtrl.text = d.token;
                   }),
-                  child: Container(
-                    width: 38,
-                    height: 38,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: cur == ic
-                          ? _kBlue.withOpacity(0.14)
-                          : Colors.white.withOpacity(0.03),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                          color: cur == ic
-                              ? _kBlue.withOpacity(0.5)
-                              : Colors.white10),
-                    ),
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Padding(
-                        padding: const EdgeInsets.all(4),
-                        child: Text(ic, style: const TextStyle(fontSize: 17)),
-                      ),
+                  child: SizedBox(
+                    width: w,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(2),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: cur == d.token
+                                  ? _kBlue
+                                  : Colors.transparent,
+                              width: 1.5,
+                            ),
+                          ),
+                          child: EventIcon(d.token, size: 36),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(d.label,
+                            style: TextStyle(
+                                fontSize: 9.5,
+                                color: cur == d.token ? _kBlue : _kSub,
+                                fontWeight: cur == d.token
+                                    ? FontWeight.w600
+                                    : FontWeight.w400)),
+                      ],
                     ),
                   ),
                 ),
             ],
-          ),
-          const SizedBox(height: 4),
-        ],
+          );
+        }),
       ],
     );
   }
@@ -1391,6 +1419,12 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
               controller: _name,
               style: const TextStyle(fontSize: 15, color: _kInk),
               decoration: _dec('比如：晚上·运动'),
+              onChanged: (v) {
+                // 新事件：还没自己挑图标时，按名字自动挑一个贴的。
+                if (!_isNew || _iconTouched) return;
+                final g = suggestEventIcon(v);
+                if (g != null && g != _icon) setState(() => _icon = g);
+              },
             ),
             const SizedBox(height: 14),
             // 来源：决定这件事件归谁管。文化页只列文化类，医疗页只列治疗类，

@@ -14,6 +14,7 @@ import 'package:sqflite/sqflite.dart';
 
 import 'app_picker.dart';
 import 'app_update.dart';
+import 'event_icons.dart';
 import 'nav_intent.dart';
 import 'native_clip.dart';
 import 'overlay_bubble.dart';
@@ -839,15 +840,7 @@ class _RoutineToolsPageState extends State<RoutineToolsPage> {
                     padding:
                         const EdgeInsets.symmetric(horizontal: 20, vertical: 13),
                     child: Row(children: [
-                      SizedBox(
-                        width: 26,
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          alignment: Alignment.centerLeft,
-                          child: Text(r.icon.trim().isEmpty ? '·' : r.icon,
-                              style: const TextStyle(fontSize: 17)),
-                        ),
-                      ),
+                      EventIcon(r.icon, size: 26),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(r.name,

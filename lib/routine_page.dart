@@ -15,6 +15,7 @@ import 'active_routine.dart';
 import 'app_update.dart';
 import 'battery.dart';
 import 'event_domain.dart';
+import 'event_icons.dart';
 import 'module_pick.dart';
 import 'nav_intent.dart';
 import 'overlay_bubble.dart';
@@ -298,17 +299,7 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
           for (final r in pool)
             ListTile(
               dense: true,
-              leading: SizedBox(
-                width: 28,
-                height: 28,
-                child: Center(
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(r.icon.trim().isEmpty ? '·' : r.icon,
-                        style: const TextStyle(fontSize: 18)),
-                  ),
-                ),
-              ),
+              leading: EventIcon(r.icon, size: 30),
               title: Text(r.name,
                   style: const TextStyle(fontSize: 13.5, color: _kInk)),
               subtitle: Text('${r.endCondition} · ${r.windowLabel}',
@@ -759,16 +750,7 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 110),
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                        r.icon.trim().isEmpty ? '·' : r.icon,
-                        style: const TextStyle(fontSize: 34)),
-                  ),
-                ),
+                EventIcon(r.icon, size: 60, fallbackFontSize: 34),
                 const SizedBox(height: 14),
                 Text(r.name,
                     style: const TextStyle(

@@ -9,6 +9,7 @@
 
 import 'package:flutter/material.dart';
 
+import 'event_icons.dart';
 import 'routine.dart';
 
 class EventTile extends StatelessWidget {
@@ -53,7 +54,6 @@ class EventTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final icon = routine.icon.trim().isEmpty ? '·' : routine.icon.trim();
     return Material(
       color: dim ? card.withOpacity(0.55) : card,
       borderRadius: BorderRadius.circular(14),
@@ -68,21 +68,11 @@ class EventTile extends StatelessWidget {
           ),
           padding: const EdgeInsets.fromLTRB(13, 11, 9, 11),
           child: Row(children: [
-            Container(
-              width: 40,
-              height: 40,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: accent.withOpacity(0.13),
-                borderRadius: BorderRadius.circular(11),
-              ),
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Padding(
-                  padding: const EdgeInsets.all(5),
-                  child: Text(icon, style: const TextStyle(fontSize: 19)),
-                ),
-              ),
+            EventIcon(
+              routine.icon,
+              size: 40,
+              fallbackBg: accent.withOpacity(0.13),
+              fallbackFontSize: 19,
             ),
             const SizedBox(width: 11),
             Expanded(

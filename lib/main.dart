@@ -82,7 +82,7 @@ class AppDatabase {
     final dir = await getApplicationDocumentsDirectory();
     return openDatabase(
       p.join(dir.path, 'daily_tracker.db'),
-      version: 27,
+      version: 28,
       onCreate: (db, v) async {
         await db.execute('CREATE TABLE status_items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, type TEXT NOT NULL, allow_inherit INTEGER DEFAULT 1, sort_order INTEGER DEFAULT 0)');
         await db.execute('CREATE TABLE status_records (id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, date TEXT NOT NULL, value TEXT DEFAULT "", UNIQUE(item_id, date))');
@@ -124,6 +124,11 @@ class AppDatabase {
           // v27：归因的选项从写死的六条搬进 medical_cause_presets，
           // 建表时顺手把原来那六条种进去，老的用法一点没变。
           try { await MedicalDb.ensureTables(db); } catch (_) {}
+        }
+        if (oldV.compareTo(28) == -1) {
+          // v28：图标换成 12 枚插画图标。老的 emoji 按事件名自动换成贴的，
+          // 换不出来的（自己填的字）原样留着。
+          try { await RoutineDb.adoptEventIcons(db); } catch (_) {}
         }
         if (oldV.compareTo(25) == -1) {
           // v25：事件带来源，医疗的「治疗」搬进事件表。
