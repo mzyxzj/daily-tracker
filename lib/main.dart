@@ -138,7 +138,7 @@ class AppDatabase {
           try { await RoutineDb.backfillEndState(db); } catch (_) {}
         }
         if (oldV.compareTo(30) == -1) {
-          // v30：执行记录补「开始那一刻的电量档」，用来做分档完成率；
+          // v30：执行记录补「开始那一刻的电量档」（只留记录；V6.19.1 起不再出分档统计）；
           // 老执行记录留 -1（未记录），不猜。
           try { await RoutineDb.ensureTables(db); } catch (_) {}
         }

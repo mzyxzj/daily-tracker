@@ -117,7 +117,6 @@ class _ReflectPageState extends State<ReflectPage> {
   bool _ledgerLoading = true;
   List<ReflectExperiment> _active = [];
   List<ReflectExperiment> _recent = [];
-  List<TierStat> _tierStats = const [];
 
   @override
   void initState() {
@@ -471,15 +470,10 @@ class _ReflectPageState extends State<ReflectPage> {
   Future<void> _loadLedger() async {
     final active = await ReflectDb.activeExperiments(widget.db);
     final recent = await ReflectDb.recentExperiments(widget.db, limit: 20);
-    List<TierStat> stats = const [];
-    try {
-      stats = await batteryTierStats(widget.db, days: 14);
-    } catch (_) {}
     if (!mounted) return;
     setState(() {
       _active = active;
       _recent = recent.where((e) => !e.active).toList();
-      _tierStats = stats;
       _ledgerLoading = false;
     });
   }
@@ -1065,74 +1059,7 @@ class _ReflectPageState extends State<ReflectPage> {
             ),
           ],
         ],
-        const SizedBox(height: 18),
-        _tierStatCard(),
       ],
-    );
-  }
-
-  // 电量分档：只当条件看，不当结果看。
-  Widget _tierStatCard() {
-    final known = _tierStats.where((s) => s.label != '未记录').toList();
-    final unknown = _tierStats.where((s) => s.label == '未记录').toList();
-    return Container(
-      padding: const EdgeInsets.all(13),
-      decoration: BoxDecoration(
-        color: _card,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: _line),
-      ),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const Text('开始时的电量档 vs 完成（近 14 天）',
-            style: TextStyle(fontSize: 12.5, color: _ink, fontWeight: FontWeight.w700)),
-        const SizedBox(height: 3),
-        const Text('电量是随手点的自评，只看「开始那一刻在哪一档」，不代表成败是电量造成的。只统计有结论的执行（做完 / 点了这次不做了），未结算和误触不算；带 ⚠ 的样本不足 5 次，先别当结论。',
-            style: TextStyle(fontSize: 10.5, color: _sub, height: 1.45)),
-        const SizedBox(height: 9),
-        if (known.isEmpty)
-          const Text('还没有带档位的执行记录。这版之后开始的事才会记；攒一两周再回来看。',
-              style: TextStyle(fontSize: 11.5, color: _sub, height: 1.5))
-        else
-          for (final s in known) _tierRow(s),
-        if (unknown.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(top: 5),
-            child: Text(
-                '未记录档位（旧执行）：开始 ${unknown.first.started} 次，完成 ${unknown.first.done} 次',
-                style: const TextStyle(fontSize: 10.5, color: _sub)),
-          ),
-      ]),
-    );
-  }
-
-  Widget _tierRow(TierStat s) {
-    final frac = s.started == 0 ? 0.0 : s.done / s.started;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(children: [
-        SizedBox(
-            width: 40,
-            child: Text(s.label, style: const TextStyle(fontSize: 12, color: _ink))),
-        Expanded(
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(4),
-            child: LinearProgressIndicator(
-              value: frac,
-              minHeight: 8,
-              backgroundColor: const Color(0xFFE2E8F0),
-              valueColor: const AlwaysStoppedAnimation<Color>(_accent),
-            ),
-          ),
-        ),
-        const SizedBox(width: 8),
-        SizedBox(
-          width: 96,
-          child: Text(
-              '${s.done}/${s.started} · ${s.rate}%${s.weak ? ' ⚠' : ''}',
-              textAlign: TextAlign.right,
-              style: const TextStyle(fontSize: 11, color: _sub)),
-        ),
-      ]),
     );
   }
 

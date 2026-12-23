@@ -90,62 +90,6 @@ class ReflectPack {
   String get ids => evidence.keys.isEmpty ? '无' : evidence.keys.join(', ');
 }
 
-/// 「开始时的电量档」分组的完成率（近 N 天）。
-///
-/// 电量不是事件的结果，所以只做条件不做结果：这里回答的是
-/// 「累的时候开始的事，是不是更不容易做完」，不是「做完有没有回血」。
-class TierStat {
-  final String label;
-  final int started;
-  final int done;
-
-  const TierStat({
-    required this.label,
-    required this.started,
-    required this.done,
-  });
-
-  int get rate => started == 0 ? 0 : ((done * 100) / started).round();
-  bool get weak => started < 5 && label != '未记录';
-}
-
-/// 按「开始那一刻的电量档」统计近 N 天已完成执行的完成率。
-/// 老记录没有档位，归到「未记录」。
-Future<List<TierStat>> batteryTierStats(
-  Database db, {
-  DateTime? now,
-  int days = 14,
-}) async {
-  final n = now ?? DateTime.now();
-  final from = _ymd(
-      DateTime(n.year, n.month, n.day).subtract(Duration(days: days - 1)));
-  final rows = await db.rawQuery(
-      'SELECT * FROM routine_runs '
-      "WHERE date >= ? AND ended_at IS NOT NULL AND ended_at != ''",
-      [from]);
-  // 只统计「有结论的」：做完 + 明确中断。未结算和误触不算，
-  // 否则「开了没结算」会把某一档的完成率拉低，看着像那档做不成。
-  final acc = <int, List<int>>{};
-  for (final r in rows) {
-    final st = RoutineDb.endStateOf(r);
-    if (st != kEndDone && st != kEndAborted) continue;
-    final t = (r['start_tier'] as num?)?.toInt() ?? -1;
-    final e = acc.putIfAbsent(t, () => [0, 0]);
-    e[0] += 1;
-    if (st == kEndDone) e[1] += 1;
-  }
-  final keys = acc.keys.toList()..sort();
-  final out = <TierStat>[];
-  for (final t in keys) {
-    out.add(TierStat(
-      label: t < 0 ? '未记录' : batteryName(t),
-      started: acc[t]![0],
-      done: acc[t]![1],
-    ));
-  }
-  return out;
-}
-
 /// 台账里的一条实验。
 class ReflectExperiment {
   final int id;
@@ -955,24 +899,6 @@ Future<ReflectPack> buildReviewPack(
     } else {
       for (final l in lines) {
         b.add(l);
-      }
-    }
-  } catch (_) {}
-
-  // ---- 电量档 × 完成 ----
-  b.section('开始时的电量档 vs 完成（近 14 天）');
-  try {
-    final stats = await batteryTierStats(db, now: n, days: 14);
-    final known = stats.where((s) => s.label != '未记录').toList();
-    if (known.isEmpty) {
-      b.add('还没有带电量档的执行记录（这版之后开始的事才会记；旧记录归「未记录」）');
-    } else {
-      b.add('说明：只比较「开始那一刻在哪一档」，不代表成败是电量造成的；'
-          '只算有结论的执行（做完 / 明确点了这次不做了），未结算与误触不计入；'
-          '样本少于 5 次的档位不要下结论。');
-      for (final s in known) {
-        b.add('${s.label}：开始 ${s.started} 次，完成 ${s.done} 次（${s.rate}%）'
-            '${s.weak ? '（样本少）' : ''}');
       }
     }
   } catch (_) {}
