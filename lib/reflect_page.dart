@@ -95,6 +95,7 @@ class _ReflectPageState extends State<ReflectPage> {
   late int _tab;
   String _apiKey = '';
   String _reviewModel = 'deepseek-v4-pro';
+  String _reviewEffort = 'low'; // 低=快，高=慢但更细
 
   // 问一句
   final TextEditingController _askCtrl = TextEditingController();
@@ -109,6 +110,7 @@ class _ReflectPageState extends State<ReflectPage> {
   bool _showEvidence = false;
   bool _reviewRunning = false;
   String _reviewError = '';
+  String _liveReview = '';
   Map<String, dynamic>? _review;
   Map<String, String> _reviewEvidence = {};
   String _reviewRaw = '';
@@ -167,6 +169,7 @@ class _ReflectPageState extends State<ReflectPage> {
       key = await DeepSeekKeyStore.read();
     } catch (_) {}
     String model = 'deepseek-v4-pro';
+    String effort = 'low';
     try {
       final raw = await _getState('deepseek_ai_config');
       if (raw != null && raw.trim().isNotEmpty) {
@@ -175,6 +178,8 @@ class _ReflectPageState extends State<ReflectPage> {
           if (key.isEmpty) key = '${d['apiKey'] ?? ''}';
           final m = '${d['reviewModel'] ?? ''}';
           if (m == 'deepseek-flash' || m == 'deepseek-v4-pro') model = m;
+          final ef = '${d['reviewEffort'] ?? ''}';
+          if (ef == 'low' || ef == 'high') effort = ef;
         }
       }
     } catch (_) {}
@@ -182,6 +187,7 @@ class _ReflectPageState extends State<ReflectPage> {
     setState(() {
       _apiKey = key.trim();
       _reviewModel = model;
+      _reviewEffort = effort;
     });
   }
 
@@ -197,6 +203,7 @@ class _ReflectPageState extends State<ReflectPage> {
         if (d is Map) cfg = Map<String, dynamic>.from(d);
       }
       cfg['reviewModel'] = _reviewModel;
+      cfg['reviewEffort'] = _reviewEffort;
       cfg['apiKey'] = '';
       await _putState('deepseek_ai_config', jsonEncode(cfg));
     } catch (_) {}
@@ -211,6 +218,7 @@ class _ReflectPageState extends State<ReflectPage> {
   Future<void> _openSettings() async {
     final keyCtrl = TextEditingController(text: _apiKey);
     var model = _reviewModel;
+    var effort = _reviewEffort;
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -239,8 +247,21 @@ class _ReflectPageState extends State<ReflectPage> {
                 onChanged: (v) => setD(() => model = v ?? 'deepseek-v4-pro'),
               ),
             ]),
+            const SizedBox(height: 10),
+            Row(children: [
+              const Text('思考深度', style: TextStyle(fontSize: 12.5, color: _sub)),
+              const SizedBox(width: 10),
+              DropdownButton<String>(
+                value: effort,
+                items: const [
+                  DropdownMenuItem(value: 'low', child: Text('快（低）', style: TextStyle(fontSize: 12.5))),
+                  DropdownMenuItem(value: 'high', child: Text('细（高）', style: TextStyle(fontSize: 12.5))),
+                ],
+                onChanged: (v) => setD(() => effort = v ?? 'low'),
+              ),
+            ]),
             const SizedBox(height: 6),
-            const Text('「问一句」固定用 flash，延迟低；复盘用 v4-pro。',
+            const Text('「问一句」固定用 flash，延迟低；复盘用 v4-pro。复盘慢的话把思考深度调到「快」。',
                 style: TextStyle(fontSize: 10.5, color: _sub)),
           ]),
           actions: [
@@ -250,6 +271,7 @@ class _ReflectPageState extends State<ReflectPage> {
                 setState(() {
                   _apiKey = keyCtrl.text.trim();
                   _reviewModel = model;
+                  _reviewEffort = effort;
                 });
                 await _saveConfig();
                 if (ctx.mounted) Navigator.pop(ctx);
@@ -271,6 +293,7 @@ class _ReflectPageState extends State<ReflectPage> {
     required String model,
     required String effort,
     int timeoutSec = 120,
+    void Function(String reasoning, String content)? onDelta,
   }) async {
     Object? lastErr;
     // 深想模型 + 长提示词时，DeepSeek 偶尔会在生成中途断连
@@ -286,7 +309,8 @@ class _ReflectPageState extends State<ReflectPage> {
           ),
           systemPrompt: system,
           userPrompt: user,
-          stream: false,
+          stream: onDelta != null,
+          onDelta: onDelta,
           timeout: Duration(seconds: timeoutSec),
         );
         return res.content.trim();
@@ -415,6 +439,7 @@ class _ReflectPageState extends State<ReflectPage> {
     setState(() {
       _reviewRunning = true;
       _reviewError = '';
+      _liveReview = '';
     });
     try {
       final pack = _pack ?? await buildReviewPack(widget.db, date: _date);
@@ -422,8 +447,18 @@ class _ReflectPageState extends State<ReflectPage> {
         system: kReviewSystemPrompt,
         user: '以下是今天的事实记录，请按规则输出复盘 JSON：\n\n${pack.text}',
         model: _reviewModel,
-        effort: 'high',
+        effort: _reviewEffort,
         timeoutSec: 180,
+        onDelta: (reasoning, content) {
+          if (!mounted) return;
+          setState(() {
+            if (content.trim().isNotEmpty) {
+              _liveReview = content;
+            } else if (reasoning.trim().isNotEmpty) {
+              _liveReview = '正在思考…（已 ${reasoning.trim().length} 字）';
+            }
+          });
+        },
       );
       final parsed = parseReviewJson(raw);
       if (!mounted) return;
@@ -433,6 +468,7 @@ class _ReflectPageState extends State<ReflectPage> {
         _review = parsed;
         _reviewEvidence = pack.evidence;
         _reviewRunning = false;
+        _liveReview = '';
         _adopted = false;
         if (parsed == null) {
           _reviewError = '模型没有按 JSON 返回，原文在下面';
@@ -816,6 +852,21 @@ class _ReflectPageState extends State<ReflectPage> {
             ),
           ),
         ),
+        if (_reviewRunning && _liveReview.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: _card,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: _line),
+            ),
+            child: SelectableText(
+              _liveReview,
+              style: const TextStyle(fontSize: 12.5, color: _sub, height: 1.55),
+            ),
+          ),
+        ],
         if (_reviewError.isNotEmpty) ...[
           const SizedBox(height: 10),
           Text(_reviewError,
