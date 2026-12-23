@@ -36,24 +36,13 @@ jobs:
           echo '--- manifest head ---'
           sed -n '1,12p' android/app/src/main/AndroidManifest.xml
 
-      # 防御：资源已改为 Dart 常量，不再需要 asset bundle。
-      # 万一仓库里的 pubspec.yaml 还留着旧的 assets 声明，构建前直接剥掉，
-      # 避免 aot_android_asset_bundle 因缺文件整包失败。
-      - name: Strip stale asset declarations
+      # 事件图标（assets/icons/ev_*.png）仍然靠 asset bundle 加载，
+      # 必须保留 pubspec 里的 assets 声明，否则真机上 Image.asset 全部报错、
+      # 事件左侧图标一片空白。（帝国模块的领地图已改成 Dart 常量，但事件图标还在用 assets。）
+      - name: Verify icon assets are bundled
         run: |
-          python3 - <<'PY'
-          import re, pathlib
-          p = pathlib.Path('pubspec.yaml')
-          s = p.read_text(encoding='utf-8')
-          s2 = re.sub(r'(?m)^[ \t]*assets:[ \t]*\n(?:[ \t]*-[ \t]*\S.*\n?)*', '', s)
-          if s2 != s:
-              p.write_text(s2, encoding='utf-8')
-              print('stripped stale assets: declaration')
-          else:
-              print('pubspec has no assets declaration')
-          print('--- pubspec.yaml ---')
-          print(p.read_text(encoding='utf-8'))
-          PY
+          test -f assets/icons/ev_sport.png && echo "icon assets present"
+          grep -q "assets/icons/" pubspec.yaml && echo "assets/icons/ declared in pubspec"
 
       # DeepSeek 反思分析改为 App 内直接调用 HTTPS API，
       # release 包的 main AndroidManifest 默认不带 INTERNET 权限，需在此注入。
@@ -81,8 +70,8 @@ jobs:
           test -f lib/empire_page.dart && echo "empire_page.dart OK"
           test -f lib/empire_data.dart && echo "empire_data.dart OK"
           test -f lib/empire_assets.dart && echo "empire_assets.dart OK"
-          # 帝国模块的领地图与示例数据已编成 Dart 常量，构建不再依赖 assets/ 目录
-          ! grep -q "^  assets:" pubspec.yaml && echo "no asset bundle dependency OK"
+          # 事件图标仍走 asset bundle（assets/icons/），pubspec 必须声明它。
+          grep -q "assets/icons/" pubspec.yaml && echo "assets/icons/ declared OK"
 
       - name: Get dependencies
         run: flutter pub get

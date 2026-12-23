@@ -2,6 +2,20 @@
 
 本仓库只放源码（lib / pubspec / CI），Android 工程由 CI 里的 `flutter create` 生成。
 
+## 6.20.1 · 修两处：事件图标全空、复盘断连自动重试
+
+1. **事件图标（assets/icons/ev_*.png）真机上全部不显示**：CI 里有一道「剥掉
+   pubspec 的 assets 声明」的步骤，是当年帝国领地图改成 Dart 常量后加的；但事件
+   图标仍靠 asset bundle 加载，被剥掉后 `Image.asset` 找不到文件，事件卡左侧一片
+   空白。已把该步骤改为「校验 assets/icons/ 存在且被声明」，图标重新打进 APK。
+2. **复盘「调用失败：Connection closed while receiving data」**：深想模型 + 长提示词
+   时 DeepSeek 会在生成中途断连。现在瞬时网络错误（断连 / 连接中断 / 超时）自动
+   重试最多 3 次，仍失败才报「连接中断，请再点一次生成」的人话；鉴权、余额、参数
+   错误不重试、照原样提示。
+
+> 改 `.github/workflows/build.yml`、`deepseek_service.dart`、`reflect_page.dart`、
+> `pubspec.yaml`、`README.md`。无 DB 迁移，测试 20 条全过。
+
 ## 6.20.0 · 事件挂到规划目标，复盘开始对照「跑没跑偏」（Empire-V6.20）
 
 前面几版一直在打磨「数据准不准」，但复盘仍然空泛的根因这次才补上：事件做得再多，

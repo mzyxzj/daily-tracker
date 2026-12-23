@@ -272,18 +272,37 @@ class _ReflectPageState extends State<ReflectPage> {
     required String effort,
     int timeoutSec = 120,
   }) async {
-    final res = await DeepSeekCall().run(
-      config: DeepSeekConfig(
-        apiKey: _apiKey.trim(),
-        model: model,
-        effort: effort,
-      ),
-      systemPrompt: system,
-      userPrompt: user,
-      stream: false,
-      timeout: Duration(seconds: timeoutSec),
-    );
-    return res.content.trim();
+    Object? lastErr;
+    // 深想模型 + 长提示词时，DeepSeek 偶尔会在生成中途断连
+    // （HttpException: Connection closed while receiving data）。
+    // 这类是瞬时网络问题，重试通常能成；鉴权 / 余额 / 参数错误不重试。
+    for (var attempt = 0; attempt < 3; attempt++) {
+      try {
+        final res = await DeepSeekCall().run(
+          config: DeepSeekConfig(
+            apiKey: _apiKey.trim(),
+            model: model,
+            effort: effort,
+          ),
+          systemPrompt: system,
+          userPrompt: user,
+          stream: false,
+          timeout: Duration(seconds: timeoutSec),
+        );
+        return res.content.trim();
+      } catch (e) {
+        lastErr = e;
+        final m = '$e';
+        final transient = m.contains('Connection closed') ||
+            m.contains('Connection reset') ||
+            m.contains('连接中断') ||
+            m.contains('网络连接失败') ||
+            m.contains('请求超时');
+        if (!transient || attempt == 2) break;
+        await Future<void>.delayed(const Duration(seconds: 2));
+      }
+    }
+    throw lastErr!;
   }
 
   // ---------------- 问一句 ----------------

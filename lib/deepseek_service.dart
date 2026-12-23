@@ -169,6 +169,8 @@ class DeepSeekCall {
       rethrow;
     } on SocketException catch (e) {
       throw DeepSeekException('网络连接失败：${e.message}（请确认已开启联网权限）');
+    } on HttpException {
+      throw const DeepSeekException('连接中断：服务端在生成途中断开了连接，请再点一次「生成」重试。');
     } on TimeoutException {
       throw const DeepSeekException('请求超时，请检查网络或稍后重试。');
     } catch (e) {
