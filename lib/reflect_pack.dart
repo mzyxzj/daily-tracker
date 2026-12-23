@@ -742,13 +742,62 @@ Future<ReflectPack> buildReviewPack(
     if (fb.isEmpty) {
       b.add('今日没有推荐 / 拒绝反馈记录');
     } else {
+      b.add('（说明：推=被推到面前的次数；拒=一次滑走，连点合并；完=完成，括号里是来源）');
+
+      // 旧版完成反馈没记 via（升级前写的），用当天的执行记录补出来：
+      // 同一事件、这次完成之前最近的一次开始，它的 source 就是来源。
+      final usedRuns = <int>{};
+      String sourceOfDone(Map<String, dynamic> doneRow) {
+        final v = '${doneRow['via'] ?? ''}'.trim();
+        if (v.isNotEmpty) return v;
+        final at = DateTime.tryParse('${doneRow['at'] ?? ''}');
+        final rid = (doneRow['routine_id'] as num?)?.toInt() ?? 0;
+        if (at == null) return '';
+        var best = -1;
+        DateTime? bestAt;
+        for (var i = 0; i < todayRuns.length; i++) {
+          if (usedRuns.contains(i)) continue;
+          final r = todayRuns[i];
+          if (((r['routine_id'] as num?)?.toInt() ?? 0) != rid) continue;
+          final st = DateTime.tryParse('${r['started_at'] ?? ''}');
+          if (st == null || st.isAfter(at)) continue;
+          if (at.difference(st).inHours > 6) continue;
+          if (bestAt == null || st.isAfter(bestAt)) {
+            bestAt = st;
+            best = i;
+          }
+        }
+        if (best < 0) return '';
+        usedRuns.add(best);
+        return '${todayRuns[best]['source'] ?? ''}'.trim();
+      }
+
+      String viaText(String src) {
+        switch (src.trim()) {
+          case 'pick':
+            return '推荐';
+          case 'swap':
+            return '自己换';
+          case 'reject':
+            return '拒后轮到';
+          case 'choose':
+            return '自己挑';
+          case 'quick':
+            return '点2分钟版';
+          default:
+            return '';
+        }
+      }
+
       final byRoutine = <int, List<Map<String, dynamic>>>{};
       for (final r in fb) {
         final rid = (r['routine_id'] as num?)?.toInt() ?? 0;
         byRoutine.putIfAbsent(rid, () => []).add(r);
       }
+      // 按当天第一次出现的时间排，读起来像一条时间线。
       final entries = byRoutine.entries.toList()
-        ..sort((a, b) => a.key.compareTo(b.key));
+        ..sort((a, b) => '${a.value.first['at'] ?? ''}'
+            .compareTo('${b.value.first['at'] ?? ''}'));
       for (final e in entries) {
         final nm = names[e.key] ?? '事件#${e.key}';
         final list = e.value;
@@ -762,49 +811,42 @@ Future<ReflectPack> buildReviewPack(
             .where((r) => sigOf(r) == kFbDone || sigOf(r) == kFbDoneUp)
             .toList();
 
-        final parts = <String>[];
-        if (shown > 0) parts.add('被推到面前 $shown 次');
-        if (rejects.isNotEmpty) {
-          final cells = <String>[];
-          for (final r in rejects) {
-            final at = '${r['at'] ?? ''}';
-            final tier = (r['energy'] as num?)?.toInt() ?? 1;
-            final src = (r['tier_src'] as num?)?.toInt() ?? kTierGuessed;
-            final n = (r['rej_n'] as num?)?.toInt() ?? 1;
-            final fromId = (r['from_id'] as num?)?.toInt() ?? 0;
-            final cell = StringBuffer(
-                '${_hm(at)} ${_tierName(tier)}${src == kTierManual ? '·手记' : '·推测'}');
-            if (n > 1) cell.write('，连点 $n 次');
-            if (fromId > 0) {
-              cell.write('，从「${names[fromId] ?? '事件#$fromId'}」轮来');
-            }
-            cells.add(cell.toString());
-          }
-          parts.add('拒 ${rejects.length} 次（${cells.join('；')}）');
-        }
-        if (quit > 0) parts.add('中途退出 $quit 次');
+        final head = <String>[];
+        if (shown > 0) head.add('推 $shown');
+        if (rejects.isNotEmpty) head.add('拒 ${rejects.length}');
+        if (quit > 0) head.add('中途退出 $quit');
         if (doneRows.isNotEmpty) {
           final viaCount = <String, int>{};
           for (final r in doneRows) {
-            final v = '${r['via'] ?? ''}'.trim();
-            final k = v.isEmpty ? '来源没记' : _winnerLabel(v);
-            viaCount[k] = (viaCount[k] ?? 0) + 1;
+            final k = viaText(sourceOfDone(r));
+            final label = k.isEmpty ? '来源不详' : k;
+            viaCount[label] = (viaCount[label] ?? 0) + 1;
           }
           final vs = viaCount.entries
-              .map((x) => x.value > 1 ? '${x.key} ×${x.value}' : x.key)
-              .join('、');
-          parts.add('完成 ${doneRows.length} 次（$vs）');
+              .map((x) => '${x.key} ${x.value}')
+              .join(' · ');
+          head.add('完 ${doneRows.length}（$vs）');
         }
-        b.add('「$nm」：${parts.join('，')}');
+        b.add('$nm｜${head.join(' · ')}');
 
+        // 拒绝逐条：几点｜什么状态｜连点几次｜然后去做了什么。
         // 拒绝本身不是结论，「拒完去做了什么」才是。
-        // 10 分钟内开始了别的 → 当时要的是那件；什么都没开始 → 更像被打扰。
         for (final r in rejects.take(6)) {
           final atStr = '${r['at'] ?? ''}';
           final at = DateTime.tryParse(atStr);
           if (at == null) continue;
+          final tier = (r['energy'] as num?)?.toInt() ?? 1;
+          final src = (r['tier_src'] as num?)?.toInt() ?? kTierGuessed;
           final n = (r['rej_n'] as num?)?.toInt() ?? 1;
-          var after = '之后 10 分钟内没开始任何事';
+          final fromId = (r['from_id'] as num?)?.toInt() ?? 0;
+          final cell = <String>[
+            '${_tierName(tier)}（${src == kTierManual ? '手记' : '推测'}）'
+          ];
+          if (n > 1) cell.add('连点 $n 次');
+          if (fromId > 0) {
+            cell.add('从「${names[fromId] ?? '事件#$fromId'}」轮来');
+          }
+          var after = '之后 10 分钟没开始任何事';
           for (final run in todayRuns) {
             final st = DateTime.tryParse('${run['started_at'] ?? ''}');
             if (st == null) continue;
@@ -812,16 +854,15 @@ Future<ReflectPack> buildReviewPack(
             if (d.isNegative || d.inMinutes > 10) continue;
             final rid2 = (run['routine_id'] as num?)?.toInt() ?? 0;
             final nm2 = names[rid2] ?? '事件#$rid2';
-            final gap = d.inSeconds < 60
-                ? '${d.inSeconds} 秒后'
-                : '${d.inMinutes} 分钟后';
+            final gap =
+                d.inSeconds < 60 ? '${d.inSeconds} 秒后' : '${d.inMinutes} 分钟后';
             after = '$gap开始「$nm2」';
             break;
           }
-          b.add('  · ${_hm(atStr)} 拒「$nm」${n > 1 ? '（连点 $n 次）' : ''} → $after');
+          b.add('  拒 ${_hm(atStr)}｜${cell.join('，')} → $after');
         }
         if (rejects.length > 6) {
-          b.add('  · 另有 ${rejects.length - 6} 次拒绝未逐条列出');
+          b.add('  另有 ${rejects.length - 6} 次拒绝未逐条列出');
         }
       }
     }

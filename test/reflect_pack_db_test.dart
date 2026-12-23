@@ -524,10 +524,9 @@ void main() {
 
     final pack =
         await buildReviewPack(db, date: date, now: DateTime(2026, 12, 23, 16));
-    expect(pack.text, contains('被推到面前 2 次'));
-    expect(pack.text, contains('拒 1 次（10:01 一般·手记，连点 3 次）'));
-    expect(pack.text, contains('完成 2 次（系统推的、自己挑的）'));
-    expect(pack.text, contains('10:01 拒「接水喝」（连点 3 次） → 20 秒后开始「听音乐」'));
+    expect(pack.text, contains('接水喝｜推 2 · 拒 1 · 完 2（推荐 1 · 自己挑 1）'));
+    expect(pack.text,
+        contains('拒 10:01｜一般（手记），连点 3 次 → 20 秒后开始「听音乐」'));
     await db.close();
   });
 
@@ -550,9 +549,33 @@ void main() {
         'note': '',
       });
     }
+    // 旧版完成反馈同样没记 via：要靠当天 14:00 那条执行记录（自己挑的）补出来。
+    await db.insert('routine_runs', {
+      'routine_id': a,
+      'version': 1,
+      'date': date,
+      'started_at': '2026-12-23T14:00:00.000',
+      'ended_at': '2026-12-23T14:05:00.000',
+      'done_steps': 2,
+      'total_steps': 2,
+      'feel': 0,
+      'completed': 1,
+      'source': 'choose',
+      'end_state': kEndDone,
+    });
+    await db.insert('routine_feedback', {
+      'routine_id': a,
+      'at': '2026-12-23T14:05:10.000',
+      'signal': kFbDone,
+      'energy': 1,
+      'slot': 1,
+      'note': '',
+    });
     final pack =
         await buildReviewPack(db, date: date, now: DateTime(2026, 12, 23, 16));
-    expect(pack.text, contains('拒 1 次（09:10 一般·推测，连点 3 次）'));
+    expect(pack.text, contains('接水喝｜拒 1 · 完 1（自己挑 1）'));
+    expect(pack.text,
+        contains('拒 09:10｜一般（推测），连点 3 次 → 之后 10 分钟没开始任何事'));
     await db.close();
   });
 }
