@@ -1019,7 +1019,9 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
   Future<void> _begin() async {
     final id = await RoutineDb.startRun(
         widget.db, widget.routine, widget.routine.isOpen ? 0 : _steps.length,
-        quick: widget.quick, source: widget.source);
+        quick: widget.quick,
+        source: widget.source,
+        startTier: widget.tier);
     if (mounted) setState(() => _runId = id);
   }
 

@@ -731,6 +731,9 @@ class RoutineDb {
     await _ensureColumn(db, 'routine_runs', 'abort_reason', "TEXT DEFAULT ''");
     await _ensureColumn(db, 'routine_runs', 'step_log', "TEXT DEFAULT ''");
     await _ensureColumn(db, 'status_records', 'recorded_at', "TEXT DEFAULT ''");
+    // v30：开始执行那一刻的电量档（0/1/2，-1 = 没记到）。用来回答
+    // 「累的时候哪些事做不成」——档位是开始前的条件，不是做完后的结果。
+    await _ensureColumn(db, 'routine_runs', 'start_tier', 'INTEGER DEFAULT -1');
     await _backfillDomain(db);
     try {
       await migrateMedicalTreats(db);
@@ -1298,14 +1301,15 @@ class RoutineDb {
   }
 
   static Future<int> startRun(Database db, RoutineDef r, int totalSteps,
-      {bool quick = false, String source = ''}) async {
+      {bool quick = false, String source = '', int startTier = -1}) async {
     try {
-      // 老库可能还没跑到 V6.15 的补列（测试里直接建库时）：补一下，不能因为
-      // 一条新字段让「开始」写不进去。
+      // 老库可能还没跑到 V6.15 / V6.16 的补列（测试里直接建库时）：补一下，
+      // 不能因为一条新字段让「开始」写不进去。
       await _ensureColumn(db, 'routine_runs', 'quick', 'INTEGER DEFAULT 0');
       await _ensureColumn(db, 'routine_runs', 'source', "TEXT DEFAULT ''");
       await _ensureColumn(db, 'routine_runs', 'abort_reason', "TEXT DEFAULT ''");
       await _ensureColumn(db, 'routine_runs', 'step_log', "TEXT DEFAULT ''");
+      await _ensureColumn(db, 'routine_runs', 'start_tier', 'INTEGER DEFAULT -1');
     } catch (_) {}
     return db.insert('routine_runs', {
       'routine_id': r.id,
@@ -1317,6 +1321,7 @@ class RoutineDb {
       'completed': 0,
       'quick': quick ? 1 : 0,
       'source': source,
+      'start_tier': startTier,
     });
   }
 

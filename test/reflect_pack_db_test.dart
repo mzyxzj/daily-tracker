@@ -164,4 +164,69 @@ void main() {
     expect(lines.first, contains('15:08'));
     await db.close();
   });
+
+  test('电量分档统计：按开始时的档位分组，未记录的旧执行单列', () async {
+    final db = await _memDb();
+    final rid = await db.insert('routines', {
+      'name': '写 20 分钟',
+      'kind': 'charge',
+      'icon': 'ev_write',
+      'window_start': 480,
+      'window_end': 720,
+      'weekdays': '',
+      'end_condition': '做完',
+      'min_energy': 0,
+      'quota_per_day': 1,
+      'mode': 'steps',
+      'open_package': '',
+      'open_url': '',
+      'material': '',
+      'sort_order': 0,
+      'active_version': 1,
+      'created_at': '2026-12-01T00:00:00.000',
+      'enabled': 1,
+    });
+    Future<void> addRun(String date, int tier, bool done) async {
+      await db.insert('routine_runs', {
+        'routine_id': rid,
+        'version': 1,
+        'date': date,
+        'started_at': '${date}T10:00:00.000',
+        'ended_at': '${date}T10:05:00.000',
+        'done_steps': done ? 2 : 1,
+        'total_steps': 2,
+        'aborted_at': 0,
+        'feel': 1,
+        'completed': done ? 1 : 0,
+        'quick': 0,
+        'source': 'pick',
+        'abort_reason': '',
+        'step_log': '',
+        'start_tier': tier,
+      });
+    }
+
+    await addRun('2026-12-20', 0, false);
+    await addRun('2026-12-21', 0, true);
+    await addRun('2026-12-22', 0, false);
+    await addRun('2026-12-21', 2, true);
+    await addRun('2026-12-22', 2, true);
+    await addRun('2026-12-22', -1, false);
+
+    final stats = await batteryTierStats(db, now: DateTime(2026, 12, 23, 12));
+    expect(stats.map((s) => s.label).toList(), ['未记录', '累', '清醒']);
+    final lei = stats.firstWhere((s) => s.label == '累');
+    expect(lei.started, 3);
+    expect(lei.done, 1);
+    expect(lei.rate, 33);
+    final xing = stats.firstWhere((s) => s.label == '清醒');
+    expect(xing.rate, 100);
+    expect(xing.weak, isTrue); // 只有 2 次
+
+    final pack = await buildReviewPack(db,
+        date: '2026-12-23', now: DateTime(2026, 12, 23, 12));
+    expect(pack.text, contains('累：开始 3 次，完成 1 次（33%）'));
+    expect(pack.text, contains('清醒：开始 2 次，完成 2 次（100%）（样本少）'));
+    await db.close();
+  });
 }
