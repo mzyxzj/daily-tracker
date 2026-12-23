@@ -214,6 +214,9 @@ class RoutineDef {
   final List<List<int>> windows;
   final bool enabled; // 关掉只是不推，历史还在
   final List<RoutineStep> quickSteps; // 2 分钟版：累的时候只做这几步
+  /// 归属的规划目标（路径文本，如「科技树 › 健康 › 体重减到105斤」）。
+  /// 空 = 没挂目标，复盘里算「规划外」。
+  final String planGoal;
 
   const RoutineDef({
     required this.id,
@@ -238,6 +241,7 @@ class RoutineDef {
     this.windows = const [],
     this.enabled = true,
     this.quickSteps = const [],
+    this.planGoal = '',
   });
 
   /// 复制一份、改几个字段。列表里就地改开关时用它，比手写 20 个参数稳。
@@ -246,6 +250,7 @@ class RoutineDef {
     String? domain,
     int? gain,
     int? minutes,
+    String? planGoal,
   }) =>
       RoutineDef(
         id: id,
@@ -270,6 +275,7 @@ class RoutineDef {
         windows: windows,
         enabled: enabled ?? this.enabled,
         quickSteps: quickSteps,
+        planGoal: planGoal ?? this.planGoal,
       );
 
   RoutineKind get k => kindOf(kind);
@@ -863,6 +869,8 @@ class RoutineDb {
     // v31：结局四态。只有明确点了按钮才算「完成 / 中断」；系统自己收掉、
     // 按返回、切出去没回来的，一律「未结算」；0 步秒退的「误触」。
     await _ensureColumn(db, 'routine_runs', 'end_state', "TEXT DEFAULT ''");
+    // v33：事件挂到规划目标（V6.20）。空 = 没挂，复盘算「规划外」。
+    await _ensureColumn(db, 'routines', 'plan_goal', "TEXT DEFAULT ''");
     await _backfillDomain(db);
     try {
       await migrateMedicalTreats(db);
@@ -1158,6 +1166,7 @@ class RoutineDb {
               windows: _parseWindows('${r['windows_json'] ?? ''}'),
               enabled: (r['enabled'] as num?)?.toInt() != 0,
               quickSteps: _parseSteps('${r['quick_json'] ?? ''}'),
+              planGoal: '${r['plan_goal'] ?? ''}',
             ))
         .toList();
   }
@@ -1293,6 +1302,7 @@ class RoutineDb {
         'active_version': 1,
         'enabled': def.enabled ? 1 : 0,
         'quick_json': quickJson,
+        'plan_goal': def.planGoal,
         'created_at': now,
       });
       version = 1;
@@ -1348,6 +1358,7 @@ class RoutineDb {
             'active_version': version,
             'enabled': def.enabled ? 1 : 0,
             'quick_json': quickJson,
+            'plan_goal': def.planGoal,
           },
           where: 'id = ?',
           whereArgs: [id]);

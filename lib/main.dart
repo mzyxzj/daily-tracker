@@ -82,7 +82,7 @@ class AppDatabase {
     final dir = await getApplicationDocumentsDirectory();
     return openDatabase(
       p.join(dir.path, 'daily_tracker.db'),
-      version: 32,
+      version: 33,
       onCreate: (db, v) async {
         await db.execute('CREATE TABLE status_items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, type TEXT NOT NULL, allow_inherit INTEGER DEFAULT 1, sort_order INTEGER DEFAULT 0)');
         await db.execute('CREATE TABLE status_records (id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, date TEXT NOT NULL, value TEXT DEFAULT "", UNIQUE(item_id, date))');
@@ -129,6 +129,10 @@ class AppDatabase {
         if (oldV.compareTo(32) == -1) {
           // v32：反馈补上下文（电量来路 / 从谁轮过来 / 连点合并次数 / 完成来源）。
           // 只加列，老反馈按默认值读；没有回填——猜出来的历史不值钱。
+          try { await RoutineDb.ensureTables(db); } catch (_) {}
+        }
+        if (oldV.compareTo(33) == -1) {
+          // v33：事件能挂到规划目标（plan_goal）。只加列，老事件默认没挂 = 规划外。
           try { await RoutineDb.ensureTables(db); } catch (_) {}
         }
         if (oldV.compareTo(31) == -1) {

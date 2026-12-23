@@ -679,4 +679,102 @@ void main() {
     expect(t, isNot(contains('67%')));
     await db.close();
   });
+
+  test('V6.20 事件能挂到规划目标：保存读取 plan_goal', () async {
+    final db = await _memDb();
+    final def = RoutineDef(
+      id: 0,
+      name: '接水喝',
+      kind: 'neutral',
+      icon: 'ev_test',
+      windowStart: 0,
+      windowEnd: 0,
+      weekdays: '',
+      endCondition: '做完',
+      minEnergy: 0,
+      quotaPerDay: 1,
+      mode: 'steps',
+      openPackage: '',
+      openUrl: '',
+      activeVersion: 1,
+      material: '',
+      planGoal: '科技树 › 健康 › 体重减到105斤',
+    );
+    final res = await RoutineDb.save(
+      db,
+      def: def,
+      steps: const [RoutineStep('喝一杯水')],
+      quickSteps: const [],
+    );
+    final loaded = await RoutineDb.load(db);
+    final r = loaded.firstWhere((x) => x.id == res.id);
+    expect(r.planGoal, '科技树 › 健康 › 体重减到105斤');
+    await db.close();
+  });
+
+  test('V6.20 今日目标对照：按目标聚合，规划外单列', () async {
+    final db = await _memDb();
+    const date = '2026-12-23';
+    final now = DateTime(2026, 12, 23, 22, 0);
+    Future<int> addRoutine(String name, String goal) {
+      return db.insert('routines', {
+        'name': name,
+        'kind': 'neutral',
+        'icon': 'ev_test',
+        'window_start': 0,
+        'window_end': 0,
+        'weekdays': '',
+        'end_condition': '做完',
+        'min_energy': 0,
+        'quota_per_day': 1,
+        'mode': 'steps',
+        'open_package': '',
+        'open_url': '',
+        'material': '',
+        'sort_order': 0,
+        'active_version': 1,
+        'created_at': '2026-12-01T00:00:00.000',
+        'enabled': 1,
+        'plan_goal': goal,
+      });
+    }
+
+    final a = await addRoutine('接水喝', '科技树 › 健康 › 体重减到105斤');
+    final b = await addRoutine('听音乐', '');
+    final c = await addRoutine('称体重', '科技树 › 健康 › 体重减到105斤');
+    final d = await addRoutine('未做的目标事件', '医疗 › 预防 › 戒短视频');
+    // 今天：接水喝做完、听音乐做完、称体重中断；戒短视频相关没动。
+    for (final e in [
+      [a, 'done', 1],
+      [b, 'done', 1],
+      [c, 'aborted', 1],
+    ]) {
+      final rid = e[0] as int;
+      final st = e[1] as String;
+      final done = (e[2] as int) == 1 && st == 'done';
+      await db.insert('routine_runs', {
+        'routine_id': rid,
+        'version': 1,
+        'date': date,
+        'started_at': '2026-12-23T10:00:00.000',
+        'ended_at': '2026-12-23T10:05:00.000',
+        'done_steps': done ? 1 : 1,
+        'total_steps': 1,
+        'feel': st == 'done' ? 1 : 2,
+        'completed': done ? 1 : 0,
+        'source': 'choose',
+        'end_state': st,
+        'aborted_at': st == 'aborted' ? 1 : 0,
+      });
+    }
+
+    final pack = await buildReviewPack(db, date: date, now: now);
+    final t = pack.text;
+    expect(t, contains('今日目标对照'));
+    expect(t,
+        contains('科技树 › 健康 › 体重减到105斤：接水喝、称体重（2 件，完成 1）'));
+    expect(t, contains('今天没动：医疗 › 预防 › 戒短视频'));
+    expect(t, contains('规划外（没挂目标）：听音乐（共 1 件）'));
+    await db.close();
+  });
 }

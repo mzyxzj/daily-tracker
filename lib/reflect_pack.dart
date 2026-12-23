@@ -773,6 +773,17 @@ Future<ReflectPack> buildReviewPack(
     } catch (_) {}
   } catch (_) {}
 
+  // ---- 今日：目标对照 ----
+  // 复盘能不能说「跑没跑偏」，靠这一块：把今天做的事按「挂到哪个规划目标」
+  // 聚合。整棵规划树不进来（会稀释注意力），只进来「挂过事件的目标」。
+  b.section('今日目标对照');
+  try {
+    final lines = await _goalTodayLines(db, date: date);
+    for (final l in lines) {
+      b.add(l);
+    }
+  } catch (_) {}
+
   // ---- 今日：日程 ----
   b.section('今日日程');
   try {
@@ -928,6 +939,101 @@ Future<ReflectPack> buildReviewPack(
   } catch (_) {}
 
   return b.build(date);
+}
+
+/// 今日目标对照：把今天做的事按「挂到哪个规划目标」聚合。
+///
+/// 只读三层，整棵规划树不进复盘（会稀释注意力）：
+/// - 有事件挂靠、今天做了的目标 → 「目标：做了哪些事件（N 件，完成 M）」；
+/// - 有事件挂靠、今天没动的目标 → 「今天没动：…」；
+/// - 没挂目标的事件 → 单列「规划外」。
+Future<List<String>> _goalTodayLines(Database db, {required String date}) async {
+  final out = <String>[];
+  // id -> (name, plan_goal)
+  final routines = <int, Map<String, String>>{};
+  try {
+    final rs = await db.query('routines', columns: ['id', 'name', 'plan_goal']);
+    for (final r in rs) {
+      routines[(r['id'] as num).toInt()] = {
+        'name': '${r['name'] ?? ''}',
+        'goal': '${r['plan_goal'] ?? ''}'.trim(),
+      };
+    }
+  } catch (_) {
+    return out;
+  }
+
+  // 今天有结论的执行（做完 / 明确中断）；未结算、误触不进对照。
+  final startsByRoutine = <int, int>{};
+  final doneByRoutine = <int, int>{};
+  try {
+    final rows =
+        await db.query('routine_runs', where: 'date = ?', whereArgs: [date]);
+    for (final r in rows) {
+      final st = RoutineDb.endStateOf(r);
+      if (st != kEndDone && st != kEndAborted) continue;
+      final rid = (r['routine_id'] as num?)?.toInt() ?? 0;
+      startsByRoutine[rid] = (startsByRoutine[rid] ?? 0) + 1;
+      if (st == kEndDone) {
+        doneByRoutine[rid] = (doneByRoutine[rid] ?? 0) + 1;
+      }
+    }
+  } catch (_) {}
+
+  final goalEvents = <String, List<String>>{}; // 目标 -> 今天做了的事件名
+  final goalDone = <String, int>{};
+  final unplanned = <String>[];
+  final allGoals = <String>{};
+  for (final e in routines.entries) {
+    final goal = e.value['goal']!;
+    final name = e.value['name']!;
+    if (goal.isNotEmpty) allGoals.add(goal);
+    final n = startsByRoutine[e.key] ?? 0;
+    if (n == 0) continue;
+    if (goal.isEmpty) {
+      unplanned.add(name);
+    } else {
+      goalEvents.putIfAbsent(goal, () => []).add(name);
+      goalDone[goal] = (goalDone[goal] ?? 0) + (doneByRoutine[e.key] ?? 0);
+    }
+  }
+
+  if (allGoals.isEmpty) {
+    out.add('还没有事件挂到规划目标（全部算「规划外」）。'
+        '建议给常做的事标一下它在为规划里的哪条出力。');
+    if (unplanned.isNotEmpty) _addNames(out, '规划外', unplanned, 8);
+    return out;
+  }
+
+  final moved = <String>[];
+  for (final g in allGoals) {
+    final evs = goalEvents[g];
+    if (evs == null || evs.isEmpty) continue;
+    final d = goalDone[g] ?? 0;
+    moved.add('$g：${evs.join('、')}（${evs.length} 件，完成 $d）');
+  }
+  final idle = allGoals.where((g) => goalEvents[g] == null || goalEvents[g]!.isEmpty).toList();
+
+  if (moved.isNotEmpty) {
+    out.addAll(moved);
+  } else {
+    out.add('今天做的全在规划外（挂了目标的一个都没动）。');
+  }
+  if (idle.isNotEmpty) {
+    out.add('今天没动：${idle.take(5).join('、')}'
+        '${idle.length > 5 ? '（等 ${idle.length} 个）' : ''}');
+  }
+  if (unplanned.isNotEmpty) {
+    _addNames(out, '规划外（没挂目标）', unplanned, 8);
+  }
+  return out;
+}
+
+void _addNames(List<String> out, String head, List<String> names, int cap) {
+  final shown = names.take(cap).join('、');
+  var line = '$head：$shown（共 ${names.length} 件）';
+  if (names.length > cap) line += '，另有 ${names.length - cap} 件未列出';
+  out.add(line);
 }
 
 /// 把每个有活动的事件拼成一段「档案」，返回可直接 add 的字符串列表。

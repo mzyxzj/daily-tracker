@@ -16,6 +16,7 @@ import 'event_domain.dart';
 import 'event_icons.dart';
 import 'event_tile.dart';
 import 'module_pick.dart';
+import 'plan.dart';
 import 'routine.dart';
 import 'routine_tool.dart';
 import 'routine_tools.dart';
@@ -316,6 +317,9 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
   late String _domain;
   late String _kind;
 
+  /// 归属的规划目标（路径文本，如「科技树 › 健康 › 体重减到105斤」）。
+  late String _planGoal;
+
   /// 这个事件的时段，至少一段。每项 [开始, 结束]，分钟。
   late List<List<int>> _wins;
 
@@ -348,6 +352,7 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
     _iconCtrl = TextEditingController(text: _icon);
     _domain = r?.domain ?? widget.initialDomain ?? kDomSelf;
     _kind = r?.kind ?? 'drain';
+    _planGoal = r?.planGoal ?? '';
     _wins = r == null
         ? [
             [19 * 60, 21 * 60]
@@ -630,6 +635,7 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
       minutes: widget.routine?.minutes ?? 0,
       enabled: _enabled,
       quickSteps: _quickOn ? _quick : const [],
+      planGoal: _planGoal,
     );
     try {
       final res = await RoutineDb.save(
@@ -653,6 +659,26 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
       if (mounted) setState(() => _saving = false);
       _snack('没存上，再试一次');
     }
+  }
+
+  Future<void> _pickPlanGoal() async {
+    final nodes = await loadPlanNodes(widget.db);
+    if (!mounted) return;
+    if (nodes.isEmpty) {
+      _snack('先去「规划」页导入或新建一张导图，才能挂目标');
+      return;
+    }
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: _kCard,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (c) => _PlanGoalSheet(nodes: nodes, current: _planGoal),
+    );
+    if (picked == null) return;
+    setState(() => _planGoal = picked == '__none__' ? '' : picked);
   }
 
   Future<void> _delete() async {
@@ -1615,6 +1641,41 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
                   '得清醒', _minEnergy == 2, () => setState(() => _minEnergy = 2),
                   accent: _kGreen),
             ]),
+            const SizedBox(height: 12),
+            _label('归属哪个目标（事件为规划里的哪条出力）'),
+            GestureDetector(
+              onTap: _pickPlanGoal,
+              child: Container(
+                width: double.infinity,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF1B2230),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: _kLine),
+                ),
+                child: Row(children: [
+                  Icon(
+                    _planGoal.isEmpty
+                        ? Icons.flag_outlined
+                        : Icons.flag,
+                    size: 17,
+                    color: _planGoal.isEmpty ? _kSub : _kAmber,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _planGoal.isEmpty ? '未挂目标（复盘里算「规划外」）' : _planGoal,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: _planGoal.isEmpty ? _kSub : _kInk,
+                      ),
+                    ),
+                  ),
+                  const Icon(Icons.chevron_right, size: 18, color: _kSub),
+                ]),
+              ),
+            ),
             const SizedBox(height: 6),
           ]),
           _section('怎么执行', [
@@ -1798,6 +1859,81 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// 规划目标选择器：把规划树按层级缩进摊成一张列表。
+class _PlanGoalSheet extends StatelessWidget {
+  final List<PlanNode> nodes;
+  final String current;
+  const _PlanGoalSheet({required this.nodes, required this.current});
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      top: false,
+      child: Container(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(context).size.height * 0.7,
+        ),
+        padding: const EdgeInsets.fromLTRB(20, 14, 20, 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('挂到哪个目标',
+                style: TextStyle(
+                    fontSize: 15, fontWeight: FontWeight.w600, color: _kInk)),
+            const SizedBox(height: 4),
+            const Text('选一个节点，事件就算为它出力；没选就是「规划外」。',
+                style: TextStyle(fontSize: 11, color: _kSub)),
+            const SizedBox(height: 8),
+            Flexible(
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  _goalTile(context, '', '不挂目标（规划外）',
+                      depth: -1, selected: current.isEmpty),
+                  const Divider(height: 16, color: _kLine),
+                  for (final n in nodes)
+                    _goalTile(context, n.key, n.text,
+                        depth: n.path.length - 1,
+                        selected: n.key == current),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _goalTile(BuildContext context, String key, String text,
+      {required int depth, required bool selected}) {
+    return InkWell(
+      onTap: () => Navigator.pop(context, key.isEmpty ? '__none__' : key),
+      child: Padding(
+        padding: EdgeInsets.only(left: (depth.clamp(0, 6)) * 14.0, top: 6, bottom: 6),
+        child: Row(children: [
+          Icon(
+            selected ? Icons.radio_button_checked : Icons.radio_button_off,
+            size: 16,
+            color: selected ? _kAmber : _kSub,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(
+                fontSize: 13,
+                color: selected ? _kAmber : _kInk,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+              ),
+            ),
+          ),
+        ]),
       ),
     );
   }
