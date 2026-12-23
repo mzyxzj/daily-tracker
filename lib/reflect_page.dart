@@ -1081,7 +1081,7 @@ class _ReflectPageState extends State<ReflectPage> {
         const Text('开始时的电量档 vs 完成（近 14 天）',
             style: TextStyle(fontSize: 12.5, color: _ink, fontWeight: FontWeight.w700)),
         const SizedBox(height: 3),
-        const Text('电量是随手点的自评，只看「开始那一刻在哪一档」，不代表成败是电量造成的；带 ⚠ 的样本不足 5 次，先别当结论。',
+        const Text('电量是随手点的自评，只看「开始那一刻在哪一档」，不代表成败是电量造成的。只统计有结论的执行（做完 / 点了这次不做了），未结算和误触不算；带 ⚠ 的样本不足 5 次，先别当结论。',
             style: TextStyle(fontSize: 10.5, color: _sub, height: 1.45)),
         const SizedBox(height: 9),
         if (known.isEmpty)

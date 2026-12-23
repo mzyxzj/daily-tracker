@@ -82,7 +82,7 @@ class AppDatabase {
     final dir = await getApplicationDocumentsDirectory();
     return openDatabase(
       p.join(dir.path, 'daily_tracker.db'),
-      version: 30,
+      version: 31,
       onCreate: (db, v) async {
         await db.execute('CREATE TABLE status_items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, type TEXT NOT NULL, allow_inherit INTEGER DEFAULT 1, sort_order INTEGER DEFAULT 0)');
         await db.execute('CREATE TABLE status_records (id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, date TEXT NOT NULL, value TEXT DEFAULT "", UNIQUE(item_id, date))');
@@ -125,6 +125,12 @@ class AppDatabase {
           // v27：归因的选项从写死的六条搬进 medical_cause_presets，
           // 建表时顺手把原来那六条种进去，老的用法一点没变。
           try { await MedicalDb.ensureTables(db); } catch (_) {}
+        }
+        if (oldV.compareTo(31) == -1) {
+          // v31：结局四态。老记录按已有字段回填——只有明确点过按钮的才算
+          // 中断；被系统收掉 / 自动回首页的归「未结算」；0 步秒退归「误触」。
+          try { await RoutineDb.ensureTables(db); } catch (_) {}
+          try { await RoutineDb.backfillEndState(db); } catch (_) {}
         }
         if (oldV.compareTo(30) == -1) {
           // v30：执行记录补「开始那一刻的电量档」，用来做分档完成率；

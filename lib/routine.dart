@@ -375,6 +375,9 @@ class RoutineRun {
   final int feel; // -1 没打分 / 0 太简单 / 1 刚好 / 2 太难
   final bool completed;
 
+  /// 结局：done / aborted / unset / discard，见 RoutineDb.endStateOf。
+  final String endState;
+
   const RoutineRun({
     required this.id,
     required this.routineId,
@@ -387,6 +390,7 @@ class RoutineRun {
     this.abortedAt = 0,
     this.feel = -1,
     this.completed = false,
+    this.endState = '',
   });
 
   static RoutineRun fromRow(Map row) => RoutineRun(
@@ -401,6 +405,7 @@ class RoutineRun {
         abortedAt: (row['aborted_at'] as num?)?.toInt() ?? 0,
         feel: (row['feel'] as num?)?.toInt() ?? -1,
         completed: (row['completed'] as num?)?.toInt() == 1,
+        endState: '${row['end_state'] ?? ''}',
       );
 }
 
@@ -648,7 +653,83 @@ RoutinePick? pickRoutine({
 
 // ==================== 存取 ====================
 
+/// 一次执行的结局。分四态的理由：
+///
+/// 只有**人明确点了按钮**才算「完成」或「中断」。按返回、切出去查东西、
+/// 被系统杀掉、离开太久自动回首页——这些都不是人说的「我不做了」，
+/// 只能记「未结算」。0 步且几秒内就离开的，多半是点错了，记「误触」，
+/// 连「开始了一次」都不算。
+const String kEndDone = 'done';
+const String kEndAborted = 'aborted';
+const String kEndUnset = 'unset';
+const String kEndDiscard = 'discard';
+
+/// 旧版本（V6.15 ～ V6.16）在 dispose 里补记时写死的原因。
+const String kAutoCloseReason = '离开太久自动收掉';
+
 class RoutineDb {
+  /// 一行执行记录的结局。规则只有一条：看有没有人明确按过按钮。
+  ///
+  /// 老数据没有 end_state 列时按已存字段推：
+  ///   - 完成 → done
+  ///   - 原因非空且不是「自动收掉」→ aborted
+  ///   - 有 aborted_at 但没体感（旧版 dispose 补的）→ unset
+  ///   - 其余结束了的 → unset；还没结束的 → ''（进行中）
+  static String endStateOf(Map row) {
+    final v = '${row['end_state'] ?? ''}'.trim();
+    if (v.isNotEmpty) return v;
+    if (((row['completed'] as num?)?.toInt() ?? 0) == 1) return kEndDone;
+    final reason = '${row['abort_reason'] ?? ''}'.trim();
+    if (reason.isNotEmpty) {
+      return reason == kAutoCloseReason ? kEndUnset : kEndAborted;
+    }
+    final feel = (row['feel'] as num?)?.toInt() ?? -1;
+    final ab = (row['aborted_at'] as num?)?.toInt() ?? 0;
+    // 旧版「太难了，先停」会写 aborted_at + feel=2；dispose 补记只写 aborted_at。
+    if (ab > 0 && feel >= 0) return kEndAborted;
+    final ended = '${row['ended_at'] ?? ''}'.trim();
+    if (ended.isEmpty && ab == 0) return '';
+    return kEndUnset;
+  }
+
+  /// v31 一次性回填：把老记录也归进四态。
+  /// 0 步、没体感、没点过步骤、10 秒内结束的未结算 → 误触。
+  static Future<void> backfillEndState(Database db) async {
+    try {
+      await _ensureColumn(db, 'routine_runs', 'end_state', "TEXT DEFAULT ''");
+    } catch (_) {
+      return;
+    }
+    List<Map<String, Object?>> rows;
+    try {
+      rows = await db.query('routine_runs',
+          where: "end_state IS NULL OR end_state = ''");
+    } catch (_) {
+      return;
+    }
+    for (final r in rows) {
+      var st = endStateOf(r);
+      if (st.isEmpty) continue; // 还在进行中，不动
+      if (st == kEndUnset) {
+        final started = DateTime.tryParse('${r['started_at'] ?? ''}');
+        final ended = DateTime.tryParse('${r['ended_at'] ?? ''}');
+        final secs = (started == null || ended == null)
+            ? -1
+            : ended.difference(started).inSeconds;
+        final doneSteps = (r['done_steps'] as num?)?.toInt() ?? 0;
+        final feel = (r['feel'] as num?)?.toInt() ?? -1;
+        final log = '${r['step_log'] ?? ''}'.trim();
+        if (doneSteps == 0 && feel < 0 && log.isEmpty && secs >= 0 && secs < 10) {
+          st = kEndDiscard;
+        }
+      }
+      try {
+        await db.update('routine_runs', {'end_state': st},
+            where: 'id = ?', whereArgs: [r['id']]);
+      } catch (_) {}
+    }
+  }
+
   static Future<void> ensureTables(Database db) async {
     await db.execute('''CREATE TABLE IF NOT EXISTS routines (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -734,6 +815,9 @@ class RoutineDb {
     // v30：开始执行那一刻的电量档（0/1/2，-1 = 没记到）。用来回答
     // 「累的时候哪些事做不成」——档位是开始前的条件，不是做完后的结果。
     await _ensureColumn(db, 'routine_runs', 'start_tier', 'INTEGER DEFAULT -1');
+    // v31：结局四态。只有明确点了按钮才算「完成 / 中断」；系统自己收掉、
+    // 按返回、切出去没回来的，一律「未结算」；0 步秒退的「误触」。
+    await _ensureColumn(db, 'routine_runs', 'end_state', "TEXT DEFAULT ''");
     await _backfillDomain(db);
     try {
       await migrateMedicalTreats(db);
@@ -1310,6 +1394,7 @@ class RoutineDb {
       await _ensureColumn(db, 'routine_runs', 'abort_reason', "TEXT DEFAULT ''");
       await _ensureColumn(db, 'routine_runs', 'step_log', "TEXT DEFAULT ''");
       await _ensureColumn(db, 'routine_runs', 'start_tier', 'INTEGER DEFAULT -1');
+      await _ensureColumn(db, 'routine_runs', 'end_state', "TEXT DEFAULT ''");
     } catch (_) {}
     return db.insert('routine_runs', {
       'routine_id': r.id,
@@ -1335,11 +1420,17 @@ class RoutineDb {
     int feel = -1,
     String abortReason = '',
     String stepLog = '',
+    String endState = '',
   }) async {
     try {
       await _ensureColumn(db, 'routine_runs', 'abort_reason', "TEXT DEFAULT ''");
       await _ensureColumn(db, 'routine_runs', 'step_log', "TEXT DEFAULT ''");
+      await _ensureColumn(db, 'routine_runs', 'end_state', "TEXT DEFAULT ''");
     } catch (_) {}
+    // 没显式给结局时按最保守的算：完成了才算完成，其余都是「未结算」。
+    final st = endState.isNotEmpty
+        ? endState
+        : (completed ? kEndDone : kEndUnset);
     await db.update(
         'routine_runs',
         {
@@ -1351,9 +1442,41 @@ class RoutineDb {
           'completed': completed ? 1 : 0,
           'abort_reason': abortReason,
           'step_log': stepLog,
+          'end_state': st,
         },
         where: 'id = ?',
         whereArgs: [id]);
+  }
+
+  /// 最近两天还没结算的执行（没点过任何按钮就离开了）。首页拿来补一句。
+  static Future<List<Map<String, dynamic>>> unsettledRuns(Database db,
+      {DateTime? now}) async {
+    final n = now ?? DateTime.now();
+    final from = _dateKey(n.subtract(const Duration(days: 1)));
+    try {
+      final rows = await db.rawQuery(
+          'SELECT r.*, d.name AS routine_name FROM routine_runs r '
+          'LEFT JOIN routines d ON d.id = r.routine_id '
+          "WHERE r.end_state = 'unset' AND r.date >= ? "
+          'ORDER BY r.id DESC LIMIT 3',
+          [from]);
+      return rows.map((e) => Map<String, dynamic>.from(e)).toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// 给一条「未结算」补结局：做完了 / 没做 / 误点。
+  static Future<void> resolveUnsettled(
+      Database db, int runId, String state) async {
+    final patch = <String, Object?>{'end_state': state};
+    if (state == kEndDone) {
+      patch['completed'] = 1;
+    } else if (state == kEndAborted) {
+      patch['abort_reason'] = '事后补记：没做';
+    }
+    await db.update('routine_runs', patch,
+        where: 'id = ?', whereArgs: [runId]);
   }
 
   // ---- 时间模板 ----

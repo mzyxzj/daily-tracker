@@ -91,19 +91,27 @@ Future<List<TierStat>> batteryTierStats(
   final from = _ymd(
       DateTime(n.year, n.month, n.day).subtract(Duration(days: days - 1)));
   final rows = await db.rawQuery(
-      "SELECT COALESCE(start_tier, -1) AS t, COUNT(*) AS c, "
-      "SUM(CASE WHEN completed = 1 THEN 1 ELSE 0 END) AS d "
-      "FROM routine_runs "
-      "WHERE date >= ? AND ended_at IS NOT NULL AND ended_at != '' "
-      "GROUP BY t ORDER BY t",
+      'SELECT * FROM routine_runs '
+      "WHERE date >= ? AND ended_at IS NOT NULL AND ended_at != ''",
       [from]);
-  final out = <TierStat>[];
+  // 只统计「有结论的」：做完 + 明确中断。未结算和误触不算，
+  // 否则「开了没结算」会把某一档的完成率拉低，看着像那档做不成。
+  final acc = <int, List<int>>{};
   for (final r in rows) {
-    final t = (r['t'] as num?)?.toInt() ?? -1;
+    final st = RoutineDb.endStateOf(r);
+    if (st != kEndDone && st != kEndAborted) continue;
+    final t = (r['start_tier'] as num?)?.toInt() ?? -1;
+    final e = acc.putIfAbsent(t, () => [0, 0]);
+    e[0] += 1;
+    if (st == kEndDone) e[1] += 1;
+  }
+  final keys = acc.keys.toList()..sort();
+  final out = <TierStat>[];
+  for (final t in keys) {
     out.add(TierStat(
       label: t < 0 ? '未记录' : batteryName(t),
-      started: (r['c'] as num?)?.toInt() ?? 0,
-      done: (r['d'] as num?)?.toInt() ?? 0,
+      started: acc[t]![0],
+      done: acc[t]![1],
     ));
   }
   return out;
@@ -223,6 +231,7 @@ class ReflectDb {
     await _ensureColumn(db, 'routine_runs', 'source', "TEXT DEFAULT ''");
     await _ensureColumn(db, 'routine_runs', 'abort_reason', "TEXT DEFAULT ''");
     await _ensureColumn(db, 'routine_runs', 'step_log', "TEXT DEFAULT ''");
+    await _ensureColumn(db, 'routine_runs', 'end_state', "TEXT DEFAULT ''");
 
     // 状态记录原来只有「哪一天」，没有「几点写的」。补上才能分辨实时记的
     // 和晚上补的；老记录留空，不猜。
@@ -611,13 +620,19 @@ Future<ReflectPack> buildReviewPack(
         }
       }
 
+      var discards = 0;
       for (final r in runs) {
+        final state = RoutineDb.endStateOf(r);
+        // 0 步、几秒就退出：连「开始了一次」都不算，只报个数。
+        if (state == kEndDiscard) {
+          discards++;
+          continue;
+        }
         final rid = (r['routine_id'] as num?)?.toInt() ?? 0;
         final ver = (r['version'] as num?)?.toInt() ?? 1;
         final name = '${r['routine_name'] ?? '已删除的事件'}';
         final quick = ((r['quick'] as num?)?.toInt() ?? 0) == 1;
         final source = _winnerLabel('${r['source'] ?? ''}');
-        final completed = ((r['completed'] as num?)?.toInt() ?? 0) == 1;
         final doneSteps = (r['done_steps'] as num?)?.toInt() ?? 0;
         final totalSteps = (r['total_steps'] as num?)?.toInt() ?? 0;
         final abortedAt = (r['aborted_at'] as num?)?.toInt() ?? 0;
@@ -628,19 +643,19 @@ Future<ReflectPack> buildReviewPack(
         final dur = ended.isEmpty ? '' : _durText(started, ended);
         final steps = await stepsOf(rid, ver);
         String abortDesc = '';
-        if (abortedAt > 0) {
+        if (state == kEndAborted && abortedAt > 0) {
           final idx = abortedAt - 1;
           final stepText = idx >= 0 && idx < steps.length ? steps[idx] : '';
           abortDesc = '，中断在第 $abortedAt 步'
               '${stepText.isEmpty ? '' : '（“$stepText”）'}';
         }
         final tail = <String>[];
-        if (completed) {
+        if (state == kEndDone) {
           tail.add('完成 $doneSteps/$totalSteps 步');
-        } else if (abortedAt > 0) {
-          tail.add('中途停下（做到 $doneSteps/$totalSteps）');
+        } else if (state == kEndAborted) {
+          tail.add('中途停下（点了「这次不做了」，做到 $doneSteps/$totalSteps）');
         } else {
-          tail.add('未完成（做到 $doneSteps/$totalSteps）');
+          tail.add('未结算（没点按钮就离开，不代表没做）');
         }
         if (dur.isNotEmpty) tail.add('用时 $dur');
         if (feel >= 0) tail.add('体感：${_feelLabel(feel)}');
@@ -648,6 +663,9 @@ Future<ReflectPack> buildReviewPack(
         b.add('${_hm(started)} 开始「$name」${quick ? ' · 2 分钟版' : ''}'
             '${source.isEmpty ? '' : '（$source）'}'
             '$abortDesc：${tail.join('，')}');
+      }
+      if (discards > 0) {
+        b.add('另有 $discards 次点开又立刻退出（误触，未计入任何统计）');
       }
     }
   } catch (_) {}
@@ -852,6 +870,7 @@ Future<ReflectPack> buildReviewPack(
       b.add('还没有带电量档的执行记录（这版之后开始的事才会记；旧记录归「未记录」）');
     } else {
       b.add('说明：只比较「开始那一刻在哪一档」，不代表成败是电量造成的；'
+          '只算有结论的执行（做完 / 明确点了这次不做了），未结算与误触不计入；'
           '样本少于 5 次的档位不要下结论。');
       for (final s in known) {
         b.add('${s.label}：开始 ${s.started} 次，完成 ${s.done} 次（${s.rate}%）'
@@ -1006,19 +1025,28 @@ Future<List<String>> _loadProfiles(
     final pushedDays = fshow.map((e) => '${e['at'] ?? ''}'.length >= 10 ? '${e['at']}'.substring(0, 10) : '').toSet().length;
     final rejected = fb.where((e) => ((e['routine_id'] as num?)?.toInt() ?? 0) == def.id && ((e['signal'] as num?)?.toInt() ?? -1) == kFbRejected).length;
     final quit = fb.where((e) => ((e['routine_id'] as num?)?.toInt() ?? 0) == def.id && ((e['signal'] as num?)?.toInt() ?? -1) == kFbQuit).length;
-    final started = fruns.length;
-    final completed = fruns.where((r) => ((r['completed'] as num?)?.toInt() ?? 0) == 1).length;
-    final quickRuns = fruns.where((r) => ((r['quick'] as num?)?.toInt() ?? 0) == 1).toList();
-    final quickDone = quickRuns.where((r) => ((r['completed'] as num?)?.toInt() ?? 0) == 1).length;
+    // 只有「做完了」和「明确点了这次不做了」才有结论。未结算、误触都不进
+    // 完成率和断点——否则点开又退出会被算成「总是卡在第 1 步」。
+    final states = {for (final r in fruns) r['id']: RoutineDb.endStateOf(r)};
+    final settled = fruns
+        .where((r) => states[r['id']] == kEndDone || states[r['id']] == kEndAborted)
+        .toList();
+    final unsetCount = states.values.where((v) => v == kEndUnset).length;
+    final discardCount = states.values.where((v) => v == kEndDiscard).length;
+    final started = settled.length;
+    final completed = settled.where((r) => states[r['id']] == kEndDone).length;
+    final abortedCount = settled.where((r) => states[r['id']] == kEndAborted).length;
+    final quickRuns = settled.where((r) => ((r['quick'] as num?)?.toInt() ?? 0) == 1).toList();
+    final quickDone = quickRuns.where((r) => states[r['id']] == kEndDone).length;
 
     final abortedSteps = <int, int>{};
-    for (final r in fruns) {
-      if (((r['completed'] as num?)?.toInt() ?? 0) == 1) continue;
+    for (final r in settled) {
+      if (states[r['id']] != kEndAborted) continue;
       final a = (r['aborted_at'] as num?)?.toInt() ?? 0;
       if (a > 0) abortedSteps[a] = (abortedSteps[a] ?? 0) + 1;
     }
 
-    final feels = fruns
+    final feels = settled
         .map((r) => (r['feel'] as num?)?.toInt() ?? -1)
         .where((f) => f >= 0)
         .toList();
@@ -1028,7 +1056,7 @@ Future<List<String>> _loadProfiles(
 
     // 中位时长。
     final durations = <int>[];
-    for (final r in fruns) {
+    for (final r in settled) {
       final a = DateTime.tryParse('${r['started_at'] ?? ''}');
       final b = DateTime.tryParse('${r['ended_at'] ?? ''}');
       if (a == null || b == null) continue;
@@ -1044,27 +1072,34 @@ Future<List<String>> _loadProfiles(
 
     // 最近 3 次逐条。
     final recent = <String>[];
-    for (final r in fruns.reversed.take(3).toList().reversed) {
+    final recentPool = fruns
+        .where((r) => states[r['id']] != kEndDiscard)
+        .toList();
+    for (final r in recentPool.reversed.take(3).toList().reversed) {
       final rid = (r['routine_id'] as num?)?.toInt() ?? 0;
       final ver = (r['version'] as num?)?.toInt() ?? 1;
       final steps = await stepsOf(rid, ver);
       final startedAt = '${r['started_at'] ?? ''}';
       final endedAt = '${r['ended_at'] ?? ''}';
-      final ok = ((r['completed'] as num?)?.toInt() ?? 0) == 1;
+      final rstate = states[r['id']] ?? '';
       final ds = (r['done_steps'] as num?)?.toInt() ?? 0;
       final ts = (r['total_steps'] as num?)?.toInt() ?? 0;
       final ab = (r['aborted_at'] as num?)?.toInt() ?? 0;
       final reason = _abortReasonLabel('${r['abort_reason'] ?? ''}');
       final quick = ((r['quick'] as num?)?.toInt() ?? 0) == 1;
       final parts = <String>['${_shortAt(startedAt)} ${quick ? '2分钟版' : '完整版'}'];
-      if (ok) {
+      if (rstate == kEndDone) {
         parts.add('完成 $ds/$ts');
-      } else if (ab > 0) {
-        final idx = ab - 1;
-        final st = idx >= 0 && idx < steps.length ? steps[idx] : '';
-        parts.add('断在第 $ab 步${st.isEmpty ? '' : '（“$st”）'}');
+      } else if (rstate == kEndAborted) {
+        if (ab > 0) {
+          final idx = ab - 1;
+          final st = idx >= 0 && idx < steps.length ? steps[idx] : '';
+          parts.add('断在第 $ab 步${st.isEmpty ? '' : '（“$st”）'}');
+        } else {
+          parts.add('明确停下');
+        }
       } else {
-        parts.add('未完成 $ds/$ts');
+        parts.add('未结算（没点按钮）');
       }
       if (reason.isNotEmpty) parts.add('原因：$reason');
       final feel = (r['feel'] as num?)?.toInt() ?? -1;
@@ -1078,8 +1113,10 @@ Future<List<String>> _loadProfiles(
     segs.add('「${def.name}」（${def.kindLabel}，时段 ${def.windowLabel}，每日上限 ${def.quotaPerDay}，当前 v${def.activeVersion}，${def.isOpen ? '直接打开 App' : '${def.spans.isEmpty ? 0 : (def.activeVersion > 0 ? (await stepsOf(def.id, def.activeVersion)).length : 0)} 步'}${def.quickSteps.isNotEmpty ? '，2 分钟版 ${def.quickSteps.length} 步' : ''}）');
     segs.add('机会：$days 天里时段开着 $windowDays 天，其中电量记录满足最低要求 $energyOkDays 天（无电量记录的天未计入）');
     segs.add('推到 $pushedDays 天；被拒 $rejected 次；中途退出 $quit 次');
-    segs.add('开始 $started 次：完成 $completed，未完成 ${started - completed}'
-        '${quickRuns.isEmpty ? '' : '；2分钟版 $quickDone/${quickRuns.length}'}');
+    segs.add('有结论的开始 $started 次：完成 $completed，明确中断 $abortedCount'
+        '${quickRuns.isEmpty ? '' : '；2分钟版 $quickDone/${quickRuns.length}'}'
+        '${unsetCount > 0 ? '；另有 $unsetCount 次未结算（没点按钮，不计入）' : ''}'
+        '${discardCount > 0 ? '；误触 $discardCount 次（不计入）' : ''}');
     if (abortedSteps.isNotEmpty) {
       final sorted = abortedSteps.entries.toList()
         ..sort((a, b) => b.value.compareTo(a.value));
@@ -1128,19 +1165,23 @@ Future<ReflectPack> buildQuickPack(
     if (runs.isNotEmpty) {
       final done = <String>[];
       final quit = <String>[];
+      var unset = 0;
       for (final r in runs) {
         final nm = '${r['routine_name'] ?? '已删除的事件'}';
-        final ok = ((r['completed'] as num?)?.toInt() ?? 0) == 1;
+        final st = RoutineDb.endStateOf(r);
         final ab = (r['aborted_at'] as num?)?.toInt() ?? 0;
         final reason = _abortReasonLabel('${r['abort_reason'] ?? ''}');
-        if (ok) {
+        if (st == kEndDone) {
           done.add(nm);
-        } else if (ab > 0) {
-          quit.add('$nm（第 $ab 步${reason.isEmpty ? '' : '，$reason'}）');
+        } else if (st == kEndAborted) {
+          quit.add('$nm${ab > 0 ? '（第 $ab 步${reason.isEmpty ? '' : '，$reason'}）' : ''}');
+        } else if (st == kEndUnset) {
+          unset++;
         }
       }
       if (done.isNotEmpty) b.add('今天已完成：${done.join('、')}');
-      if (quit.isNotEmpty) b.add('今天中途停下：${quit.join('、')}');
+      if (quit.isNotEmpty) b.add('今天明确停下：${quit.join('、')}');
+      if (unset > 0) b.add('今天有 $unset 次开始了没结算（没点按钮就离开，不代表没做）');
     }
   } catch (_) {}
 

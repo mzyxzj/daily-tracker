@@ -186,7 +186,9 @@ void main() {
       'created_at': '2026-12-01T00:00:00.000',
       'enabled': 1,
     });
-    Future<void> addRun(String date, int tier, bool done) async {
+    Future<void> addRun(String date, int tier, String state) async {
+      final done = state == 'done';
+      final aborted = state == 'aborted';
       await db.insert('routine_runs', {
         'routine_id': rid,
         'version': 1,
@@ -195,23 +197,27 @@ void main() {
         'ended_at': '${date}T10:05:00.000',
         'done_steps': done ? 2 : 1,
         'total_steps': 2,
-        'aborted_at': 0,
-        'feel': 1,
+        'aborted_at': aborted ? 1 : 0,
+        'feel': aborted ? 2 : 1,
         'completed': done ? 1 : 0,
         'quick': 0,
         'source': 'pick',
-        'abort_reason': '',
+        'abort_reason': aborted ? '太难了' : '',
         'step_log': '',
         'start_tier': tier,
+        'end_state': state,
       });
     }
 
-    await addRun('2026-12-20', 0, false);
-    await addRun('2026-12-21', 0, true);
-    await addRun('2026-12-22', 0, false);
-    await addRun('2026-12-21', 2, true);
-    await addRun('2026-12-22', 2, true);
-    await addRun('2026-12-22', -1, false);
+    await addRun('2026-12-20', 0, 'aborted');
+    await addRun('2026-12-21', 0, 'done');
+    await addRun('2026-12-22', 0, 'aborted');
+    // 未结算、误触不进分档统计，否则会把某一档的完成率稀释掉。
+    await addRun('2026-12-22', 0, 'unset');
+    await addRun('2026-12-22', 2, 'discard');
+    await addRun('2026-12-21', 2, 'done');
+    await addRun('2026-12-22', 2, 'done');
+    await addRun('2026-12-22', -1, 'aborted');
 
     final stats = await batteryTierStats(db, now: DateTime(2026, 12, 23, 12));
     expect(stats.map((s) => s.label).toList(), ['未记录', '累', '清醒']);
@@ -227,6 +233,169 @@ void main() {
         date: '2026-12-23', now: DateTime(2026, 12, 23, 12));
     expect(pack.text, contains('累：开始 3 次，完成 1 次（33%）'));
     expect(pack.text, contains('清醒：开始 2 次，完成 2 次（100%）（样本少）'));
+    await db.close();
+  });
+
+  test('结局判定：只有明确点过按钮才算中断，其余归未结算/误触', () {
+    expect(RoutineDb.endStateOf({'completed': 1}), 'done');
+    // 新版显式写了结局，原样返回
+    expect(RoutineDb.endStateOf({'end_state': 'unset', 'completed': 0}), 'unset');
+    // 旧版 dispose 写的「自动收掉」不算中断
+    expect(
+        RoutineDb.endStateOf({
+          'completed': 0,
+          'abort_reason': '离开太久自动收掉',
+          'aborted_at': 3,
+          'feel': -1,
+        }),
+        'unset');
+    // 旧版「太难了，先停」：有 aborted_at 且体感=2
+    expect(
+        RoutineDb.endStateOf({
+          'completed': 0,
+          'abort_reason': '',
+          'aborted_at': 2,
+          'feel': 2,
+        }),
+        'aborted');
+    // 旧版 dispose 补记：只有 aborted_at，没有体感
+    expect(
+        RoutineDb.endStateOf({
+          'completed': 0,
+          'abort_reason': '',
+          'aborted_at': 2,
+          'feel': -1,
+        }),
+        'unset');
+    // 还没结束
+    expect(RoutineDb.endStateOf({'completed': 0, 'started_at': 'x'}), '');
+  });
+
+  test('老数据回填：秒退归误触，自动收掉归未结算', () async {
+    final db = await _memDb();
+    final rid = await db.insert('routines', {
+      'name': '听音乐',
+      'kind': 'charge',
+      'icon': 'ev_music',
+      'window_start': 0,
+      'window_end': 1440,
+      'weekdays': '',
+      'end_condition': '听完',
+      'min_energy': 0,
+      'quota_per_day': 1,
+      'mode': 'steps',
+      'open_package': '',
+      'open_url': '',
+      'material': '',
+      'sort_order': 0,
+      'active_version': 1,
+      'created_at': '2026-12-01T00:00:00.000',
+      'enabled': 1,
+    });
+    final idDiscard = await db.insert('routine_runs', {
+      'routine_id': rid,
+      'version': 1,
+      'date': '2026-12-22',
+      'started_at': '2026-12-22T13:56:00.000',
+      'ended_at': '2026-12-22T13:56:01.000',
+      'done_steps': 0,
+      'total_steps': 1,
+      'aborted_at': 1,
+      'feel': -1,
+      'completed': 0,
+      'abort_reason': '',
+      'step_log': '',
+    });
+    final idUnset = await db.insert('routine_runs', {
+      'routine_id': rid,
+      'version': 1,
+      'date': '2026-12-22',
+      'started_at': '2026-12-22T09:14:00.000',
+      'ended_at': '2026-12-22T11:08:00.000',
+      'done_steps': 0,
+      'total_steps': 1,
+      'aborted_at': 1,
+      'feel': -1,
+      'completed': 0,
+      'abort_reason': '离开太久自动收掉',
+      'step_log': '',
+    });
+    await RoutineDb.backfillEndState(db);
+    final a = await db.query('routine_runs', where: 'id = ?', whereArgs: [idDiscard]);
+    final b = await db.query('routine_runs', where: 'id = ?', whereArgs: [idUnset]);
+    expect('${a.first['end_state']}', 'discard');
+    expect('${b.first['end_state']}', 'unset');
+
+    // 补结算：做完了 / 没做 / 误点
+    await RoutineDb.resolveUnsettled(db, idUnset, kEndDone);
+    final c = await db.query('routine_runs', where: 'id = ?', whereArgs: [idUnset]);
+    expect('${c.first['end_state']}', 'done');
+    expect('${c.first['completed']}', '1');
+    await db.close();
+  });
+
+  test('证据包：误触折叠不占行，未结算不写成中断，中断才有断点', () async {
+    final db = await _memDb();
+    final rid = await db.insert('routines', {
+      'name': '听音乐',
+      'kind': 'charge',
+      'icon': 'ev_music',
+      'window_start': 0,
+      'window_end': 1440,
+      'weekdays': '',
+      'end_condition': '听完',
+      'min_energy': 0,
+      'quota_per_day': 1,
+      'mode': 'steps',
+      'open_package': '',
+      'open_url': '',
+      'material': '',
+      'sort_order': 0,
+      'active_version': 1,
+      'created_at': '2026-12-01T00:00:00.000',
+      'enabled': 1,
+    });
+    await db.insert('routine_versions', {
+      'routine_id': rid,
+      'version': 1,
+      'steps_json': '[{"text":"打开网易云音乐","secs":0}]',
+      'created_at': '2026-12-01T00:00:00.000',
+    });
+    Future<void> add(String start, String end, String state,
+        {int abortedAt = 0, String reason = '', int feel = -1}) async {
+      await db.insert('routine_runs', {
+        'routine_id': rid,
+        'version': 1,
+        'date': '2026-12-23',
+        'started_at': '2026-12-23T$start:00.000',
+        'ended_at': '2026-12-23T$end:00.000',
+        'done_steps': 0,
+        'total_steps': 1,
+        'aborted_at': abortedAt,
+        'feel': feel,
+        'completed': 0,
+        'abort_reason': reason,
+        'step_log': '',
+        'quick': 0,
+        'source': 'pick',
+        'start_tier': 1,
+        'end_state': state,
+      });
+    }
+
+    await add('13:56', '13:56', 'discard');
+    await add('13:57', '13:57', 'discard');
+    await add('09:14', '11:08', 'unset');
+    await add('15:00', '15:05', 'aborted',
+        abortedAt: 1, reason: '太累了', feel: 2);
+
+    final pack = await buildReviewPack(db,
+        date: '2026-12-23', now: DateTime(2026, 12, 23, 16));
+    expect(pack.text, contains('另有 2 次点开又立刻退出（误触，未计入任何统计）'));
+    expect(pack.text, contains('未结算（没点按钮就离开，不代表没做）'));
+    expect(pack.text, contains('中途停下（点了「这次不做了」'));
+    // 只有那一条真正的中断才有断点，且断点不会把误触算进去
+    expect(pack.text, isNot(contains('第 1 步 ×2')));
     await db.close();
   });
 }

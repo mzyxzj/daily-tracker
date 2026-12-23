@@ -75,6 +75,9 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
   /// 今天点了几次「不是这个」。到 3 次就改成三选一。
   int _swaps = 0;
 
+  /// 最近两天开始了、没点任何按钮就离开的（未结算）。首页拿一条来问一句。
+  List<Map<String, dynamic>> _unsettled = const [];
+
   /// 这一条是怎么来的：系统推的 / 自己换的 / 拒绝后轮到的 / 自己挑的。
   /// 复盘要靠它区分「推荐的准不准」和「你本来就想做」。
   String _pickSource = 'pick';
@@ -145,12 +148,14 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
               learn: learn,
             );
       final material = await _pickMaterial(db);
+      final unsettled = await RoutineDb.unsettledRuns(db, now: _now);
       // 推出去就记一次曝光，同一天只记一次。
       if (pick != null) await RoutineDb.recordShown(db, pick.routine.id, now: _now);
       if (!mounted) return;
       setState(() {
         _versions = versions;
         _runs = runs;
+        _unsettled = unsettled;
         _energy = e;
         _chaos = chaos;
         _pick = pick;
@@ -519,6 +524,7 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
               _chaosChip(),
             ]),
           ),
+          if (_unsettled.isNotEmpty) _unsettledBar(),
           Expanded(
             child: _loading
                 ? const Center(
@@ -545,6 +551,52 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
           ),
         ]),
       ),
+    );
+  }
+
+  /// 给一条未结算补结局。只补一个标签，不假装知道当时发生了什么。
+  Future<void> _resolveUnsettled(int runId, String state) async {
+    await RoutineDb.resolveUnsettled(widget.db, runId, state);
+    await _load();
+  }
+
+  Widget _unsettledBar() {
+    final r = _unsettled.first;
+    final id = (r['id'] as num?)?.toInt() ?? 0;
+    final name = '${r['routine_name'] ?? '一件事'}';
+    final day = '${r['date'] ?? ''}' == _todayKey(_now) ? '今天' : '昨天';
+    final more = _unsettled.length > 1 ? '　还有 ${_unsettled.length - 1} 条' : '';
+    return Container(
+      margin: const EdgeInsets.fromLTRB(18, 0, 18, 8),
+      padding: const EdgeInsets.fromLTRB(12, 9, 8, 6),
+      decoration: BoxDecoration(
+        color: _kCard,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _kLine),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('$day「$name」开始了没结算$more',
+            style: const TextStyle(fontSize: 11, color: _kSub)),
+        const SizedBox(height: 2),
+        Row(children: [
+          _unsettledBtn(id, '做完了', kEndDone),
+          _unsettledBtn(id, '没做', kEndAborted),
+          _unsettledBtn(id, '误点', kEndDiscard),
+        ]),
+      ]),
+    );
+  }
+
+  Widget _unsettledBtn(int runId, String label, String state) {
+    return TextButton(
+      onPressed: () => _resolveUnsettled(runId, state),
+      style: TextButton.styleFrom(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        minimumSize: const Size(0, 28),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      child: Text(label,
+          style: const TextStyle(fontSize: 11.5, color: _kBlue)),
     );
   }
 
@@ -912,6 +964,9 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
   /// 每一步做完/跳过的时间戳，复盘用来看是哪一步开始变慢。
   final List<Map<String, dynamic>> _stepLog = [];
 
+  /// 这一页是什么时候开的。用来判断「点开几秒就退出」是不是误触。
+  DateTime _startedAt = DateTime.now();
+
   List<RoutineStep> get _steps =>
       widget.quick ? widget.routine.quickSteps : widget.version.steps;
 
@@ -920,6 +975,7 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
   @override
   void initState() {
     super.initState();
+    _startedAt = DateTime.now();
     _tier = widget.tier;
     _begin();
     _loadTools();
@@ -1025,11 +1081,16 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
     if (mounted) setState(() => _runId = id);
   }
 
+  /// 结束这次执行。
+  ///
+  /// [endState] 只有显式点按钮才会给：做完了 → done，这次不做了 → aborted。
+  /// 其余路径（返回键、切出去、被系统收掉）走 dispose，记 unset。
   Future<void> _finish({
     required bool completed,
     int abortedAt = 0,
     int feel = -1,
     String abortReason = '',
+    String? endState,
     bool askAi = false,
     String askContext = '',
   }) async {
@@ -1042,7 +1103,8 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
           abortedAt: abortedAt,
           feel: feel,
           abortReason: abortReason,
-          stepLog: _stepLog.isEmpty ? '' : jsonEncode(_stepLog));
+          stepLog: _stepLog.isEmpty ? '' : jsonEncode(_stepLog),
+          endState: endState ?? (completed ? kEndDone : kEndUnset));
       _saved = true;
     }
     if (askAi && mounted) {
@@ -1127,16 +1189,23 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
     final ask = res['ask'] == true;
     final stepText = _idx < _steps.length ? _steps[_idx].text : '';
     final ctx = '刚在「${widget.routine.name}」${widget.quick ? '（2 分钟版）' : ''}'
-        '做到第 ${_idx + 1}/${_steps.length} 步'
+        '${_steps.isEmpty ? '' : '做到第 ${_idx + 1}/${_steps.length} 步'}'
         '${stepText.isEmpty ? '' : '：$stepText'}，停下来了；原因：$reason'
         '${_tier >= 0 && _tier != kChaosTier ? '；当时电量：${batteryName(_tier)}' : ''}';
     await _finish(
         completed: false,
-        abortedAt: _idx + 1,
+        abortedAt: _steps.isEmpty ? 0 : (_idx + 1).clamp(1, _steps.length),
         feel: 2,
         abortReason: reason,
+        endState: kEndAborted,
         askAi: ask,
         askContext: ask ? ctx : '');
+  }
+
+  /// 「先放着」：明确离开但不宣布失败。不算中断，也不算完成，
+  /// 首页会留一条「未结算」等你有空点一下。
+  Future<void> _park() async {
+    await _finish(completed: false, endState: kEndUnset);
   }
 
   /// 执行中随时问一句：带上当前事件、第几步、电量。
@@ -1151,18 +1220,26 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
 
   @override
   void dispose() {
-    // 页面是被「离开太久回首页」收掉、或者被系统回收的：这条 run 还挂在
-    // ended_at='' 上，永远算「进行中」。补记成中途退出，别让它悬着。
+    // V6.17：没点过任何按钮就离开（按返回、切出去查东西、被系统收掉、
+    // 离开半小时自动回首页）——记录要补上，但**不能算中断**。
+    // 只有人点了「这次不做了」才是中断；这里一律记「未结算」，
+    // 0 步、几秒内走掉的算「误触」，连「开始过」都不算。
     if (!_saved && !_jumped && (_runId ?? 0) > 0) {
-      final at = _steps.isEmpty ? 1 : (_idx + 1).clamp(1, _steps.length);
+      final secs = DateTime.now().difference(_startedAt).inSeconds;
+      final untouched = _done == 0 && _stepLog.isEmpty && _idx == 0;
+      final state = (untouched && secs >= 0 && secs < 10)
+          ? kEndDiscard
+          : kEndUnset;
       // fire-and-forget：dispose 里不能 await，isolate 还活着，写完就行。
       RoutineDb.finishRun(widget.db, _runId!,
           doneSteps: _done,
           totalSteps: _steps.length,
           completed: false,
-          abortedAt: at,
-          abortReason: '离开太久自动收掉',
-          stepLog: _stepLog.isEmpty ? '' : jsonEncode(_stepLog));
+          abortedAt: 0,
+          feel: -1,
+          abortReason: '',
+          stepLog: _stepLog.isEmpty ? '' : jsonEncode(_stepLog),
+          endState: state);
     }
     super.dispose();
   }
@@ -1585,8 +1662,15 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
               ),
               Expanded(
                 child: TextButton(
+                  onPressed: _park,
+                  child: const Text('先放着',
+                      style: TextStyle(fontSize: 12, color: _kSub)),
+                ),
+              ),
+              Expanded(
+                child: TextButton(
                   onPressed: _askAbort,
-                  child: const Text('太难了，先停',
+                  child: const Text('这次不做了',
                       style: TextStyle(fontSize: 12, color: _kAmber)),
                 ),
               ),
@@ -1679,6 +1763,22 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
                       child: Text('已经送你去 App 了，回来点上面那个就是',
                           style: TextStyle(fontSize: 10.5, color: _kSub)),
                     ),
+                  Row(children: [
+                    Expanded(
+                      child: TextButton(
+                        onPressed: _park,
+                        child: const Text('先放着',
+                            style: TextStyle(fontSize: 12, color: _kSub)),
+                      ),
+                    ),
+                    Expanded(
+                      child: TextButton(
+                        onPressed: _askAbort,
+                        child: const Text('这次不做了',
+                            style: TextStyle(fontSize: 12, color: _kAmber)),
+                      ),
+                    ),
+                  ]),
                 ],
               ),
               Padding(
