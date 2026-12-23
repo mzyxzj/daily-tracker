@@ -81,6 +81,9 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
   /// 这一条是怎么来的：系统推的 / 自己换的 / 拒绝后轮到的 / 自己挑的。
   /// 复盘要靠它区分「推荐的准不准」和「你本来就想做」。
   String _pickSource = 'pick';
+  /// 上一次被拒/被换掉的事件 id。下一次记拒绝时带上它，
+  /// 复盘才能把「拒 A → 轮到 B → 又拒 B」串成「一次没找到」而不是两次独立的不喜欢。
+  int _rejectedFrom = 0;
   Map<String, dynamic>? _material; // 「学习」事件今天要用的那条
 
   /// 有新版才显示的那个图标。空＝当前是最新（或者没查出来）。
@@ -149,7 +152,7 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
             );
       final material = await _pickMaterial(db);
       final unsettled = await RoutineDb.unsettledRuns(db, now: _now);
-      // 推出去就记一次曝光，同一天只记一次。
+      // 推出去就记一次曝光；30 分钟内同一事件不重复计（见 recordShown）。
       if (pick != null) await RoutineDb.recordShown(db, pick.routine.id, now: _now);
       if (!mounted) return;
       setState(() {
@@ -162,6 +165,7 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
         _skipped = skipped;
         _swaps = swaps;
         _pickSource = 'pick';
+        _rejectedFrom = 0;
         _material = material;
         _loading = false;
       });
@@ -221,8 +225,9 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
     );
     if (picked == null) return;
     await _countSwap();
-    await RoutineDb.recordFeedback(widget.db, p.routine.id, kFbRejected,
-        now: _now);
+    await RoutineDb.recordReject(widget.db, p.routine.id,
+        fromId: _rejectedFrom, now: _now);
+    _rejectedFrom = p.routine.id;
     if (!mounted) return;
     setState(() {
       _pickSource = 'swap';
@@ -243,16 +248,19 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
   Future<void> _reject() async {
     final p = _pick;
     if (p == null) return;
-    await RoutineDb.recordFeedback(widget.db, p.routine.id, kFbRejected,
-        now: _now);
+    // 只剩这一件时卡片不会变，再点只是确认「真的没别的」——不算一次拒绝。
+    // 以前先记拒再判断 others，一天连点 4 下就变成「被拒 4 次」。
+    if (p.others.isEmpty) {
+      _snack('这个点只剩这一件了，要不先做两分钟版？');
+      return;
+    }
+    await RoutineDb.recordReject(widget.db, p.routine.id,
+        fromId: _rejectedFrom, now: _now);
+    _rejectedFrom = p.routine.id;
     await _countSwap();
     if (!mounted) return;
     if (_swaps >= 3) {
       await _pickFromThree(p);
-      return;
-    }
-    if (p.others.isEmpty) {
-      _snack('这个点只剩这一件了，要不先做两分钟版？');
       return;
     }
     final next = p.others.first;
@@ -361,6 +369,9 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
         kFbDone,
         energy: before,
         now: _now,
+        // 记下这条是从哪进来的：系统推的 / 自己换的 / 拒后轮到的 / 自己挑的。
+        // 「完成 2 次」里可能一次都不是推荐来的，不分开就会高估推荐。
+        via: _pickSource,
       );
       // 医疗类事件顺手记一条医疗流水（只记做过，不改电量）。
       if (p.routine.domain == kDomMedical) {

@@ -670,7 +670,12 @@ Future<ReflectPack> buildReviewPack(
     }
   } catch (_) {}
 
-  // ---- 今日：推荐与拒绝 ----
+  // ---- 今日：推荐与反应 ----
+  // V6.18 口径：这三个数字以前各算各的——「推到」是同一天只记一次（其实只
+  // 代表露过面），「被拒」每点一下记一条（连点 4 下算 4 次），「完成」不
+  // 分来源（自己挑的也算推荐的功劳）。拼在一起就会读出「推 1 次被拒 4 次」。
+  // 现在：推到＝真实曝光次数；被拒＝一次滑走（连点合并），带时间和电量来路；
+  // 完成＝按开始来源拆开；另外补一句「拒完之后去做了什么」。
   b.section('今日推荐与反应');
   try {
     final names = <int, String>{};
@@ -681,31 +686,113 @@ Future<ReflectPack> buildReviewPack(
       }
     } catch (_) {}
 
-    final fb = await db.query('routine_feedback',
-        where: 'at LIKE ?', whereArgs: ['$date%'], orderBy: 'id ASC');
+    int sigOf(Map<String, dynamic> r) => (r['signal'] as num?)?.toInt() ?? -1;
+
+    List<Map<String, dynamic>> fb;
+    try {
+      final rows = await db.query('routine_feedback',
+          where: 'at LIKE ?', whereArgs: ['$date%'], orderBy: 'at ASC, id ASC');
+      fb = rows.map((e) => Map<String, dynamic>.from(e)).toList();
+    } catch (_) {
+      fb = const [];
+    }
+
+    // 今日开始记录：回答「拒完之后去做了什么」。
+    final todayRuns = <Map<String, dynamic>>[];
+    try {
+      final rows = await db.query('routine_runs',
+          columns: ['routine_id', 'started_at', 'source'],
+          where: 'date = ?',
+          whereArgs: [date],
+          orderBy: 'started_at ASC');
+      for (final r in rows) {
+        todayRuns.add(Map<String, dynamic>.from(r));
+      }
+    } catch (_) {}
+
     if (fb.isEmpty) {
       b.add('今日没有推荐 / 拒绝反馈记录');
     } else {
-      final byRoutine = <int, List<int>>{};
+      final byRoutine = <int, List<Map<String, dynamic>>>{};
       for (final r in fb) {
         final rid = (r['routine_id'] as num?)?.toInt() ?? 0;
-        final sig = (r['signal'] as num?)?.toInt() ?? -1;
-        byRoutine.putIfAbsent(rid, () => []).add(sig);
+        byRoutine.putIfAbsent(rid, () => []).add(r);
       }
-      for (final e in byRoutine.entries) {
+      final entries = byRoutine.entries.toList()
+        ..sort((a, b) => a.key.compareTo(b.key));
+      for (final e in entries) {
         final nm = names[e.key] ?? '事件#${e.key}';
-        final shown = e.value.where((s) => s == kFbShown).length;
-        final rejected = e.value.where((s) => s == kFbRejected).length;
-        final quit = e.value.where((s) => s == kFbQuit).length;
+        final list = e.value;
+        final shown = list.where((r) => sigOf(r) == kFbShown).length;
+        final rejects = list.where((r) => sigOf(r) == kFbRejected).toList();
+        final quit = list.where((r) => sigOf(r) == kFbQuit).length;
         // kFbDoneUp 是旧版按「做完前后电量档升降」自动打的分，已停用；
         // 这里只当普通完成计数，不再写成「电量升档」。
-        final done = e.value.where((s) => s == kFbDone || s == kFbDoneUp).length;
+        final doneRows = list
+            .where((r) => sigOf(r) == kFbDone || sigOf(r) == kFbDoneUp)
+            .toList();
+
         final parts = <String>[];
-        if (shown > 0) parts.add('推到 $shown 次');
-        if (rejected > 0) parts.add('被拒 $rejected 次');
+        if (shown > 0) parts.add('被推到面前 $shown 次');
+        if (rejects.isNotEmpty) {
+          final cells = <String>[];
+          for (final r in rejects) {
+            final at = '${r['at'] ?? ''}';
+            final tier = (r['energy'] as num?)?.toInt() ?? 1;
+            final src = (r['tier_src'] as num?)?.toInt() ?? kTierGuessed;
+            final n = (r['rej_n'] as num?)?.toInt() ?? 1;
+            final fromId = (r['from_id'] as num?)?.toInt() ?? 0;
+            final cell = StringBuffer(
+                '${_hm(at)} ${_tierName(tier)}${src == kTierManual ? '·手记' : '·推测'}');
+            if (n > 1) cell.write('，连点 $n 次');
+            if (fromId > 0) {
+              cell.write('，从「${names[fromId] ?? '事件#$fromId'}」轮来');
+            }
+            cells.add(cell.toString());
+          }
+          parts.add('拒 ${rejects.length} 次（${cells.join('；')}）');
+        }
         if (quit > 0) parts.add('中途退出 $quit 次');
-        if (done > 0) parts.add('完成 $done 次');
+        if (doneRows.isNotEmpty) {
+          final viaCount = <String, int>{};
+          for (final r in doneRows) {
+            final v = '${r['via'] ?? ''}'.trim();
+            final k = v.isEmpty ? '来源没记' : _winnerLabel(v);
+            viaCount[k] = (viaCount[k] ?? 0) + 1;
+          }
+          final vs = viaCount.entries
+              .map((x) => x.value > 1 ? '${x.key} ×${x.value}' : x.key)
+              .join('、');
+          parts.add('完成 ${doneRows.length} 次（$vs）');
+        }
         b.add('「$nm」：${parts.join('，')}');
+
+        // 拒绝本身不是结论，「拒完去做了什么」才是。
+        // 10 分钟内开始了别的 → 当时要的是那件；什么都没开始 → 更像被打扰。
+        for (final r in rejects.take(6)) {
+          final atStr = '${r['at'] ?? ''}';
+          final at = DateTime.tryParse(atStr);
+          if (at == null) continue;
+          final n = (r['rej_n'] as num?)?.toInt() ?? 1;
+          var after = '之后 10 分钟内没开始任何事';
+          for (final run in todayRuns) {
+            final st = DateTime.tryParse('${run['started_at'] ?? ''}');
+            if (st == null) continue;
+            final d = st.difference(at);
+            if (d.isNegative || d.inMinutes > 10) continue;
+            final rid2 = (run['routine_id'] as num?)?.toInt() ?? 0;
+            final nm2 = names[rid2] ?? '事件#$rid2';
+            final gap = d.inSeconds < 60
+                ? '${d.inSeconds} 秒后'
+                : '${d.inMinutes} 分钟后';
+            after = '$gap开始「$nm2」';
+            break;
+          }
+          b.add('  · ${_hm(atStr)} 拒「$nm」${n > 1 ? '（连点 $n 次）' : ''} → $after');
+        }
+        if (rejects.length > 6) {
+          b.add('  · 另有 ${rejects.length - 6} 次拒绝未逐条列出');
+        }
       }
     }
 
@@ -1023,7 +1110,13 @@ Future<List<String>> _loadProfiles(
     }
 
     final pushedDays = fshow.map((e) => '${e['at'] ?? ''}'.length >= 10 ? '${e['at']}'.substring(0, 10) : '').toSet().length;
-    final rejected = fb.where((e) => ((e['routine_id'] as num?)?.toInt() ?? 0) == def.id && ((e['signal'] as num?)?.toInt() ?? -1) == kFbRejected).length;
+    // V6.18：被拒按「一次滑走」算（连点已合并进 rej_n），不再按点击次数。
+    final rejectRows = fb
+        .where((e) => ((e['routine_id'] as num?)?.toInt() ?? 0) == def.id && ((e['signal'] as num?)?.toInt() ?? -1) == kFbRejected)
+        .toList();
+    final rejected = rejectRows.length;
+    final rejectClicks = rejectRows.fold<int>(
+        0, (a, r) => a + (((r['rej_n'] as num?)?.toInt() ?? 1).clamp(1, 99)));
     final quit = fb.where((e) => ((e['routine_id'] as num?)?.toInt() ?? 0) == def.id && ((e['signal'] as num?)?.toInt() ?? -1) == kFbQuit).length;
     // 只有「做完了」和「明确点了这次不做了」才有结论。未结算、误触都不进
     // 完成率和断点——否则点开又退出会被算成「总是卡在第 1 步」。
@@ -1112,7 +1205,9 @@ Future<List<String>> _loadProfiles(
     final segs = <String>[];
     segs.add('「${def.name}」（${def.kindLabel}，时段 ${def.windowLabel}，每日上限 ${def.quotaPerDay}，当前 v${def.activeVersion}，${def.isOpen ? '直接打开 App' : '${def.spans.isEmpty ? 0 : (def.activeVersion > 0 ? (await stepsOf(def.id, def.activeVersion)).length : 0)} 步'}${def.quickSteps.isNotEmpty ? '，2 分钟版 ${def.quickSteps.length} 步' : ''}）');
     segs.add('机会：$days 天里时段开着 $windowDays 天，其中电量记录满足最低要求 $energyOkDays 天（无电量记录的天未计入）');
-    segs.add('推到 $pushedDays 天；被拒 $rejected 次；中途退出 $quit 次');
+    segs.add('推到 $pushedDays 天；被拒 $rejected 次'
+        '${rejectClicks > rejected ? '（含连点 ${rejectClicks - rejected} 下，已合并）' : ''}'
+        '；中途退出 $quit 次');
     segs.add('有结论的开始 $started 次：完成 $completed，明确中断 $abortedCount'
         '${quickRuns.isEmpty ? '' : '；2分钟版 $quickDone/${quickRuns.length}'}'
         '${unsetCount > 0 ? '；另有 $unsetCount 次未结算（没点按钮，不计入）' : ''}'

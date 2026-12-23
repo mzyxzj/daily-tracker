@@ -467,6 +467,25 @@ const int kFbDone = 3;
 /// 做完且之后电量升了一档。
 const int kFbDoneUp = 4;
 
+/// 反馈里那格电量的来路（V6.18）。
+///
+/// 「现在一般」是你手点的，还是 4 小时没记录后按时间段猜的，含义差很远：
+/// 猜出来的东西拿去解释「为什么拒了」，会把复盘带进沟里。所以分开存。
+const int kTierGuessed = 0;
+const int kTierManual = 1;
+
+/// 同一事件 2 分钟内再点「不是这个」：合并成一条（rej_n + 1），不新增。
+///
+/// 以前点几下记几条，一天 4 下就把 28 天的完成量全抵消了，
+/// 复盘里还显示成「被拒 4 次」——其实人只做了一次「滑走」。
+const Duration kRejectMergeWindow = Duration(minutes: 2);
+
+/// 曝光：同一事件多久内重新出现不算「又推了一次」。
+const Duration kShownGap = Duration(minutes: 30);
+
+/// 曝光每天最多记几次（防止反复切页重挑把数字灌大）。
+const int kShownCapPerDay = 8;
+
 /// 时段：早 / 午 / 晚 / 夜。和电量档一起组成 12 个桶。
 ///
 /// 不按星期几分：一年三百个样本摊到 84 个桶里，每桶十几条，全是噪声。
@@ -533,10 +552,30 @@ Map<int, LearnScore> computeLearnScores(List rows, int energy, int slot) {
   final byEnergy = <int, _FbAcc>{};
   final all = <int, _FbAcc>{};
 
-  for (final r in rows) {
+  // V6.18：曝光改成按「次」记之后（同一天可能 3-5 条），学习仍只认「一天
+  // 露过面」——否则「推了没点」会因为曝光数变真实而突然变重。
+  // 拒绝也按 30 分钟聚一次：防住老库里同一轮连点的多条，以及异常情况。
+  final ordered = [...rows]
+    ..sort((a, b) => '${a['at'] ?? ''}'.compareTo('${b['at'] ?? ''}'));
+  final shownDays = <String>{};
+  final lastReject = <int, DateTime>{};
+
+  for (final r in ordered) {
     final id = (r['routine_id'] as num?)?.toInt();
     final sig = (r['signal'] as num?)?.toInt();
     if (id == null || sig == null) continue;
+    final atRaw = '${r['at'] ?? ''}';
+    final at = DateTime.tryParse(atRaw);
+    if (sig == kFbShown && atRaw.length >= 10) {
+      if (!shownDays.add('$id/${atRaw.substring(0, 10)}')) continue;
+    }
+    if (sig == kFbRejected && at != null) {
+      final prev = lastReject[id];
+      if (prev != null && at.difference(prev) < const Duration(minutes: 30)) {
+        continue;
+      }
+      lastReject[id] = at;
+    }
     final e = (r['energy'] as num?)?.toInt() ?? 1;
     final s = (r['slot'] as num?)?.toInt() ?? 0;
     all.putIfAbsent(id, _FbAcc.new).add(sig);
@@ -798,6 +837,12 @@ class RoutineDb {
         'ON routine_feedback(routine_id, at)');
     await db.execute(
         'CREATE INDEX IF NOT EXISTS idx_fb_at ON routine_feedback(at)');
+    // v32：反馈补上下文（V6.18）——电量是手点还是猜的、从哪条轮过来、
+    // 合并了几次点击、完成是从哪进来的。只加列，老行按默认值读。
+    await _ensureColumn(db, 'routine_feedback', 'tier_src', 'INTEGER DEFAULT 0');
+    await _ensureColumn(db, 'routine_feedback', 'from_id', 'INTEGER DEFAULT 0');
+    await _ensureColumn(db, 'routine_feedback', 'rej_n', 'INTEGER DEFAULT 1');
+    await _ensureColumn(db, 'routine_feedback', 'via', "TEXT DEFAULT ''");
     // v25：事件带来源。以前所有事件都在文化页下面，等于默认「文化」；
     // 现在按来源分开，文化页只列文化类，医疗页只列治疗类。
     await _ensureColumn(db, 'routines', 'domain', "TEXT DEFAULT 'self'");
@@ -1527,12 +1572,28 @@ class RoutineDb {
   ///
   /// [energy] / [slot] 记录下来是为了以后能按上下文分桶重算，
   /// 而不是把当时的判断冻结进分数里。
+  ///
+  /// V6.18 起多带几样上下文（只增列，老调用不受影响）：
+  ///   - [tierSrc]：这个电量是手点的还是按时间段猜的（不传就现查）；
+  ///   - [fromId]：这次拒绝是从哪一条轮过来的（连拒时能串成一条链）；
+  ///   - [rejN]：合并了几次点击（一次滑走连点 3 下 = 1 条、rej_n=3）；
+  ///   - [via]：完成/开始是从哪来的（pick/swap/reject/choose）。
   static Future<void> recordFeedback(Database db, int routineId, int signal,
-      {int? energy, DateTime? now, String note = ''}) async {
+      {int? energy,
+      DateTime? now,
+      String note = '',
+      int? tierSrc,
+      int fromId = 0,
+      int rejN = 1,
+      String via = ''}) async {
     if (routineId <= 0) return;
     final t = now ?? DateTime.now();
     try {
       final e = energy ?? await BatteryDb.current(db, t);
+      var src = tierSrc;
+      if (src == null) {
+        src = await BatteryDb.isManualFresh(db, t) ? kTierManual : kTierGuessed;
+      }
       await db.insert('routine_feedback', {
         'routine_id': routineId,
         'at': t.toIso8601String(),
@@ -1540,16 +1601,22 @@ class RoutineDb {
         'energy': e.clamp(0, 2),
         'slot': energySlot(t),
         'note': note,
+        'tier_src': src,
+        'from_id': fromId,
+        'rej_n': rejN,
+        'via': via,
       });
     } catch (_) {
       // 记不上不该影响主流程：推荐退化成纯规则也比崩强。
     }
   }
 
-  /// 推出去就记一次曝光，但同一天只记一次。
+  /// 推出去就记一次曝光。
   ///
-  /// 首页每次 _load 都会重新挑，不去重的话一天能记几十条，
-  /// 「推了不点」这个信号就被灌水灌到没意义。
+  /// V6.18：同一事件 30 分钟内最多记一次（反复 _load 重新挑不算又推了一遍），
+  /// 每天上限 8 次。这样「推到 N 次」才是真的露出次数，而不是「今天露过面」。
+  /// 学习分里 shown 仍按每天最多 1 次计（见 computeLearnScores），
+  /// 曝光数变真实，不会连带把「推了没点」的惩罚变重。
   static Future<void> recordShown(Database db, int routineId,
       {DateTime? now}) async {
     if (routineId <= 0) return;
@@ -1557,13 +1624,47 @@ class RoutineDb {
     final day = _dateKey(t);
     try {
       final rows = await db.query('routine_feedback',
-          columns: ['id'],
+          columns: ['at'],
           where: "routine_id = ? AND signal = ? AND at LIKE ?",
           whereArgs: [routineId, kFbShown, '$day%'],
-          limit: 1);
-      if (rows.isNotEmpty) return;
+          orderBy: 'at DESC');
+      if (rows.isNotEmpty) {
+        final last = DateTime.tryParse('${rows.first['at'] ?? ''}');
+        if (last != null && t.difference(last) < kShownGap) return;
+        if (rows.length >= kShownCapPerDay) return;
+      }
     } catch (_) {}
     await recordFeedback(db, routineId, kFbShown, now: t);
+  }
+
+  /// 记一次「不是这个」。
+  ///
+  /// - 2 分钟内对同一事件的连续点击合并成一条（rej_n 计数），不重复记负反馈；
+  /// - [fromId] 记「从哪一条轮过来的」，方便复盘把连续拒绝串成「一次没找到」；
+  /// - 调用方要保证：没有别的可换时不要调用（卡片没变，那不算拒绝）。
+  static Future<void> recordReject(Database db, int routineId,
+      {int fromId = 0, DateTime? now}) async {
+    if (routineId <= 0) return;
+    final t = now ?? DateTime.now();
+    try {
+      final since = t.subtract(kRejectMergeWindow).toIso8601String();
+      final rows = await db.query('routine_feedback',
+          columns: ['id', 'rej_n'],
+          where: 'routine_id = ? AND signal = ? AND at >= ? AND at <= ?',
+          whereArgs: [routineId, kFbRejected, since, t.toIso8601String()],
+          orderBy: 'id DESC',
+          limit: 1);
+      if (rows.isNotEmpty) {
+        final id = (rows.first['id'] as num).toInt();
+        final n = (rows.first['rej_n'] as num?)?.toInt() ?? 1;
+        // at 保留第一次点击的时间（那才是「什么时候拒的」），只累加次数。
+        await db.update('routine_feedback', {'rej_n': n + 1},
+            where: 'id = ?', whereArgs: [id]);
+        return;
+      }
+    } catch (_) {}
+    await recordFeedback(db, routineId, kFbRejected,
+        now: t, fromId: fromId, rejN: 1);
   }
 
   /// 近 [days] 天算出来的学习分。查不到就返回空表（纯规则推荐）。
@@ -1574,7 +1675,7 @@ class RoutineDb {
     final from = until.subtract(Duration(days: days)).toIso8601String();
     try {
       final rows = await db.query('routine_feedback',
-          columns: ['routine_id', 'signal', 'energy', 'slot'],
+          columns: ['routine_id', 'signal', 'energy', 'slot', 'at'],
           where: 'at >= ?',
           whereArgs: [from]);
       return computeLearnScores(rows, energy, slot);

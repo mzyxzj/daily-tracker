@@ -82,7 +82,7 @@ class AppDatabase {
     final dir = await getApplicationDocumentsDirectory();
     return openDatabase(
       p.join(dir.path, 'daily_tracker.db'),
-      version: 31,
+      version: 32,
       onCreate: (db, v) async {
         await db.execute('CREATE TABLE status_items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, type TEXT NOT NULL, allow_inherit INTEGER DEFAULT 1, sort_order INTEGER DEFAULT 0)');
         await db.execute('CREATE TABLE status_records (id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, date TEXT NOT NULL, value TEXT DEFAULT "", UNIQUE(item_id, date))');
@@ -125,6 +125,11 @@ class AppDatabase {
           // v27：归因的选项从写死的六条搬进 medical_cause_presets，
           // 建表时顺手把原来那六条种进去，老的用法一点没变。
           try { await MedicalDb.ensureTables(db); } catch (_) {}
+        }
+        if (oldV.compareTo(32) == -1) {
+          // v32：反馈补上下文（电量来路 / 从谁轮过来 / 连点合并次数 / 完成来源）。
+          // 只加列，老反馈按默认值读；没有回填——猜出来的历史不值钱。
+          try { await RoutineDb.ensureTables(db); } catch (_) {}
         }
         if (oldV.compareTo(31) == -1) {
           // v31：结局四态。老记录按已有字段回填——只有明确点过按钮的才算

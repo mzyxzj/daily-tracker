@@ -152,6 +152,23 @@ class BatteryDb {
     return guessEnergyTier(now);
   }
 
+  /// 当前档位是不是「手点的」。4 小时内有一条记录才算，否则 current() 给的是猜的。
+  ///
+  /// 复盘要老实交代这个：拿「猜的一般」去解释「为什么拒了」会被当成事实。
+  static Future<bool> isManualFresh(Database db, DateTime now,
+      {int maxAgeHours = 4}) async {
+    try {
+      final rows =
+          await db.query(table, columns: ['at'], orderBy: 'id DESC', limit: 1);
+      if (rows.isEmpty) return false;
+      final at = DateTime.tryParse('${rows.first['at'] ?? ''}');
+      if (at == null) return false;
+      return now.difference(at).inMinutes < maxAgeHours * 60;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// 最近一条的写入时间；没记过返回 null。用它显示「2 小时前记的」。
   static Future<DateTime?> lastAt(Database db) async {
     try {

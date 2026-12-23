@@ -398,4 +398,136 @@ void main() {
     expect(pack.text, isNot(contains('第 1 步 ×2')));
     await db.close();
   });
+
+  test('V6.18 反馈上下文：拒绝连点合并、电量来路、曝光节流、完成来源', () async {
+    final db = await _memDb();
+    final t0 = DateTime(2026, 12, 23, 10, 0);
+    await BatteryDb.set(db, 0, source: 'home', at: t0);
+
+    // 三次连点（10 秒内）算一次滑走；from_id 只在第一条上留。
+    await RoutineDb.recordReject(db, 7, now: t0.add(const Duration(seconds: 10)));
+    await RoutineDb.recordReject(db, 7, fromId: 3, now: t0.add(const Duration(seconds: 20)));
+    await RoutineDb.recordReject(db, 7, now: t0.add(const Duration(seconds: 30)));
+    // 过了合并窗口（3 分钟后）再拒一次：单独记一行。
+    await RoutineDb.recordReject(db, 7, now: t0.add(const Duration(minutes: 3)));
+    // 5 小时后：电量已过期，只能算推测。
+    await RoutineDb.recordReject(db, 7, now: DateTime(2026, 12, 23, 15, 0));
+
+    var rows = await db.query('routine_feedback',
+        where: 'signal = ?', whereArgs: [kFbRejected], orderBy: 'id ASC');
+    expect(rows.length, 3);
+    expect(rows[0]['rej_n'], 3);
+    expect(rows[1]['rej_n'], 1);
+    expect(rows[0]['tier_src'], kTierManual);
+    expect(rows[2]['tier_src'], kTierGuessed);
+
+    // 曝光：30 分钟内不重复计，超过才算新的一次。
+    await RoutineDb.recordShown(db, 7, now: t0);
+    await RoutineDb.recordShown(db, 7, now: t0.add(const Duration(minutes: 10)));
+    await RoutineDb.recordShown(db, 7, now: t0.add(const Duration(minutes: 45)));
+    final shown = await db.query('routine_feedback',
+        where: 'signal = ?', whereArgs: [kFbShown]);
+    expect(shown.length, 2);
+
+    await RoutineDb.recordFeedback(db, 7, kFbDone, now: t0.add(const Duration(hours: 1)), via: 'choose');
+    final done = await db.query('routine_feedback',
+        where: 'signal = ?', whereArgs: [kFbDone], limit: 1);
+    expect(done.first['via'], 'choose');
+
+    // 库里 3 条拒绝（4 下点击）+ 2 条曝光 + 1 次完成 = 6 行；
+    // 学习分去掉同天重复曝光、把 3 分钟内的两次拒当一轮 → 只剩 4 条样本。
+    final learnRows = await db.query('routine_feedback',
+        columns: ['routine_id', 'signal', 'energy', 'slot', 'at'],
+        where: 'at >= ?', whereArgs: ['2026-12-22']);
+    expect(learnRows.length, 6);
+    final score = computeLearnScores(learnRows, 0, 0)[7];
+    expect(score, isNotNull);
+    expect(score!.n, 4);
+    await db.close();
+  });
+
+  test('学习分：同一天连拒只罚一次，曝光按天只算一次', () async {
+    List<Map<String, dynamic>> rowsFor(int rejectGapMin, int shownCount) => [
+          for (var i = 0; i < 4; i++)
+            {
+              'routine_id': 1,
+              'signal': kFbRejected,
+              'energy': 1,
+              'slot': 0,
+              'at': '2026-12-23T10:${(i * rejectGapMin).toString().padLeft(2, '0')}:00.000',
+            },
+          for (var i = 0; i < shownCount; i++)
+            {
+              'routine_id': 1,
+              'signal': kFbShown,
+              'energy': 1,
+              'slot': 0,
+              'at': '2026-12-23T11:0$i:00.000',
+            },
+          for (var i = 0; i < 3; i++)
+            {
+              'routine_id': 1,
+              'signal': kFbDone,
+              'energy': 1,
+              'slot': 0,
+              'at': '2026-12-0${i + 1}T09:00:00.000',
+            },
+        ];
+
+    // 4 次拒在 2 分钟内 → 折成 1 次；5 条曝光同一天 → 折成 1 次。
+    final burst = computeLearnScores(rowsFor(2, 5), 1, 0)[1]!;
+    expect(burst.n, 1 + 1 + 3);
+    // 4 次拒散在 4 天 → 各算 1 次。
+    final spread = rowsFor(2, 5);
+    for (var i = 0; i < 4; i++) {
+      spread[i]['at'] = '2026-12-2${i}T10:00:00.000';
+    }
+    final spreadScore = computeLearnScores(spread, 1, 0)[1]!;
+    expect(spreadScore.n, greaterThan(burst.n));
+  });
+
+  test('V6.18 今日推荐与反应：口径分开、带连点与拒后去向', () async {
+    final db = await _memDb();
+    const date = '2026-12-23';
+    final a = await db.insert('routines', {
+      'name': '接水喝',
+      'created_at': '2026-12-01T00:00:00.000',
+    });
+    final b = await db.insert('routines', {
+      'name': '听音乐',
+      'created_at': '2026-12-01T00:00:00.000',
+    });
+    await BatteryDb.set(db, 1, source: 'home', at: DateTime(2026, 12, 23, 9, 50));
+
+    await RoutineDb.recordShown(db, a, now: DateTime(2026, 12, 23, 10, 0));
+    await RoutineDb.recordShown(db, a, now: DateTime(2026, 12, 23, 11, 0));
+    await RoutineDb.recordReject(db, a, now: DateTime(2026, 12, 23, 10, 1));
+    await RoutineDb.recordReject(db, a, now: DateTime(2026, 12, 23, 10, 1, 5));
+    await RoutineDb.recordReject(db, a, now: DateTime(2026, 12, 23, 10, 1, 10));
+    await db.insert('routine_runs', {
+      'routine_id': b,
+      'version': 1,
+      'date': date,
+      'started_at': '2026-12-23T10:01:20.000',
+      'ended_at': '2026-12-23T10:05:00.000',
+      'done_steps': 1,
+      'total_steps': 1,
+      'feel': 0,
+      'completed': 1,
+      'source': 'reject',
+      'end_state': kEndDone,
+    });
+    await RoutineDb.recordFeedback(db, a, kFbDone,
+        energy: 1, now: DateTime(2026, 12, 23, 14, 0), via: 'pick');
+    await RoutineDb.recordFeedback(db, a, kFbDone,
+        energy: 1, now: DateTime(2026, 12, 23, 15, 0), via: 'choose');
+
+    final pack =
+        await buildReviewPack(db, date: date, now: DateTime(2026, 12, 23, 16));
+    expect(pack.text, contains('被推到面前 2 次'));
+    expect(pack.text, contains('拒 1 次（10:01 一般·手记，连点 3 次）'));
+    expect(pack.text, contains('完成 2 次（系统推的、自己挑的）'));
+    expect(pack.text, contains('10:01 拒「接水喝」（连点 3 次） → 20 秒后开始「听音乐」'));
+    await db.close();
+  });
 }
