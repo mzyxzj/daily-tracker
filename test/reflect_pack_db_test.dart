@@ -147,4 +147,21 @@ void main() {
     expect(recent.first.statusLabel, '有效');
     await db.close();
   });
+
+  test('同一分钟多条电量的老数据：证据包只留最后一档', () async {
+    final db = await _memDb();
+    await db.insert('battery_logs',
+        {'at': '2026-12-23T15:08:00.000', 'tier': 1, 'source': 'home'});
+    await db.insert('battery_logs',
+        {'at': '2026-12-23T15:08:20.000', 'tier': 2, 'source': 'home'});
+    await db.insert('battery_logs',
+        {'at': '2026-12-23T15:08:40.000', 'tier': 0, 'source': 'home'});
+    final pack = await buildReviewPack(db,
+        date: '2026-12-23', now: DateTime(2026, 12, 23, 15, 20));
+    final lines = pack.text.split('\n').where((l) => l.contains('电量记成')).toList();
+    expect(lines.length, 1);
+    expect(lines.first, contains('累'));
+    expect(lines.first, contains('15:08'));
+    await db.close();
+  });
 }

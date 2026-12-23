@@ -346,13 +346,14 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
       ),
     );
     if (done == true) {
-      // 「做完」是弱正反馈，「做完且电量升了」才是这件事有用的证据。
-      final after = await BatteryDb.current(widget.db, DateTime.now());
-      final up = after > before;
+      // V6.15.1：不再拿「做完前后电量档升没升」当「这件事有用」的证据。
+      // 电量是随手点的自评，受工作、休息、时间推移影响，不是这件事造成的；
+      // 而且 current() 超过 4 小时会退回按时间段猜，前后一比较全是噪音。
+      // 统一按普通完成记，历史上的 kFbDoneUp 仍可读，但不再新增。
       await RoutineDb.recordFeedback(
         widget.db,
         p.routine.id,
-        up ? kFbDoneUp : kFbDone,
+        kFbDone,
         energy: before,
         now: _now,
       );
@@ -363,7 +364,7 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
       }
       _snack(p.routine.domain == kDomMedical
           ? '记下了，已进医疗流水'
-          : (up ? '记下了，电量好像回来一点' : '记下了'));
+          : '记下了');
     }
     await _load();
   }

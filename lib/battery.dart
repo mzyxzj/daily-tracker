@@ -66,6 +66,13 @@ class BatteryDb {
         'CREATE INDEX IF NOT EXISTS idx_battery_at ON $table(at)');
   }
 
+  /// 两分钟内反复切档，以最后一次为准，不新增记录。
+  ///
+  /// 这个值是「此刻觉得自己怎样」的手动打分，不是传感器。同一分钟里点五下
+  /// （试探按钮、来回犹豫）如果照单全收，时间线就成了噪声：复盘既看不出真实
+  /// 轨迹，也分不清哪次是状态真的变了。所以窗口内只覆盖最后一条。
+  static const Duration kCoalesceWindow = Duration(minutes: 2);
+
   /// 记一次。首页和医疗页都走这里，谁先谁后都不会各说各话。
   ///
   /// 顺带补一条 medical_logs：医疗页的历史曲线、今日最低值都靠它，
@@ -79,10 +86,42 @@ class BatteryDb {
     // 表可能还没建（老库刚升级、测试里直接 new 一个库）：CREATE IF NOT EXISTS
     // 只要几微秒，而 set 一天也就几次，比「点一下没反应」划算。
     await ensureTables(db);
-    await db.insert(table, {'at': stamp, 'tier': t, 'source': source});
+
+    var merged = false;
     try {
+      final last = await db.query(table, orderBy: 'id DESC', limit: 1);
+      if (last.isNotEmpty) {
+        final lastAt = DateTime.tryParse('${last.first['at'] ?? ''}');
+        final lastId = (last.first['id'] as num?)?.toInt();
+        if (lastAt != null &&
+            lastId != null &&
+            now.difference(lastAt).abs() <= kCoalesceWindow) {
+          await db.update(table, {'at': stamp, 'tier': t, 'source': source},
+              where: 'id = ?', whereArgs: [lastId]);
+          merged = true;
+        }
+      }
+    } catch (_) {}
+    if (!merged) {
+      await db.insert(table, {'at': stamp, 'tier': t, 'source': source});
+    }
+
+    final day = DateFormat('yyyy-MM-dd').format(now);
+    try {
+      final rows = await db.rawQuery(
+          'SELECT id, created_at FROM medical_logs WHERE date = ? '
+          'ORDER BY id DESC LIMIT 1',
+          [day]);
+      if (merged && rows.isNotEmpty) {
+        final cAt = DateTime.tryParse('${rows.first['created_at'] ?? ''}');
+        if (cAt != null && now.difference(cAt).abs() <= kCoalesceWindow) {
+          await db.update('medical_logs', {'battery': batteryRep(t)},
+              where: 'id = ?', whereArgs: [rows.first['id']]);
+          return;
+        }
+      }
       await db.insert('medical_logs', {
-        'date': DateFormat('yyyy-MM-dd').format(now),
+        'date': day,
         'battery': batteryRep(t),
         'note': '',
         'created_at': stamp,

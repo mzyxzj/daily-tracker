@@ -497,17 +497,34 @@ Future<ReflectPack> buildReviewPack(
 
   // ---- 今日：电量时间线 ----
   b.section('今日电量变化');
+  b.add('说明：这是你随手点的自评，不是传感器采集——没记的时段不代表状态没变；'
+      '它只能说明「当时自己觉得在哪一档」，不能推出「哪件事导致了变化」。');
   try {
     final rows = await db.query('battery_logs',
-        where: 'at LIKE ?', whereArgs: ['$date%'], orderBy: 'at ASC');
+        where: 'at LIKE ?', whereArgs: ['$date%'], orderBy: 'at ASC, id ASC');
     if (rows.isEmpty) {
       b.add('今日没有手动改过电量（未记录，不代表一直稳定）');
     } else {
+      // 同一分钟里留多条（改之前每次点都插一条）只留最后一档；
+      // 连续同档也并成一行——「连点五次都是清醒」不是五次事实。
+      final byMinute = <String, Map<String, dynamic>>{};
       for (final r in rows) {
+        byMinute[_hm('${r['at'] ?? ''}')] = r;
+      }
+      String? prev;
+      var shown = 0;
+      for (final r in byMinute.values) {
         final t = (r['tier'] as num?)?.toInt() ?? 0;
+        final tn = _tierName(t);
+        if (tn == prev) continue;
+        prev = tn;
         final src = '${r['source'] ?? ''}'.trim();
-        b.add('${_hm('${r['at'] ?? ''}')} 电量记成「${_tierName(t)}」'
+        b.add('${_hm('${r['at'] ?? ''}')} 电量记成「$tn」'
             '${src.isEmpty ? '' : '（来自 $src）'}');
+        shown++;
+      }
+      if (shown <= 1) {
+        b.add('（今天只记过 $shown 个状态点：不足以谈「变化」）');
       }
     }
   } catch (_) {}
@@ -614,13 +631,14 @@ Future<ReflectPack> buildReviewPack(
         final shown = e.value.where((s) => s == kFbShown).length;
         final rejected = e.value.where((s) => s == kFbRejected).length;
         final quit = e.value.where((s) => s == kFbQuit).length;
-        final done = e.value.where((s) => s == kFbDone).length;
-        final doneUp = e.value.where((s) => s == kFbDoneUp).length;
+        // kFbDoneUp 是旧版按「做完前后电量档升降」自动打的分，已停用；
+        // 这里只当普通完成计数，不再写成「电量升档」。
+        final done = e.value.where((s) => s == kFbDone || s == kFbDoneUp).length;
         final parts = <String>[];
         if (shown > 0) parts.add('推到 $shown 次');
         if (rejected > 0) parts.add('被拒 $rejected 次');
         if (quit > 0) parts.add('中途退出 $quit 次');
-        if (done + doneUp > 0) parts.add('完成 ${done + doneUp} 次（其中电量升档 $doneUp 次）');
+        if (done > 0) parts.add('完成 $done 次');
         b.add('「$nm」：${parts.join('，')}');
       }
     }
@@ -943,8 +961,6 @@ Future<List<String>> _loadProfiles(
     final feelHard = feels.where((f) => f == 2).length;
     final feelEasy = feels.where((f) => f == 0).length;
 
-    final doneUp = fb.where((e) => ((e['routine_id'] as num?)?.toInt() ?? 0) == def.id && ((e['signal'] as num?)?.toInt() ?? -1) == kFbDoneUp).length;
-
     // 中位时长。
     final durations = <int>[];
     for (final r in fruns) {
@@ -998,8 +1014,7 @@ Future<List<String>> _loadProfiles(
     segs.add('机会：$days 天里时段开着 $windowDays 天，其中电量记录满足最低要求 $energyOkDays 天（无电量记录的天未计入）');
     segs.add('推到 $pushedDays 天；被拒 $rejected 次；中途退出 $quit 次');
     segs.add('开始 $started 次：完成 $completed，未完成 ${started - completed}'
-        '${quickRuns.isEmpty ? '' : '；2分钟版 $quickDone/${quickRuns.length}'}'
-        '${doneUp > 0 ? '；做完电量升档 $doneUp 次' : ''}');
+        '${quickRuns.isEmpty ? '' : '；2分钟版 $quickDone/${quickRuns.length}'}');
     if (abortedSteps.isNotEmpty) {
       final sorted = abortedSteps.entries.toList()
         ..sort((a, b) => b.value.compareTo(a.value));
