@@ -202,6 +202,17 @@ class _EmpirePageState extends State<EmpirePage> with TickerProviderStateMixin {
       }
     }
 
+    // V6.15：AI 复盘改落 reflection_notes（kind='review'），不再往
+    // status_records 的「反思」字段里写——避免第二天把它当「今日记录」再喂给模型。
+    try {
+      final rr = await db.rawQuery(
+          "SELECT DISTINCT date FROM reflection_notes WHERE kind = 'review'");
+      for (final r in rr) {
+        final d = '${r['date'] ?? ''}'.trim();
+        if (d.isNotEmpty) reviewDates.add(d);
+      }
+    } catch (_) {}
+
     // 4) 战略聚焦：科技突破 + 科技复利
     final List<Map> fRows = List<Map>.from(await db.query('focus_items'));
     final List<EmpireFocus> focuses =

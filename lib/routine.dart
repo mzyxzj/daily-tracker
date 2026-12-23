@@ -722,6 +722,13 @@ class RoutineDb {
     await _ensureColumn(db, 'routines', 'minutes', 'INTEGER DEFAULT 0');
     // v26：一个事件可以有几个时段（早/中/晚各一段），存成 [[起,止], ...]。
     await _ensureColumn(db, 'routines', 'windows_json', "TEXT DEFAULT ''");
+    // v29：执行记录补四样（2 分钟版 / 怎么开始的 / 为什么停 / 每步时间）；
+    // 状态记录补写入时间。放这里是为了「任何路径只要补过事件表，这几列就在」。
+    await _ensureColumn(db, 'routine_runs', 'quick', 'INTEGER DEFAULT 0');
+    await _ensureColumn(db, 'routine_runs', 'source', "TEXT DEFAULT ''");
+    await _ensureColumn(db, 'routine_runs', 'abort_reason', "TEXT DEFAULT ''");
+    await _ensureColumn(db, 'routine_runs', 'step_log', "TEXT DEFAULT ''");
+    await _ensureColumn(db, 'status_records', 'recorded_at', "TEXT DEFAULT ''");
     await _backfillDomain(db);
     try {
       await migrateMedicalTreats(db);
@@ -1288,7 +1295,16 @@ class RoutineDb {
     return rows.map(RoutineRun.fromRow).toList();
   }
 
-  static Future<int> startRun(Database db, RoutineDef r, int totalSteps) async {
+  static Future<int> startRun(Database db, RoutineDef r, int totalSteps,
+      {bool quick = false, String source = ''}) async {
+    try {
+      // 老库可能还没跑到 V6.15 的补列（测试里直接建库时）：补一下，不能因为
+      // 一条新字段让「开始」写不进去。
+      await _ensureColumn(db, 'routine_runs', 'quick', 'INTEGER DEFAULT 0');
+      await _ensureColumn(db, 'routine_runs', 'source', "TEXT DEFAULT ''");
+      await _ensureColumn(db, 'routine_runs', 'abort_reason', "TEXT DEFAULT ''");
+      await _ensureColumn(db, 'routine_runs', 'step_log', "TEXT DEFAULT ''");
+    } catch (_) {}
     return db.insert('routine_runs', {
       'routine_id': r.id,
       'version': r.activeVersion,
@@ -1297,6 +1313,8 @@ class RoutineDb {
       'total_steps': totalSteps,
       'feel': -1,
       'completed': 0,
+      'quick': quick ? 1 : 0,
+      'source': source,
     });
   }
 
@@ -1308,7 +1326,13 @@ class RoutineDb {
     required bool completed,
     int abortedAt = 0,
     int feel = -1,
+    String abortReason = '',
+    String stepLog = '',
   }) async {
+    try {
+      await _ensureColumn(db, 'routine_runs', 'abort_reason', "TEXT DEFAULT ''");
+      await _ensureColumn(db, 'routine_runs', 'step_log', "TEXT DEFAULT ''");
+    } catch (_) {}
     await db.update(
         'routine_runs',
         {
@@ -1318,6 +1342,8 @@ class RoutineDb {
           'aborted_at': abortedAt,
           'feel': feel,
           'completed': completed ? 1 : 0,
+          'abort_reason': abortReason,
+          'step_log': stepLog,
         },
         where: 'id = ?',
         whereArgs: [id]);

@@ -11,7 +11,8 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 import 'pages_extra.dart';
-import 'deepseek_sheet.dart';
+import 'reflect_page.dart';
+import 'reflect_pack.dart';
 import 'empire_page.dart';
 import 'culture_page.dart';
 import 'battery.dart';
@@ -21,7 +22,6 @@ import 'routine.dart';
 import 'routine_tool.dart';
 import 'culture_techtree.dart';
 import 'medical_page.dart';
-import 'medical_recent.dart';
 import 'event_domain.dart';
 import 'modules_drawer.dart';
 import 'module_peek.dart';
@@ -82,7 +82,7 @@ class AppDatabase {
     final dir = await getApplicationDocumentsDirectory();
     return openDatabase(
       p.join(dir.path, 'daily_tracker.db'),
-      version: 28,
+      version: 29,
       onCreate: (db, v) async {
         await db.execute('CREATE TABLE status_items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, type TEXT NOT NULL, allow_inherit INTEGER DEFAULT 1, sort_order INTEGER DEFAULT 0)');
         await db.execute('CREATE TABLE status_records (id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, date TEXT NOT NULL, value TEXT DEFAULT "", UNIQUE(item_id, date))');
@@ -101,6 +101,7 @@ class AppDatabase {
         await RoutineDb.ensureTables(db);
         await BatteryDb.ensureTables(db);
         await RoutineDb.seed(db);
+        await ReflectDb.ensureTables(db);
       },
       onUpgrade: (db, oldV, newV) async {
         if (oldV.compareTo(23) == -1) {
@@ -124,6 +125,11 @@ class AppDatabase {
           // v27：归因的选项从写死的六条搬进 medical_cause_presets，
           // 建表时顺手把原来那六条种进去，老的用法一点没变。
           try { await MedicalDb.ensureTables(db); } catch (_) {}
+        }
+        if (oldV.compareTo(29) == -1) {
+          // v29：反思重建——执行记录补「2 分钟版 / 怎么开始的 / 为什么停 / 每步时间」，
+          // 状态记录补写入时间；新增反思对话与实验台账两张表。
+          try { await ReflectDb.ensureTables(db); } catch (_) {}
         }
         if (oldV.compareTo(28) == -1) {
           // v28：图标换成 12 枚插画图标。老的 emoji 按事件名自动换成贴的，
@@ -1152,6 +1158,7 @@ class _TodayPageState extends State<TodayPage> {
           'value': r['value'],
           'images': imgs.map((i) => p.join(appDir.path, i['file_path'] as String)).toList(),
           'isInherited': false,
+          'recordedAt': '${r['recorded_at'] ?? ''}',
         };
       } else if (type != 'image' && allowInherit) {
         final prev = await db.query(
@@ -1399,128 +1406,11 @@ class _TodayPageState extends State<TodayPage> {
     return null;
   }
 
-  /// 反思要读的不只是「今天记了什么」，还有「这一周这套系统到底有没有用」。
-  ///
-  /// 只发汇总，不发全量：素材几百条、事件几百次执行，全塞进去既贵又糊。
-  /// 三条信息就够：电量跌到哪、被什么打穿、推荐到底准不准。
-  Future<String> _reflectExtra() async {
-    final db = await AppDatabase.instance.database;
-    final now = DateTime.now();
-    final buf = StringBuffer();
-
-    // ---- 医疗：从明细重算，能分辨真实记录与 test / debug 数据 ----
-    //
-    // 以前这里直接 SELECT COUNT(*)：见底 30 次、急救 3 次、治疗 2 次。
-    // 那是二手汇总，混进一批调试记录也照样报出来。现在逐条读出来，
-    // 带关键字的 / 一分钟连记的标成疑似、不计入；剔了几条也说出来。
-    try {
-      final m = await loadMedicalRecent(db, now: now);
-      final text = buildMedicalRecentText(m);
-      if (text.isNotEmpty) buf.writeln(text);
-    } catch (_) {}
-
-    // ---- 事件：推了多少、做了多少、换掉多少 ----
-    try {
-      final rows = await db.rawQuery(
-          'SELECT signal, COUNT(*) c FROM routine_feedback '
-          'WHERE at >= ? GROUP BY signal',
-          [DateTime.now()
-              .subtract(const Duration(days: 7))
-              .toIso8601String()]);
-      var shown = 0, rejected = 0, done = 0, doneUp = 0, quit = 0;
-      for (final r in rows) {
-        final c = (r['c'] as num?)?.toInt() ?? 0;
-        switch ((r['signal'] as num?)?.toInt()) {
-          case 0:
-            shown = c;
-            break;
-          case 1:
-            rejected = c;
-            break;
-          case 2:
-            quit = c;
-            break;
-          case 3:
-            done = c;
-            break;
-          case 4:
-            doneUp = c;
-            break;
-        }
-      }
-      if (shown + rejected + done > 0) {
-        final rate = shown == 0
-            ? 0
-            : ((done + doneUp) * 100 / shown).round();
-        buf.writeln('【近 7 天事件】');
-        buf.writeln('- 推出 $shown 次，完成 ${done + doneUp} 件（$rate%），'
-            '换掉 $rejected 次，中途退出 $quit 次');
-        if (doneUp > 0) buf.writeln('- 其中 $doneUp 次做完电量升了一档');
-      }
-    } catch (_) {}
-
-    // ---- 素材：这周翻了几条、集中在哪几个库 ----
-    //
-    // 只发条数和库名，不发标题。素材是「原料」，它的价值在比例不在内容：
-    // 「这周翻了 23 条，18 条在游戏那个库」比列一串标题有用得多。
-    try {
-      final since = now.subtract(const Duration(days: 7)).toIso8601String();
-      final opened = await db.rawQuery(
-          'SELECT COUNT(*) c FROM culture_items WHERE last_open_at >= ?',
-          [since]);
-      final n = (opened.first['c'] as num?)?.toInt() ?? 0;
-      final byLib = await db.rawQuery(
-          'SELECT l.name nm, COUNT(*) c FROM culture_items i '
-          'JOIN culture_libraries l ON l.id = i.lib_id '
-          'WHERE i.last_open_at >= ? GROUP BY i.lib_id '
-          'ORDER BY c DESC LIMIT 3',
-          [since]);
-      if (n > 0) {
-        final where = byLib
-            .map((r) => '${r['nm']} ${r['c']} 条')
-            .join('、');
-        buf.writeln('【近 7 天素材】');
-        buf.writeln('- 翻开 $n 条${where.isEmpty ? '' : '：$where'}');
-      }
-    } catch (_) {}
-
-    return buf.toString().trim();
-  }
-
-  /// 打开 DeepSeek 反思面板；返回的正文由面板负责组织，这里只负责落库。
+  /// V6.15：AI 反思不再是「把一段长文写进状态字段」，而是打开复盘页：
+  /// 读事实清单 → 生成判断卡与一个实验 → 结果落 reflection_notes。
   Future _openDeepSeekAnalyzerSheet(String summaryText, List focusRows) async {
-    final db = await AppDatabase.instance.database;
-    final extra = await _reflectExtra();
-    final res = await showDeepSeekSheet(
-      context: context,
-      db: db,
-      date: _date,
-      summaryText:
-          extra.isEmpty ? summaryText : '$summaryText\n\n$extra',
-      focusRows: focusRows,
-      defaultTarget: '反思',
-    );
-    if (res == null || !mounted) return null;
-    final cleanedLines = res.content
-        .split('\n')
-        .map((line) => line.trim())
-        .where((line) => line.isNotEmpty)
-        .toList();
-    if (cleanedLines.isEmpty) return null;
-
-    final itemId = await _ensureStatusItem(res.fieldName, 'text');
-    await db.update('status_items', {'allow_inherit': 0}, where: 'id = ?', whereArgs: [itemId]);
-    await db.insert(
-      'status_records',
-      {'item_id': itemId, 'date': _date, 'value': cleanedLines.join('\n')},
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
-    if (!mounted) return null;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已导入今日「${res.fieldName}」（${cleanedLines.length} 行）')),
-    );
-    setState(() {});
-    return null;
+    await openReflectPage(context, db: widget.db, date: _date, initialTab: 1);
+    if (mounted) setState(() {});
   }
 
   Future _importDailyDocx() async {
@@ -1689,7 +1579,12 @@ class _TodayPageState extends State<TodayPage> {
 
           await db.insert(
             'status_records',
-            {'item_id': itemId, 'date': dKey, 'value': joinedVal},
+            {
+              'item_id': itemId,
+              'date': dKey,
+              'value': joinedVal,
+              'recorded_at': dKey == _date ? DateTime.now().toIso8601String() : '',
+            },
             conflictAlgorithm: ConflictAlgorithm.replace,
           );
         }
@@ -1699,7 +1594,12 @@ class _TodayPageState extends State<TodayPage> {
           final imgItemId = (await _ensureStatusItem('今日图片', 'image')) as int;
           await db.insert(
             'status_records',
-            {'item_id': imgItemId, 'date': dKey, 'value': ''},
+            {
+              'item_id': imgItemId,
+              'date': dKey,
+              'value': '',
+              'recorded_at': dKey == _date ? DateTime.now().toIso8601String() : '',
+            },
             conflictAlgorithm: ConflictAlgorithm.ignore,
           );
           final recs = await db.query('status_records', where: 'item_id = ? AND date = ?', whereArgs: [imgItemId, dKey]);
@@ -2475,11 +2375,14 @@ class _TodayPageState extends State<TodayPage> {
         final rawVal = '${d['value'] ?? ''}'.trim();
         if (rawVal.isEmpty) continue;
         final cols = _splitColumns(rawVal);
+        final inheritedTag = d['isInherited'] == true
+            ? '（沿用自 ${'${d['inheritedFrom'] ?? ''}'.length >= 10 ? '${d['inheritedFrom']}'.substring(5) : d['inheritedFrom']}，非今日填报）'
+            : '';
         if (cols.length <= 1) {
-          copyLines.add('$name：${cols.first}');
-          summaryRows.add(_buildSummarySingleLine(name, '${cols.first}'));
+          copyLines.add('$name：${cols.first}$inheritedTag');
+          summaryRows.add(_buildSummarySingleLine(name, '${cols.first}$inheritedTag'));
         } else {
-          copyLines.add('$name：\n${cols.map((c) => '  • $c').join('\n')}');
+          copyLines.add('$name：$inheritedTag\n${cols.map((c) => '  • $c').join('\n')}');
           summaryRows.add(_buildSummaryMultiColRow(name, cols));
         }
       }
@@ -3279,7 +3182,12 @@ class _TodayPageState extends State<TodayPage> {
     final picked = await ImagePicker().pickMultiImage(imageQuality: 100);
     if (picked.isEmpty) return null;
     final Database db = await AppDatabase.instance.database;
-    await db.insert('status_records', {'item_id': itemId, 'date': _date, 'value': ''}, conflictAlgorithm: ConflictAlgorithm.ignore);
+    await db.insert('status_records', {
+      'item_id': itemId,
+      'date': _date,
+      'value': '',
+      'recorded_at': DateTime.now().toIso8601String(),
+    }, conflictAlgorithm: ConflictAlgorithm.ignore);
     final recs = await db.query('status_records', where: 'item_id = ? AND date = ?', whereArgs: [itemId, _date]);
     final recId = recs.first['id'] as int;
     final appDir = await getApplicationDocumentsDirectory();
@@ -3440,7 +3348,12 @@ class _TodayPageState extends State<TodayPage> {
           FilledButton(
             onPressed: () async {
               final Database db = await AppDatabase.instance.database;
-              await db.insert('status_records', {'item_id': id, 'date': _date, 'value': ctrl.text.trim()}, conflictAlgorithm: ConflictAlgorithm.replace);
+              await db.insert('status_records', {
+                'item_id': id,
+                'date': _date,
+                'value': ctrl.text.trim(),
+                'recorded_at': DateTime.now().toIso8601String(),
+              }, conflictAlgorithm: ConflictAlgorithm.replace);
               if (mounted) Navigator.pop(ctx);
               setState(() {});
             },

@@ -24,6 +24,7 @@ import 'routine.dart';
 import 'routine_edit.dart';
 import 'routine_tool.dart';
 import 'routine_tools.dart';
+import 'reflect_page.dart';
 
 const Color _kBg = Color(0xFF0B0F17);
 const Color _kInk = Color(0xFFF8FAFC);
@@ -73,6 +74,10 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
   Set<int> _skipped = {};
   /// 今天点了几次「不是这个」。到 3 次就改成三选一。
   int _swaps = 0;
+
+  /// 这一条是怎么来的：系统推的 / 自己换的 / 拒绝后轮到的 / 自己挑的。
+  /// 复盘要靠它区分「推荐的准不准」和「你本来就想做」。
+  String _pickSource = 'pick';
   Map<String, dynamic>? _material; // 「学习」事件今天要用的那条
 
   /// 有新版才显示的那个图标。空＝当前是最新（或者没查出来）。
@@ -151,6 +156,7 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
         _pick = pick;
         _skipped = skipped;
         _swaps = swaps;
+        _pickSource = 'pick';
         _material = material;
         _loading = false;
       });
@@ -214,6 +220,7 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
         now: _now);
     if (!mounted) return;
     setState(() {
+      _pickSource = 'swap';
       _pick = RoutinePick(
         routine: picked,
         version: _versions[picked.id] ??
@@ -245,6 +252,7 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
     }
     final next = p.others.first;
     setState(() {
+      _pickSource = 'reject';
       _pick = RoutinePick(
         routine: next,
         version: _versions[next.id] ??
@@ -268,6 +276,7 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
     );
     if (picked == null || !mounted) return;
     setState(() {
+      _pickSource = 'choose';
       _pick = RoutinePick(
         routine: picked,
         version: _versions[picked.id] ??
@@ -331,6 +340,7 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
           version: p.version,
           material: _material,
           quick: quick,
+          source: _pickSource,
           tier: _energy,
         ),
       ),
@@ -464,6 +474,13 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
                   color: _kAmber,
                   tooltip: '有新版本 $_newTag',
                 ),
+              IconButton(
+                onPressed: () => openReflectPage(context,
+                    db: widget.db, initialTab: 0),
+                icon: const Icon(Icons.auto_awesome, size: 18),
+                color: _kSub,
+                tooltip: '问 AI / 反思',
+              ),
               if (widget.onOpenShelf != null)
                 IconButton(
                   onPressed: widget.onOpenShelf,
@@ -855,6 +872,10 @@ class RoutineRunPage extends StatefulWidget {
   final Map<String, dynamic>? material;
   final bool quick; // 2 分钟版：只跑 quickSteps
 
+  /// 这一条是怎么开始的（pick / swap / reject / choose），复盘时用来区分
+  /// 「系统推的」和「自己本来就想做」。
+  final String source;
+
   /// 进来时的电量档（0 累 / 1 一般 / 2 清醒，3 混乱）。
   /// 工具按它藏起「现在用不动」的那些。传 -1 就当场读一次。
   final int tier;
@@ -866,6 +887,7 @@ class RoutineRunPage extends StatefulWidget {
     required this.version,
     this.material,
     this.quick = false,
+    this.source = '',
     this.tier = -1,
   });
 
@@ -885,6 +907,9 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
   bool _openStarted = false;
   int? _runId;
   List<RoutineTool> _tools = const [];
+
+  /// 每一步做完/跳过的时间戳，复盘用来看是哪一步开始变慢。
+  final List<Map<String, dynamic>> _stepLog = [];
 
   List<RoutineStep> get _steps =>
       widget.quick ? widget.routine.quickSteps : widget.version.steps;
@@ -992,11 +1017,19 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
 
   Future<void> _begin() async {
     final id = await RoutineDb.startRun(
-        widget.db, widget.routine, widget.routine.isOpen ? 0 : _steps.length);
+        widget.db, widget.routine, widget.routine.isOpen ? 0 : _steps.length,
+        quick: widget.quick, source: widget.source);
     if (mounted) setState(() => _runId = id);
   }
 
-  Future<void> _finish({required bool completed, int abortedAt = 0, int feel = -1}) async {
+  Future<void> _finish({
+    required bool completed,
+    int abortedAt = 0,
+    int feel = -1,
+    String abortReason = '',
+    bool askAi = false,
+    String askContext = '',
+  }) async {
     final id = _runId;
     if (id != null) {
       await RoutineDb.finishRun(widget.db, id,
@@ -1004,11 +1037,113 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
           totalSteps: _steps.length,
           completed: completed,
           abortedAt: abortedAt,
-          feel: feel);
+          feel: feel,
+          abortReason: abortReason,
+          stepLog: _stepLog.isEmpty ? '' : jsonEncode(_stepLog));
       _saved = true;
+    }
+    if (askAi && mounted) {
+      await openReflectPage(context,
+          db: widget.db, initialTab: 0, contextLine: askContext);
     }
     if (!mounted) return;
     Navigator.of(context).pop(completed);
+  }
+
+  /// 停下来的原因。一个按钮就好——复盘靠它区分「太难」是要拆步骤、
+  /// 「太累」是排错时间、「不想做」是该考虑删。
+  Future<void> _askAbort() async {
+    const reasons = ['太难了', '太累 / 没电了', '没时间', '被打断了', '不想做'];
+    final res = await showModalBottomSheet<Map<String, dynamic>>(
+      context: context,
+      backgroundColor: _kCard,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
+      builder: (c) => SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('停在这儿，是因为——',
+                  style: TextStyle(
+                      fontSize: 14, fontWeight: FontWeight.w700, color: _kInk)),
+              const SizedBox(height: 2),
+              const Text('点一下就行；只用来让下次复盘知道该改什么',
+                  style: TextStyle(fontSize: 10.5, color: _kSub)),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final r in reasons)
+                    GestureDetector(
+                      onTap: () =>
+                          Navigator.pop(c, {'reason': r, 'ask': false}),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 9),
+                        decoration: BoxDecoration(
+                          color: Colors.white10,
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(color: Colors.white24),
+                        ),
+                        child: Text(r,
+                            style: const TextStyle(
+                                fontSize: 12.5, color: _kInk)),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Row(children: [
+                TextButton(
+                  onPressed: () => Navigator.pop(
+                      c, {'reason': '未说明', 'ask': false}),
+                  child: const Text('直接停',
+                      style: TextStyle(fontSize: 12, color: _kSub)),
+                ),
+                const Spacer(),
+                TextButton.icon(
+                  onPressed: () => Navigator.pop(
+                      c, {'reason': '停下来了', 'ask': true}),
+                  icon: const Icon(Icons.auto_awesome, size: 14, color: _kAmber),
+                  label: const Text('停，并问 AI 卡在哪',
+                      style: TextStyle(fontSize: 12, color: _kAmber)),
+                ),
+              ]),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (res == null || !mounted) return;
+    final reason = '${res['reason'] ?? ''}';
+    final ask = res['ask'] == true;
+    final stepText = _idx < _steps.length ? _steps[_idx].text : '';
+    final ctx = '刚在「${widget.routine.name}」${widget.quick ? '（2 分钟版）' : ''}'
+        '做到第 ${_idx + 1}/${_steps.length} 步'
+        '${stepText.isEmpty ? '' : '：$stepText'}，停下来了；原因：$reason'
+        '${_tier >= 0 && _tier != kChaosTier ? '；当时电量：${batteryName(_tier)}' : ''}';
+    await _finish(
+        completed: false,
+        abortedAt: _idx + 1,
+        feel: 2,
+        abortReason: reason,
+        askAi: ask,
+        askContext: ask ? ctx : '');
+  }
+
+  /// 执行中随时问一句：带上当前事件、第几步、电量。
+  Future<void> _askAiNow() async {
+    final stepText = _idx < _steps.length ? _steps[_idx].text : '';
+    final ctx = '正在做「${widget.routine.name}」${widget.quick ? '（2 分钟版）' : ''}'
+        '${_steps.isEmpty ? '（直接打开 App 型事件）' : '，第 ${_idx + 1}/${_steps.length} 步${stepText.isEmpty ? '' : '：$stepText'}'}'
+        '${_tier >= 0 && _tier != kChaosTier ? '；当前电量：${batteryName(_tier)}' : ''}';
+    await openReflectPage(context,
+        db: widget.db, initialTab: 0, contextLine: ctx);
   }
 
   @override
@@ -1022,7 +1157,9 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
           doneSteps: _done,
           totalSteps: _steps.length,
           completed: false,
-          abortedAt: at);
+          abortedAt: at,
+          abortReason: '离开太久自动收掉',
+          stepLog: _stepLog.isEmpty ? '' : jsonEncode(_stepLog));
     }
     super.dispose();
   }
@@ -1139,7 +1276,16 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
     }
   }
 
+  void _logStep(bool skip) {
+    _stepLog.add({
+      'i': _idx + 1,
+      'at': DateTime.now().toIso8601String(),
+      if (skip) 'skip': true,
+    });
+  }
+
   void _stepDone() {
+    _logStep(false);
     _done++;
     _openStarted = false;
     if (_idx + 1 >= _steps.length) {
@@ -1150,6 +1296,7 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
   }
 
   void _stepSkip() {
+    _logStep(true);
     _skipped++;
     _openStarted = false;
     if (_idx + 1 >= _steps.length) {
@@ -1170,6 +1317,12 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
         title: Text(widget.quick ? '${r.name} · 2 分钟版' : r.name,
             style: const TextStyle(fontSize: 14, color: _kInk)),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.auto_awesome, size: 18),
+            color: _kSub,
+            tooltip: '问 AI',
+            onPressed: _askAiNow,
+          ),
           if (widget.routine.id > 0)
             IconButton(
               icon: const Icon(Icons.widgets_outlined, size: 18),
@@ -1429,8 +1582,7 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
               ),
               Expanded(
                 child: TextButton(
-                  onPressed: () => _finish(
-                      completed: false, abortedAt: _idx + 1, feel: 2),
+                  onPressed: _askAbort,
                   child: const Text('太难了，先停',
                       style: TextStyle(fontSize: 12, color: _kAmber)),
                 ),
