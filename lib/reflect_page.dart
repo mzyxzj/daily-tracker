@@ -296,16 +296,19 @@ class _ReflectPageState extends State<ReflectPage> {
     void Function(String reasoning, String content)? onDelta,
   }) async {
     Object? lastErr;
+    var curEffort = effort;
     // 深想模型 + 长提示词时，DeepSeek 偶尔会在生成中途断连
     // （HttpException: Connection closed while receiving data）。
     // 这类是瞬时网络问题，重试通常能成；鉴权 / 余额 / 参数错误不重试。
+    // 思考阶段最容易因网络空闲被掐断，所以第一次失败后降级为「关思考」重试，
+    // 更快、也更不容易再断。
     for (var attempt = 0; attempt < 3; attempt++) {
       try {
         final res = await DeepSeekCall().run(
           config: DeepSeekConfig(
             apiKey: _apiKey.trim(),
             model: model,
-            effort: effort,
+            effort: curEffort,
           ),
           systemPrompt: system,
           userPrompt: user,
@@ -323,6 +326,7 @@ class _ReflectPageState extends State<ReflectPage> {
             m.contains('网络连接失败') ||
             m.contains('请求超时');
         if (!transient || attempt == 2) break;
+        if (curEffort != 'disabled') curEffort = 'disabled';
         await Future<void>.delayed(const Duration(seconds: 2));
       }
     }
@@ -448,7 +452,7 @@ class _ReflectPageState extends State<ReflectPage> {
         user: '以下是今天的事实记录，请按规则输出复盘 JSON：\n\n${pack.text}',
         model: _reviewModel,
         effort: _reviewEffort,
-        timeoutSec: 180,
+        timeoutSec: 300,
         onDelta: (reasoning, content) {
           if (!mounted) return;
           setState(() {

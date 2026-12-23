@@ -147,7 +147,12 @@ class DeepSeekCall {
     }
 
     _client = HttpClient();
-    _client!.connectionTimeout = const Duration(seconds: 15);
+    _client!.connectionTimeout = const Duration(seconds: 30);
+    // 流式 + 深想模型时，模型思考阶段可能十几秒不吐字；
+    // dart:io 的 HttpClient 默认 idleTimeout 只有 15 秒，空闲即掐断，
+    // 这正是「Connection closed while receiving data」中途断连的主因。
+    // 放宽到 120 秒，允许模型长考不吐字，连接不被误杀。
+    _client!.idleTimeout = const Duration(seconds: 120);
     try {
       final String root = config.baseUrl.replaceAll(RegExp(r'/+$'), '');
       final Uri uri = Uri.parse('$root/chat/completions');
