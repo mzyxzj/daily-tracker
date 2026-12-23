@@ -485,66 +485,6 @@ List<String> _stepTextsOf(String stepsJson) {
   }
 }
 
-/// 近 7 天里，每个事件被给了多少机会。
-///
-/// 只看「今天做没做成」没法判断该改什么：压根没被推到、推到不点、
-/// 点了半路停、做完难受——是四种完全不同的问题。这个函数把漏斗每层的
-/// 分子分母都查出来，且只报查得到的，不猜。
-class EventProfile {
-  final String name;
-  final String kindLabel;
-  final String windowLabel;
-  final int quota;
-  final int version;
-  final int stepCount;
-  final int quickCount;
-  final int windowDays;
-  final int energyOkDays;
-  final int pushedDays;
-  final int rejected;
-  final int quit;
-  final int started;
-  final int completed;
-  final int quickStarted;
-  final int quickCompleted;
-  final Map<int, int> abortedSteps;
-  final List<String> recent;
-  final String medianDuration;
-  final int doneUp;
-  final int feelGood;
-  final int feelHard;
-  final int feelEasy;
-
-  const EventProfile({
-    required this.name,
-    required this.kindLabel,
-    required this.windowLabel,
-    required this.quota,
-    required this.version,
-    required this.stepCount,
-    required this.quickCount,
-    required this.windowDays,
-    required this.energyOkDays,
-    required this.pushedDays,
-    required this.rejected,
-    required this.quit,
-    required this.started,
-    required this.completed,
-    required this.quickStarted,
-    required this.quickCompleted,
-    required this.abortedSteps,
-    required this.recent,
-    required this.medianDuration,
-    required this.doneUp,
-    required this.feelGood,
-    required this.feelHard,
-    required this.feelEasy,
-  });
-
-  bool get hasData =>
-      pushedDays > 0 || rejected > 0 || quit > 0 || started > 0;
-}
-
 Future<ReflectPack> buildReviewPack(
   Database db, {
   required String date,
@@ -1006,15 +946,15 @@ Future<ReflectPack> buildReviewPack(
     }
   } catch (_) {}
 
-  // ---- 近 7 天事件档案 ----
-  b.section('近 $days 天事件档案（漏斗：机会 → 推到 → 开始 → 完成）');
+  // ---- 近 7 天需关注 ----
+  b.section('近 $days 天需关注（只列异常，最多 5 条；次数口径）');
   try {
-    final profiles = await _loadProfiles(db, now: n, days: days, date: date);
-    if (profiles.isEmpty) {
+    final lines = await _loadAttentionLines(db, now: n, days: days, date: date);
+    if (lines.isEmpty) {
       b.add('近 $days 天没有事件活动记录');
     } else {
-      for (final p in profiles) {
-        b.add(p);
+      for (final l in lines) {
+        b.add(l);
       }
     }
   } catch (_) {}
@@ -1066,21 +1006,17 @@ Future<ReflectPack> buildReviewPack(
 
 /// 把每个有活动的事件拼成一段「档案」，返回可直接 add 的字符串列表。
 /// 这是纯查库逻辑，放在独立函数里，方便单测时直接喂一个内存库。
-Future<List<String>> loadEventProfileLines(
-  Database db, {
-  DateTime? now,
-  int days = 7,
-  required String date,
-}) async {
-  final out = <String>[];
-  final profiles = await _loadProfiles(db, now: now ?? DateTime.now(), days: days, date: date);
-  for (final p in profiles) {
-    out.add(p);
-  }
-  return out;
-}
-
-Future<List<String>> _loadProfiles(
+/// 近 N 天「需关注」：只保留不对劲的事件（最多 5 条），正常的折成一行。
+///
+/// 口径全部是「次」：
+/// - 推 = 一轮：同一事件同一天 2 小时内、推出去后你还没动作，再次露出不重复计；
+///   你有了动作（拒 / 开始 / 完成）或跨天、超过 2 小时，再推才算新的一轮。
+/// - 拒 = 一次滑走（连点合并）。
+/// - 开始 / 完 / 中断 = 有结论的执行（做完 / 明确点了这次不做了）；
+///   未结算单列，不混进完成率。
+///
+/// 样本少于 5 次只报原始数，不算百分比；纯规则筛选，AI 只负责解释。
+Future<List<String>> _loadAttentionLines(
   Database db, {
   required DateTime now,
   required int days,
@@ -1096,7 +1032,6 @@ Future<List<String>> _loadProfiles(
   if (defs.isEmpty) return out;
 
   final from = _ymd(now.subtract(Duration(days: days - 1)));
-  // 近 N 天反馈（含所有信号）。
   List<Map<String, dynamic>> fb;
   try {
     final rows = await db.query('routine_feedback',
@@ -1105,8 +1040,6 @@ Future<List<String>> _loadProfiles(
   } catch (_) {
     fb = const [];
   }
-
-  // 近 N 天执行。
   List<Map<String, dynamic>> runs;
   try {
     final rows = await db.query('routine_runs',
@@ -1116,7 +1049,6 @@ Future<List<String>> _loadProfiles(
     runs = const [];
   }
 
-  // 版本步骤。
   final stepCache = <String, List<String>>{};
   Future<List<String>> stepsOf(int rid, int ver) async {
     final key = '$rid@$ver';
@@ -1138,33 +1070,28 @@ Future<List<String>> _loadProfiles(
     }
   }
 
-  // 电量记录按天：有没有出现过能支撑该事件最低电量要求的一档。
-  Map<String, List<int>> energyByDay = {};
-  try {
-    final rows = await db.query('battery_logs',
-        columns: ['at', 'tier'], where: 'at >= ?', whereArgs: ['$from']);
-    for (final r in rows) {
-      final at = '${r['at'] ?? ''}';
-      if (at.length < 10) continue;
-      final d = at.substring(0, 10);
-      final t = (r['tier'] as num?)?.toInt() ?? 1;
-      if (t == kChaosTier) continue;
-      energyByDay.putIfAbsent(d, () => []).add(t);
-    }
-  } catch (_) {}
+  final abnormal = <_AttnItem>[];
+  var normalCount = 0;
+  var normalPushes = 0;
+  var normalDone = 0;
 
   for (final def in defs) {
-    final fid = fb.where((e) => ((e['routine_id'] as num?)?.toInt() ?? 0) == def.id && ((e['signal'] as num?)?.toInt() ?? -1) != kFbShown).length;
-    final fruns = runs.where((r) => ((r['routine_id'] as num?)?.toInt() ?? 0) == def.id).toList();
-    final fshow = fb.where((e) => ((e['routine_id'] as num?)?.toInt() ?? 0) == def.id && ((e['signal'] as num?)?.toInt() ?? -1) == kFbShown).toList();
-    if (fshow.isEmpty && fid == 0 && fruns.isEmpty) continue;
+    final mine = fb
+        .where((e) => ((e['routine_id'] as num?)?.toInt() ?? 0) == def.id)
+        .toList();
+    final fruns = runs
+        .where((r) => ((r['routine_id'] as num?)?.toInt() ?? 0) == def.id)
+        .toList();
+    final fshow = mine
+        .where((e) => ((e['signal'] as num?)?.toInt() ?? -1) == kFbShown)
+        .toList();
+    final otherFb = mine.length - fshow.length;
 
-    // 机会：近 N 天里，它的时段开着几天；其中有多少天有电量记录支撑。
+    // 机会：近 N 天里它的时段开着几天。
     var windowDays = 0;
-    var energyOkDays = 0;
     for (var i = days - 1; i >= 0; i--) {
-      final d = DateTime(now.year, now.month, now.day).subtract(Duration(days: i));
-      final ds = _ymd(d);
+      final d = DateTime(now.year, now.month, now.day)
+          .subtract(Duration(days: i));
       var open = false;
       for (var half = 0; half < 48; half++) {
         final t = DateTime(d.year, d.month, d.day, half ~/ 2, (half % 2) * 30);
@@ -1174,33 +1101,85 @@ Future<List<String>> _loadProfiles(
           break;
         }
       }
-      if (!open) continue;
-      windowDays++;
-      final tiers = energyByDay[ds] ?? const <int>[];
-      if (tiers.any((t) => t >= def.minEnergy)) energyOkDays++;
+      if (open) windowDays++;
     }
 
-    final pushedDays = fshow.map((e) => '${e['at'] ?? ''}'.length >= 10 ? '${e['at']}'.substring(0, 10) : '').toSet().length;
-    // V6.18：被拒按「一次滑走」算（连点已合并进 rej_n），不再按点击次数。
-    final rejectRows = _mergedRejects(fb.where(
-        (e) => ((e['routine_id'] as num?)?.toInt() ?? 0) == def.id));
+    // 时段从没开过、也没任何反馈和执行：跟这个事件无关，跳过。
+    if (windowDays == 0 && fshow.isEmpty && otherFb == 0 && fruns.isEmpty) {
+      continue;
+    }
+
+    final rejectRows = _mergedRejects(mine);
     final rejected = rejectRows.length;
     final rejectClicks = rejectRows.fold<int>(
         0, (a, r) => a + (((r['rej_n'] as num?)?.toInt() ?? 1).clamp(1, 99)));
-    final quit = fb.where((e) => ((e['routine_id'] as num?)?.toInt() ?? 0) == def.id && ((e['signal'] as num?)?.toInt() ?? -1) == kFbQuit).length;
-    // 只有「做完了」和「明确点了这次不做了」才有结论。未结算、误触都不进
-    // 完成率和断点——否则点开又退出会被算成「总是卡在第 1 步」。
+
     final states = {for (final r in fruns) r['id']: RoutineDb.endStateOf(r)};
     final settled = fruns
         .where((r) => states[r['id']] == kEndDone || states[r['id']] == kEndAborted)
         .toList();
-    final unsetCount = states.values.where((v) => v == kEndUnset).length;
-    final discardCount = states.values.where((v) => v == kEndDiscard).length;
     final started = settled.length;
-    final completed = settled.where((r) => states[r['id']] == kEndDone).length;
-    final abortedCount = settled.where((r) => states[r['id']] == kEndAborted).length;
-    final quickRuns = settled.where((r) => ((r['quick'] as num?)?.toInt() ?? 0) == 1).toList();
-    final quickDone = quickRuns.where((r) => states[r['id']] == kEndDone).length;
+    final completed =
+        settled.where((r) => states[r['id']] == kEndDone).length;
+    final abortedCount =
+        settled.where((r) => states[r['id']] == kEndAborted).length;
+    final unsetCount = states.values.where((v) => v == kEndUnset).length;
+    // 旧版「中途退出」信号，和同一条执行的中断记录是同一件事，取大者不重复计。
+    final quit = mine
+        .where((e) => ((e['signal'] as num?)?.toInt() ?? -1) == kFbQuit)
+        .length;
+    final interrupted = abortedCount >= quit ? abortedCount : quit;
+
+    // 推的轮次：推出去后你有了动作，或跨天、超 2 小时，再推才算新的一轮。
+    final evts = <List<Object>>[]; // [时间, 0=露出 / 1=动作]
+    for (final s in fshow) {
+      final t = DateTime.tryParse('${s['at'] ?? ''}');
+      if (t != null) evts.add([t, 0]);
+    }
+    for (final r in rejectRows) {
+      final t = DateTime.tryParse('${r['at'] ?? ''}');
+      if (t != null) evts.add([t, 1]);
+    }
+    for (final r in fruns) {
+      final t = DateTime.tryParse('${r['started_at'] ?? ''}');
+      if (t != null) evts.add([t, 1]);
+    }
+    for (final f in mine.where((e) {
+      final s = (e['signal'] as num?)?.toInt() ?? -1;
+      return s == kFbDone || s == kFbDoneUp;
+    })) {
+      final t = DateTime.tryParse('${f['at'] ?? ''}');
+      if (t != null) evts.add([t, 1]);
+    }
+    evts.sort((a, b) {
+      final c = (a[0] as DateTime).compareTo(b[0] as DateTime);
+      if (c != 0) return c;
+      return (a[1] as int).compareTo(b[1] as int);
+    });
+    var rounds = 0;
+    var openRound = false;
+    DateTime? lastShow;
+    for (final ev in evts) {
+      final t = ev[0] as DateTime;
+      if ((ev[1] as int) == 0) {
+        final sameRound = openRound &&
+            lastShow != null &&
+            _ymd(t) == _ymd(lastShow) &&
+            t.difference(lastShow) <= const Duration(hours: 2);
+        if (!sameRound) rounds++;
+        openRound = true;
+        lastShow = t;
+      } else {
+        openRound = false;
+      }
+    }
+    final pushDays = fshow
+        .map((e) => '${e['at'] ?? ''}'.length >= 10
+            ? '${e['at']}'.substring(0, 10)
+            : '')
+        .where((s) => s.isNotEmpty)
+        .toSet()
+        .length;
 
     final abortedSteps = <int, int>{};
     for (final r in settled) {
@@ -1208,100 +1187,141 @@ Future<List<String>> _loadProfiles(
       final a = (r['aborted_at'] as num?)?.toInt() ?? 0;
       if (a > 0) abortedSteps[a] = (abortedSteps[a] ?? 0) + 1;
     }
-
     final feels = settled
         .map((r) => (r['feel'] as num?)?.toInt() ?? -1)
         .where((f) => f >= 0)
         .toList();
-    final feelGood = feels.where((f) => f == 1).length;
     final feelHard = feels.where((f) => f == 2).length;
-    final feelEasy = feels.where((f) => f == 0).length;
+    final quickRuns = settled
+        .where((r) => ((r['quick'] as num?)?.toInt() ?? 0) == 1)
+        .length;
+    final quickDone = settled
+        .where((r) =>
+            ((r['quick'] as num?)?.toInt() ?? 0) == 1 &&
+            states[r['id']] == kEndDone)
+        .length;
 
-    // 中位时长。
-    final durations = <int>[];
-    for (final r in settled) {
-      final a = DateTime.tryParse('${r['started_at'] ?? ''}');
-      final b = DateTime.tryParse('${r['ended_at'] ?? ''}');
-      if (a == null || b == null) continue;
-      final s = b.difference(a).inSeconds;
-      if (s > 0) durations.add(s);
-    }
-    durations.sort();
-    String median = '';
-    if (durations.isNotEmpty) {
-      final m = durations[durations.length ~/ 2];
-      median = m < 60 ? '$m 秒' : '${(m / 60).toStringAsFixed(m % 60 == 0 ? 0 : 1)} 分钟';
+    // ---- 规则判定：盖住才会浮上来 ----
+    final flags = <String>[];
+    var score = 0.0;
+    final pushBase = rounds < rejected ? rejected : rounds;
+
+    // 1) 时段开着、却一次都没被推过（最上游的盲区）。
+    if (windowDays >= 3 && pushBase == 0) {
+      flags.add('时段开着 $windowDays 天，一次都没被推过'
+          '${started > 0 ? '（自己挑过 $started 次）' : ''}');
+      score += 4.0;
     }
 
-    // 最近 3 次逐条。
-    final recent = <String>[];
-    final recentPool = fruns
-        .where((r) => states[r['id']] != kEndDiscard)
-        .toList();
-    for (final r in recentPool.reversed.take(3).toList().reversed) {
-      final rid = (r['routine_id'] as num?)?.toInt() ?? 0;
-      final ver = (r['version'] as num?)?.toInt() ?? 1;
-      final steps = await stepsOf(rid, ver);
-      final startedAt = '${r['started_at'] ?? ''}';
-      final endedAt = '${r['ended_at'] ?? ''}';
-      final rstate = states[r['id']] ?? '';
-      final ds = (r['done_steps'] as num?)?.toInt() ?? 0;
-      final ts = (r['total_steps'] as num?)?.toInt() ?? 0;
-      final ab = (r['aborted_at'] as num?)?.toInt() ?? 0;
-      final reason = _abortReasonLabel('${r['abort_reason'] ?? ''}');
-      final quick = ((r['quick'] as num?)?.toInt() ?? 0) == 1;
-      final parts = <String>['${_shortAt(startedAt)} ${quick ? '2分钟版' : '完整版'}'];
-      if (rstate == kEndDone) {
-        parts.add('完成 $ds/$ts');
-      } else if (rstate == kEndAborted) {
-        if (ab > 0) {
-          final idx = ab - 1;
-          final st = idx >= 0 && idx < steps.length ? steps[idx] : '';
-          parts.add('断在第 $ab 步${st.isEmpty ? '' : '（“$st”）'}');
-        } else {
-          parts.add('明确停下');
+    // 2) 拒 / 推 过半。
+    if (rejected > 0 && pushBase > 0) {
+      final rate = rejected / pushBase;
+      if (pushBase >= 5) {
+        if (rate >= 0.5) {
+          flags.add('拒/推 ${(rate * 100).round()}%（$rejected/$pushBase）');
+          score += 3.0 + rate * 2;
         }
-      } else {
-        parts.add('未结算（没点按钮）');
+      } else if (pushBase >= 3 && rejected >= 2 && rate >= 0.5) {
+        flags.add('拒 $rejected/$pushBase 轮（样本少，先看数）');
+        score += 1.5 + rate;
       }
-      if (reason.isNotEmpty) parts.add('原因：$reason');
-      final feel = (r['feel'] as num?)?.toInt() ?? -1;
-      if (feel >= 0) parts.add('体感：${_feelLabel(feel)}');
-      final d = endedAt.isEmpty ? '' : _durText(startedAt, endedAt);
-      if (d.isNotEmpty) parts.add(d);
-      recent.add(parts.join('，'));
     }
 
-    final segs = <String>[];
-    segs.add('「${def.name}」（${def.kindLabel}，时段 ${def.windowLabel}，每日上限 ${def.quotaPerDay}，当前 v${def.activeVersion}，${def.isOpen ? '直接打开 App' : '${def.spans.isEmpty ? 0 : (def.activeVersion > 0 ? (await stepsOf(def.id, def.activeVersion)).length : 0)} 步'}${def.quickSteps.isNotEmpty ? '，2 分钟版 ${def.quickSteps.length} 步' : ''}）');
-    segs.add('机会：$days 天里时段开着 $windowDays 天，其中电量记录满足最低要求 $energyOkDays 天（无电量记录的天未计入）');
-    segs.add('推到 $pushedDays 天；被拒 $rejected 次'
-        '${rejectClicks > rejected ? '（含连点 ${rejectClicks - rejected} 下，已合并）' : ''}'
-        '；中途退出 $quit 次');
-    segs.add('有结论的开始 $started 次：完成 $completed，明确中断 $abortedCount'
-        '${quickRuns.isEmpty ? '' : '；2分钟版 $quickDone/${quickRuns.length}'}'
-        '${unsetCount > 0 ? '；另有 $unsetCount 次未结算（没点按钮，不计入）' : ''}'
-        '${discardCount > 0 ? '；误触 $discardCount 次（不计入）' : ''}');
-    if (abortedSteps.isNotEmpty) {
-      final sorted = abortedSteps.entries.toList()
-        ..sort((a, b) => b.value.compareTo(a.value));
-      final parts = <String>[];
-      for (final e in sorted.take(3)) {
-        final steps = await stepsOf(def.id, def.activeVersion);
-        final idx = e.key - 1;
-        final st = idx >= 0 && idx < steps.length ? steps[idx] : '';
-        parts.add('第 ${e.key} 步 ×${e.value}${st.isEmpty ? '' : '（“$st”）'}');
+    // 3) 中断率高（含旧版中途退出）。
+    if (interrupted > 0) {
+      final base = started < interrupted ? interrupted : started;
+      final rate = interrupted / base;
+      if (base >= 5) {
+        if (rate >= 0.4) {
+          flags.add('中断 ${(rate * 100).round()}%（$interrupted/$base）');
+          score += 3.0 + rate * 2;
+        }
+      } else if (interrupted >= 2) {
+        flags.add('中断 $interrupted/$base（样本少，先看数）');
+        score += 2.0;
       }
-      segs.add('断点集中在：${parts.join('、')}');
     }
-    if (feels.isNotEmpty) {
-      segs.add('体感：刚好 $feelGood、太难 $feelHard、太简单 $feelEasy（共 ${feels.length} 次评分）');
+
+    // 4) 断点集中在同一步。
+    if (abortedSteps.isNotEmpty) {
+      final top = abortedSteps.entries
+          .reduce((a, b) => a.value >= b.value ? a : b);
+      if (top.value >= 2) {
+        final steps = await stepsOf(def.id, def.activeVersion);
+        final idx = top.key - 1;
+        final st = idx >= 0 && idx < steps.length ? steps[idx] : '';
+        flags.add('断点集中在第 ${top.key} 步${st.isEmpty ? '' : '「$st」'}'
+            '×${top.value}');
+        score += 2.5;
+      }
     }
-    if (median.isNotEmpty) segs.add('中位用时：$median');
-    if (recent.isNotEmpty) segs.add('最近几次：${recent.join('；')}');
-    out.add(segs.join('；'));
+
+    // 5) 体感「太难」占多数。
+    if (feels.length >= 2 && feelHard * 2 > feels.length) {
+      flags.add('体感太难 $feelHard/${feels.length}');
+      score += 2.0;
+    }
+
+    // 6) 未结算堆积（点开没点按钮）。
+    if (unsetCount >= 2) {
+      flags.add('未结算 $unsetCount 次（点开没点按钮）');
+      score += 1.5;
+    }
+
+    if (flags.isEmpty) {
+      normalCount++;
+      normalPushes += rounds;
+      normalDone += completed;
+      continue;
+    }
+
+    final stats = <String>[];
+    if (rounds > 0) stats.add('推 $rounds 次（$pushDays 天）');
+    if (rejected > 0) {
+      stats.add('拒 $rejected 次'
+          '${rejectClicks > rejected ? '（含连点 ${rejectClicks - rejected} 下）' : ''}');
+    }
+    if (started > 0) stats.add('开始 $started 次');
+    if (completed > 0) stats.add('完 $completed 次');
+    if (interrupted > 0) stats.add('中断 $interrupted 次');
+    if (unsetCount > 0) stats.add('未结算 $unsetCount 次');
+    if (quickRuns > 0) stats.add('2分钟版 $quickDone/$quickRuns');
+    if (stats.isEmpty) stats.add('无动作');
+    final where = def.windowLabel.isEmpty
+        ? def.kindLabel
+        : '${def.kindLabel}，时段 ${def.windowLabel}';
+    abnormal.add(_AttnItem(score, '「${def.name}」（$where）｜${stats.join(' · ')}', flags));
+  }
+
+  abnormal.sort((a, b) {
+    final c = b.score.compareTo(a.score);
+    if (c != 0) return c;
+    return a.title.compareTo(b.title);
+  });
+  final shown = abnormal.length > 5 ? abnormal.sublist(0, 5) : abnormal;
+  for (var i = 0; i < shown.length; i++) {
+    out.add('${i + 1} ${shown[i].title}');
+    out.add('  异常：${shown[i].flags.join('；')}');
+  }
+  if (abnormal.length > shown.length) {
+    out.add('另有 ${abnormal.length - shown.length} 个事件也有异常，未展开（需要时追问）');
+  }
+  if (normalCount > 0) {
+    out.add('其余 $normalCount 个事件无异常：推 $normalPushes 次 · 完 $normalDone 次'
+        '（未展开；需要时在「问一句」里追问）');
+  }
+  if (out.isNotEmpty) {
+    out.insert(0, '（口径：均为次数。推=轮次，同一事件同一天 2 小时内、你还没动作就再露出不重复计；'
+        '括号里是天数；拒=一次滑走，连点合并；样本少于 5 次只报原始数、不算百分比）');
   }
   return out;
+}
+
+class _AttnItem {
+  final double score;
+  final String title;
+  final List<String> flags;
+  const _AttnItem(this.score, this.title, this.flags);
 }
 
 /// 现场版证据包（快问用）。短、只带此刻用得上的。

@@ -114,8 +114,7 @@ void main() {
     expect(pack.text, contains('记录于 14:20'));
     expect(pack.text, contains('今日未填写'));
     expect(pack.text, contains('睡眠'));
-    expect(pack.text, contains('中途退出 1 次'));
-    expect(pack.text, contains('断点集中在：第 2 步 ×1（“拉伸 5 分钟”）'));
+    expect(pack.text, contains('其余 1 个事件无异常：推 1 次 · 完 0 次'));
 
     final quick = await buildQuickPack(db, date: date, now: now, contextLine: '正在做「睡前拉伸」第 2/3 步');
     expect(quick.text, contains('此刻场景：正在做「睡前拉伸」第 2/3 步'));
@@ -576,6 +575,179 @@ void main() {
     expect(pack.text, contains('接水喝｜拒 1 · 完 1（自己挑 1）'));
     expect(pack.text,
         contains('拒 09:10｜一般（推测），连点 3 次 → 之后 10 分钟没开始任何事'));
+    await db.close();
+  });
+
+  test('V6.19 需关注：推按轮次、0推浮出、异常排序、正常折叠', () async {
+    final db = await _memDb();
+    const date = '2026-12-23';
+    final now = DateTime(2026, 12, 23, 16, 0);
+
+    Future<int> addRoutine(String name, {int ws = 0, int we = 0}) {
+      return db.insert('routines', {
+        'name': name,
+        'kind': 'neutral',
+        'icon': 'ev_test',
+        'window_start': ws,
+        'window_end': we,
+        'weekdays': '',
+        'end_condition': '做完',
+        'min_energy': 0,
+        'quota_per_day': 1,
+        'mode': 'steps',
+        'open_package': '',
+        'open_url': '',
+        'material': '',
+        'sort_order': 0,
+        'active_version': 1,
+        'created_at': '2026-12-01T00:00:00.000',
+        'enabled': 1,
+      });
+    }
+
+    // 接水喝：同一天连露 3 次（中间没动作）只算 1 轮；拒后重推才算新的一轮。
+    final a = await addRoutine('接水喝');
+    for (final hm in [[9, 0], [9, 10], [9, 20], [9, 30], [10, 0]]) {
+      await RoutineDb.recordShown(db, a,
+          now: DateTime(2026, 12, 23, hm[0], hm[1]));
+    }
+    for (final hm in [[9, 21], [9, 31], [10, 1]]) {
+      await RoutineDb.recordFeedback(db, a, kFbRejected,
+          now: DateTime(2026, 12, 23, hm[0], hm[1]));
+    }
+    // 两次自己挑的完成。
+    for (final d in [22, 23]) {
+      await db.insert('routine_runs', {
+        'routine_id': a,
+        'version': 1,
+        'date': '2026-12-$d',
+        'started_at': '2026-12-$d' 'T14:00:00.000',
+        'ended_at': '2026-12-$d' 'T14:05:00.000',
+        'done_steps': 1,
+        'total_steps': 1,
+        'feel': 1,
+        'completed': 1,
+        'source': 'choose',
+        'end_state': kEndDone,
+      });
+    }
+
+    // 拉伸：5 天都推、其中 4 天拒 → 拒/推 80%（样本 ≥5 才写百分比）。
+    final b = await addRoutine('拉伸');
+    for (final d in [18, 19, 20, 21, 22]) {
+      await RoutineDb.recordShown(db, b,
+          now: DateTime(2026, 12, d, 9, 0));
+      if (d < 22) {
+        await RoutineDb.recordFeedback(db, b, kFbRejected,
+            now: DateTime(2026, 12, d, 9, 1));
+      }
+    }
+
+    // 听音乐：时段开着（18:30–23:00，今天还没到点 → 近 6 天），但一次都没被推。
+    await addRoutine('听音乐', ws: 18 * 60 + 30, we: 23 * 60);
+
+    // 整理：正常事件，应被折叠。
+    final c = await addRoutine('整理');
+    for (final d in [21, 22]) {
+      await RoutineDb.recordShown(db, c,
+          now: DateTime(2026, 12, d, 10, 0));
+      await RoutineDb.recordFeedback(db, c, kFbDone,
+          now: DateTime(2026, 12, d, 10, 30));
+      await db.insert('routine_runs', {
+        'routine_id': c,
+        'version': 1,
+        'date': '2026-12-$d',
+        'started_at': '2026-12-$d' 'T10:05:00.000',
+        'ended_at': '2026-12-$d' 'T10:30:00.000',
+        'done_steps': 1,
+        'total_steps': 1,
+        'feel': 1,
+        'completed': 1,
+        'source': 'pick',
+        'end_state': kEndDone,
+      });
+    }
+
+    final pack = await buildReviewPack(db, date: date, now: now);
+    final t = pack.text.substring(pack.text.indexOf('近 7 天需关注'));
+    expect(t, contains('近 7 天需关注'));
+    expect(t, contains('推=轮次'));
+    // 接水喝：推 3 轮（1 天），拒 3 次，开始 2 次，完 2 次。
+    expect(t, contains('「接水喝」'));
+    expect(t, contains('推 3 次（1 天） · 拒 3 次 · 开始 2 次 · 完 2 次'));
+    expect(t, contains('异常：拒 3/3 轮（样本少，先看数）'));
+    // 拉伸：样本满 5，写百分比。
+    expect(t, contains('推 5 次（5 天） · 拒 4 次'));
+    expect(t, contains('异常：拒/推 80%（4/5）'));
+    // 听音乐：0 推。
+    expect(t, contains('「听音乐」'));
+    expect(t, contains('异常：时段开着 6 天，一次都没被推过'));
+    // 排序：拒/推 80% (4.6) > 0 推 (4.0) > 拒 3/3 样本少 (2.5)。
+    expect(t.indexOf('「拉伸」'), lessThan(t.indexOf('「听音乐」')));
+    expect(t.indexOf('「听音乐」'), lessThan(t.indexOf('「接水喝」')));
+    // 正常事件折叠，不展开。
+    expect(t, contains('其余 1 个事件无异常：推 2 次 · 完 2 次'));
+    expect(t, isNot(contains('「整理」')));
+    await db.close();
+  });
+
+  test('V6.19 需关注：中断+断点合并，样本少不写百分比', () async {
+    final db = await _memDb();
+    const date = '2026-12-23';
+    final now = DateTime(2026, 12, 23, 23, 50);
+
+    final r = await db.insert('routines', {
+      'name': '听音乐',
+      'kind': 'charge',
+      'icon': 'ev_test',
+      'window_start': 18 * 60 + 30,
+      'window_end': 23 * 60,
+      'weekdays': '',
+      'end_condition': '做完',
+      'min_energy': 0,
+      'quota_per_day': 1,
+      'mode': 'steps',
+      'open_package': '',
+      'open_url': '',
+      'material': '',
+      'sort_order': 0,
+      'active_version': 1,
+      'created_at': '2026-12-01T00:00:00.000',
+      'enabled': 1,
+    });
+    await db.insert('routine_versions', {
+      'routine_id': r,
+      'version': 1,
+      'steps_json': '[{"text":"打开"},{"text":"选歌"}]',
+      'created_at': '2026-12-01T00:00:00.000',
+    });
+    // 3 次开始：2 次都断在第 2 步「选歌」，1 次做完。
+    for (final d in [21, 22, 23]) {
+      await db.insert('routine_runs', {
+        'routine_id': r,
+        'version': 1,
+        'date': '2026-12-$d',
+        'started_at': '2026-12-$d' 'T19:00:00.000',
+        'ended_at': '2026-12-$d' 'T19:05:00.000',
+        'done_steps': d == 23 ? 2 : 1,
+        'total_steps': 2,
+        'feel': -1,
+        'completed': d == 23 ? 1 : 0,
+        'source': 'choose',
+        'end_state': d == 23 ? kEndDone : kEndAborted,
+        'aborted_at': d == 23 ? 0 : 2,
+        'abort_reason': d == 23 ? '' : 'hard',
+      });
+    }
+
+    final pack = await buildReviewPack(db, date: date, now: now);
+    final t = pack.text;
+    expect(t, contains('开始 3 次 · 完 1 次 · 中断 2 次'));
+    expect(t, contains('异常：'));
+    expect(t, contains('中断 2/3（样本少，先看数）'));
+    expect(t, contains('断点集中在第 2 步「选歌」×2'));
+    // 样本不到 5 不写 67%。
+    expect(t, isNot(contains('67%')));
     await db.close();
   });
 }
