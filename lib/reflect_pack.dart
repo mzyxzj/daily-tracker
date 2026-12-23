@@ -25,6 +25,35 @@ String _hm(String iso) => iso.length >= 16 ? iso.substring(11, 16) : '';
 
 String _tierName(int tier) => tier == kChaosTier ? '混乱' : batteryName(tier);
 
+/// 把同一事件 2 分钟内连点「不是这个」的旧记录折成一次滑走。
+///
+/// 新数据写入时就合并了（`rej_n`）；这里兜住升级前的老行：同一天里
+/// 那 4 条挨在一起的拒绝，读出来也该是「拒 1 次（连点 4 次）」。
+List<Map<String, dynamic>> _mergedRejects(
+    Iterable<Map<String, dynamic>> rows) {
+  final list = rows
+      .where((r) => ((r['signal'] as num?)?.toInt() ?? -1) == kFbRejected)
+      .map((r) => Map<String, dynamic>.from(r))
+      .toList()
+    ..sort((a, b) => '${a['at'] ?? ''}'.compareTo('${b['at'] ?? ''}'));
+  final out = <Map<String, dynamic>>[];
+  for (final r in list) {
+    final at = DateTime.tryParse('${r['at'] ?? ''}');
+    final n = ((r['rej_n'] as num?)?.toInt() ?? 1).clamp(1, 99);
+    if (out.isNotEmpty && at != null) {
+      final pat = DateTime.tryParse('${out.last['at'] ?? ''}');
+      if (pat != null && at.difference(pat) < kRejectMergeWindow) {
+        out.last['rej_n'] =
+            ((out.last['rej_n'] as num?)?.toInt() ?? 1) + n;
+        continue;
+      }
+    }
+    r['rej_n'] = n;
+    out.add(r);
+  }
+  return out;
+}
+
 /// 从一个下载/写入的时间串里取「MM-DD HH:mm」。
 String _shortAt(String iso) {
   if (iso.length >= 16) return '${iso.substring(5, 10)} ${iso.substring(11, 16)}';
@@ -724,7 +753,8 @@ Future<ReflectPack> buildReviewPack(
         final nm = names[e.key] ?? '事件#${e.key}';
         final list = e.value;
         final shown = list.where((r) => sigOf(r) == kFbShown).length;
-        final rejects = list.where((r) => sigOf(r) == kFbRejected).toList();
+        // 连点左右的老记录也在这里折成一次滑走（新数据写入时已合并）。
+        final rejects = _mergedRejects(list);
         final quit = list.where((r) => sigOf(r) == kFbQuit).length;
         // kFbDoneUp 是旧版按「做完前后电量档升降」自动打的分，已停用；
         // 这里只当普通完成计数，不再写成「电量升档」。
@@ -1111,9 +1141,8 @@ Future<List<String>> _loadProfiles(
 
     final pushedDays = fshow.map((e) => '${e['at'] ?? ''}'.length >= 10 ? '${e['at']}'.substring(0, 10) : '').toSet().length;
     // V6.18：被拒按「一次滑走」算（连点已合并进 rej_n），不再按点击次数。
-    final rejectRows = fb
-        .where((e) => ((e['routine_id'] as num?)?.toInt() ?? 0) == def.id && ((e['signal'] as num?)?.toInt() ?? -1) == kFbRejected)
-        .toList();
+    final rejectRows = _mergedRejects(fb.where(
+        (e) => ((e['routine_id'] as num?)?.toInt() ?? 0) == def.id));
     final rejected = rejectRows.length;
     final rejectClicks = rejectRows.fold<int>(
         0, (a, r) => a + (((r['rej_n'] as num?)?.toInt() ?? 1).clamp(1, 99)));

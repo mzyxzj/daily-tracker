@@ -530,4 +530,29 @@ void main() {
     expect(pack.text, contains('10:01 拒「接水喝」（连点 3 次） → 20 秒后开始「听音乐」'));
     await db.close();
   });
+
+  test('V6.18 老反馈：升级前连点的多条拒绝，读出来也折成一次', () async {
+    final db = await _memDb();
+    const date = '2026-12-23';
+    final a = await db.insert('routines', {
+      'name': '接水喝',
+      'created_at': '2026-12-01T00:00:00.000',
+    });
+    await BatteryDb.set(db, 1, source: 'home', at: DateTime(2026, 12, 23, 9, 0));
+    // 旧版写入：没有 tier_src / rej_n，点三下就是三条。
+    for (final s in ['10', '25', '40']) {
+      await db.insert('routine_feedback', {
+        'routine_id': a,
+        'at': '2026-12-23T09:10:$s.000',
+        'signal': kFbRejected,
+        'energy': 1,
+        'slot': 0,
+        'note': '',
+      });
+    }
+    final pack =
+        await buildReviewPack(db, date: date, now: DateTime(2026, 12, 23, 16));
+    expect(pack.text, contains('拒 1 次（09:10 一般·推测，连点 3 次）'));
+    await db.close();
+  });
 }
