@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 import 'package:sqflite/sqflite.dart';
 
 import 'event_domain.dart';
+import 'event_icons.dart';
 import 'routine.dart';
 import 'routine_tool.dart';
 import 'routine_tools.dart';
@@ -281,7 +282,9 @@ class _ToolboxPageState extends State<ToolboxPage> {
             decoration: BoxDecoration(
                 color: const Color(0xFFF1F5F9),
                 borderRadius: BorderRadius.circular(9)),
-            child: Text(icon, style: const TextStyle(fontSize: 17)),
+            // 事件图标可能是 ev:xxx（插画）也可能是老 emoji，统一交给
+            // EventIcon 判断——直接 Text 会把 ev:update 当字打出来。
+            child: EventIcon(icon, size: 26, fallbackFontSize: 16),
           ),
           const SizedBox(width: 11),
           Expanded(

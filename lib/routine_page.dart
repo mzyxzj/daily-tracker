@@ -1716,9 +1716,11 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
                     child: FittedBox(
                       fit: BoxFit.scaleDown,
                       alignment: Alignment.centerLeft,
-                      child: Text(
-                          r.icon.trim().isEmpty ? '·' : r.icon,
-                          style: const TextStyle(fontSize: 40)),
+                      child: EventIcon(
+                        r.icon.trim().isEmpty ? kDefaultEventIcon : r.icon,
+                        size: 64,
+                        fallbackFontSize: 40,
+                      ),
                     ),
                   ),
                   const SizedBox(height: 16),
