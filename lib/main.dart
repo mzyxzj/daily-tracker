@@ -495,7 +495,7 @@ class DailyTrackerApp extends StatelessWidget {
       title: '每日记录',
       debugShowCheckedModeBanner: false,
       // 全局手势层盖在所有路由之上：任何界面右滑家庭、左滑工具箱、
-      // 快速上甩聚焦执行。放 builder 里包住 Navigator，子页也生效。
+      // 双指上滑聚焦执行。放 builder 里包住 Navigator，子页也生效。
       builder: (context, child) =>
           GlobalSwipeLayer(child: child ?? const SizedBox.shrink()),
       theme: ThemeData(
@@ -558,13 +558,13 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     if (tab != null) _go(tab);
   }
 
-  /// 三个侧页：右滑家庭、左滑工具箱、快速上甩聚焦执行。
+  /// 三个侧页：右滑家庭、左滑工具箱、双指上滑聚焦执行。
   ///
   /// 三个都是「想到就要看/改」的地方，不设按钮、不进模块列表绕一圈——
   /// 滑一下直接把那一页推出来，页里反向滑一下原路回去。
   ///
   /// 家庭从左边推进来、工具箱从右边推进来（方向跟手指一致），
-  /// 聚焦执行从底部推上来（呼应「上滑」这个动作）。
+  /// 聚焦执行从底部推上来（呼应「双指上滑」这个动作）。
   Future<void> _openSidePage(String which) async {
     if (_sideBusy) return;
     final family = which == 'family';
@@ -1006,7 +1006,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
               current: NavIntent.tabs[_idx],
               onPick: _go,
             ),
-            // 左右滑、上滑的全局手势已经挪到 MaterialApp.builder 的
+            // 左右滑、双指上滑的全局手势已经挪到 MaterialApp.builder 的
             // GlobalSwipeLayer 里（任何界面都生效），这里只放页面堆叠。
             body: Stack(children: [
               pages[_idx],

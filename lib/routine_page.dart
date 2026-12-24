@@ -555,7 +555,7 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
             child: Text(
               _pick == null
                   ? ''
-                  : '今天完成 $completed 件 · 左滑工具箱 · 右滑家庭 · 上滑聚焦执行',
+                  : '今天完成 $completed 件 · 左滑工具箱 · 右滑家庭 · 双指上滑聚焦执行',
               textAlign: TextAlign.center,
               style: const TextStyle(fontSize: 10, color: Colors.white24),
             ),

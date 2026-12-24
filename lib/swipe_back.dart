@@ -81,12 +81,12 @@ SidePageOpener? openSidePage;
 /// 盖着的时候全局手势不重复触发——否则在侧页里再滑一下会再盖一层。
 bool sidePageOpen = false;
 
-/// 全局手势层：任何界面右滑家庭、左滑工具箱、快速上甩聚焦执行。
+/// 全局手势层：任何界面右滑家庭、左滑工具箱、双指上滑聚焦执行。
 ///
 /// 包在 MaterialApp.builder 里，盖在所有路由之上。横向走手势竞技场——
 /// 子页面自己的横向拖动（帝国倾斜、图片翻页、侧页反滑）会优先，
-/// 全局层只在没人接横向手势时兜底；竖向走 Listener 不抢滚动，只测
-/// 「快速上甩」这一下，慢慢拖、滚动都不理。
+/// 全局层只在没人接横向手势时兜底；竖向用双指上滑，和单指滚动天然
+/// 不冲突（列表都是单指滚的），所以不用靠速度去猜。
 class GlobalSwipeLayer extends StatefulWidget {
   final Widget child;
   const GlobalSwipeLayer({super.key, required this.child});
@@ -97,10 +97,10 @@ class GlobalSwipeLayer extends StatefulWidget {
 class _GlobalSwipeLayerState extends State<GlobalSwipeLayer> {
   double _dx = 0;
 
-  // 竖向 fling：只跟第一根手指。
-  int _pointer = -1;
-  Offset _down = Offset.zero;
-  DateTime _downAt = DateTime.now();
+  // 双指上滑：会话式跟踪。第一根手指落下开一个会话，全部抬起时结算。
+  final Map<int, Offset> _downs = {};
+  int _maxFingers = 0;
+  final List<double> _upDys = [];
 
   @override
   Widget build(BuildContext context) {
@@ -125,30 +125,36 @@ class _GlobalSwipeLayerState extends State<GlobalSwipeLayer> {
   }
 
   void _onDown(PointerDownEvent e) {
-    if (_pointer != -1) return; // 已有手指在跟踪，忽略第二根
     if (sidePageOpen) return;
-    _pointer = e.pointer;
-    _down = e.position;
-    _downAt = DateTime.now();
+    if (_downs.isEmpty) {
+      // 新手势会话。
+      _upDys.clear();
+      _maxFingers = 0;
+    }
+    _downs[e.pointer] = e.position;
+    if (_downs.length > _maxFingers) _maxFingers = _downs.length;
   }
 
   void _onUp(PointerUpEvent e) {
-    if (e.pointer != _pointer) return;
-    _pointer = -1;
-    if (sidePageOpen) return;
-    final dtMs = DateTime.now().difference(_downAt).inMilliseconds;
-    if (dtMs <= 0 || dtMs > 360) return; // 太久 = 慢慢拖，不是甩
-    final dy = e.position.dy - _down.dy; // 向上为负
-    final dx = e.position.dx - _down.dx;
-    if (dy > -24) return; // 没往上划
-    if (dx.abs() > dy.abs()) return; // 横向主导，交给左右滑
-    final vy = dy / dtMs * 1000; // px/s，向上为负
-    if (vy > -900) return; // 不够快
-    _fire('focus');
+    final down = _downs.remove(e.pointer);
+    if (down == null) return;
+    _upDys.add(e.position.dy - down.dy); // 向上为负
+    if (_downs.isEmpty) _judge();
   }
 
   void _onCancel(PointerCancelEvent e) {
-    if (e.pointer == _pointer) _pointer = -1;
+    _downs.remove(e.pointer);
+  }
+
+  void _judge() {
+    if (sidePageOpen) return;
+    if (_maxFingers < 2) return; // 不是双指
+    var up = 0;
+    for (final dy in _upDys) {
+      if (dy < -40) up++;
+    }
+    if (up < 2) return; // 至少两根都往上
+    _fire('focus');
   }
 
   void _fire(String which) {
