@@ -9,7 +9,7 @@
 import 'package:flutter/foundation.dart';
 
 class NavIntent {
-  /// now / today / search / family / empire / plan / culture / medical
+  /// now / routine / focus_exec / search / family / empire / plan / culture / medical
   final String tab;
 
   /// 具体位置。今天页是板块（summary/status/focus/schedule），
@@ -19,6 +19,9 @@ class NavIntent {
   const NavIntent(this.tab, [this.arg]);
 
   static const String kNow = 'now';
+  static const String kRoutine = 'routine';
+  static const String kFocusExec = 'focus_exec';
+  /// 旧版「今日」模块，已拆成常规执行 + 聚焦执行；保留仅为了兼容历史深链数据。
   static const String kToday = 'today';
   static const String kSearch = 'search';
   static const String kFamily = 'family';
@@ -28,13 +31,18 @@ class NavIntent {
   static const String kMedical = 'medical';
 
   static const List<String> tabs = [
-    kNow, kToday, kSearch, kFamily, kEmpire, kPlan, kCulture, kMedical,
+    kNow, kRoutine, kFocusExec, kSearch, kFamily, kEmpire, kPlan, kCulture,
+    kMedical,
   ];
 
   static String labelOf(String tab) {
     switch (tab) {
       case kNow:
         return '现在';
+      case kRoutine:
+        return '常规执行';
+      case kFocusExec:
+        return '聚焦执行';
       case kToday:
         return '今日';
       case kSearch:

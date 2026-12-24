@@ -82,7 +82,7 @@ class AppDatabase {
     final dir = await getApplicationDocumentsDirectory();
     return openDatabase(
       p.join(dir.path, 'daily_tracker.db'),
-      version: 33,
+      version: 34,
       onCreate: (db, v) async {
         await db.execute('CREATE TABLE status_items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, type TEXT NOT NULL, allow_inherit INTEGER DEFAULT 1, sort_order INTEGER DEFAULT 0)');
         await db.execute('CREATE TABLE status_records (id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, date TEXT NOT NULL, value TEXT DEFAULT "", UNIQUE(item_id, date))');
@@ -90,7 +90,8 @@ class AppDatabase {
         await db.execute('CREATE TABLE schedule_items (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, plan_info TEXT DEFAULT "", parent_id INTEGER, sort_order INTEGER DEFAULT 0)');
         await db.execute('CREATE TABLE schedule_records (id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, date TEXT NOT NULL, done INTEGER DEFAULT 0, UNIQUE(item_id, date))');
         await db.execute('CREATE TABLE modules (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, parent_id INTEGER, is_member INTEGER DEFAULT 0, sort_order INTEGER DEFAULT 0, created_at TEXT NOT NULL)');
-        await db.execute('CREATE TABLE module_entries (id INTEGER PRIMARY KEY AUTOINCREMENT, module_id INTEGER NOT NULL, seq INTEGER NOT NULL, content TEXT NOT NULL, sort_order INTEGER DEFAULT 0, created_at TEXT NOT NULL)');
+        await db.execute('CREATE TABLE module_entries (id INTEGER PRIMARY KEY AUTOINCREMENT, module_id INTEGER NOT NULL, seq INTEGER NOT NULL, content TEXT NOT NULL, sort_order INTEGER DEFAULT 0, entry_date TEXT DEFAULT "", created_at TEXT NOT NULL)');
+        await db.execute('CREATE TABLE module_entry_images (id INTEGER PRIMARY KEY AUTOINCREMENT, entry_id INTEGER NOT NULL, file_path TEXT NOT NULL, sort_order INTEGER DEFAULT 0)');
         await db.execute('CREATE TABLE module_groups (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, module_ids TEXT NOT NULL, sort_order INTEGER DEFAULT 0, created_at TEXT NOT NULL)');
         await db.execute('CREATE TABLE mindmaps (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, root_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)');
         await db.execute('CREATE TABLE ui_states (state_key TEXT PRIMARY KEY, state_val TEXT NOT NULL)');
@@ -134,6 +135,13 @@ class AppDatabase {
         if (oldV.compareTo(33) == -1) {
           // v33：事件能挂到规划目标（plan_goal）。只加列，老事件默认没挂 = 规划外。
           try { await RoutineDb.ensureTables(db); } catch (_) {}
+        }
+        if (oldV.compareTo(34) == -1) {
+          // v34：家庭模块记录可选挂日期 + 照片（每日状态删除后，日期/图片能力并到这里）。
+          try { await db.execute("ALTER TABLE module_entries ADD COLUMN entry_date TEXT DEFAULT ''"); } catch (_) {}
+          try {
+            await db.execute('CREATE TABLE IF NOT EXISTS module_entry_images (id INTEGER PRIMARY KEY AUTOINCREMENT, entry_id INTEGER NOT NULL, file_path TEXT NOT NULL, sort_order INTEGER DEFAULT 0)');
+          } catch (_) {}
         }
         if (oldV.compareTo(31) == -1) {
           // v31：结局四态。老记录按已有字段回填——只有明确点过按钮的才算
@@ -649,25 +657,43 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     ));
   }
 
+  /// 深链里「看昨天」的编码：arg 为 'y' 或 'y:...' 时返回 -1。
+  int _dayOffsetOf(String? arg) {
+    final raw = '${arg ?? ''}';
+    if (raw == 'y' || raw.startsWith('y:')) return -1;
+    return 0;
+  }
+
   Widget _peekPage(NavIntent it, Database db, int tick) {
     switch (it.tab) {
+      case NavIntent.kRoutine:
+        return TodayPage(
+          db: db,
+          mode: 'routine',
+          dayOffset: _dayOffsetOf(it.arg),
+          intentTick: tick,
+        );
+      case NavIntent.kFocusExec:
+        return TodayPage(
+          db: db,
+          mode: 'focus',
+          dayOffset: _dayOffsetOf(it.arg),
+          intentTick: tick,
+        );
       case NavIntent.kToday:
-        // today / today:focus 是今天（老编码）；
-        // today:y / today:y:focus 是昨天。
+        // 旧版「今日」深链（today / today:focus / today:y:focus）。
+        // 今日已拆成常规执行 + 聚焦执行，这里按子板块映射过去。
         final raw = '${it.arg ?? ''}';
-        var offset = 0;
         var sec = raw;
         if (raw == 'y') {
-          offset = -1;
           sec = '';
         } else if (raw.startsWith('y:')) {
-          offset = -1;
           sec = raw.substring(2);
         }
         return TodayPage(
           db: db,
-          section: sec.isEmpty ? null : sec,
-          dayOffset: offset,
+          mode: sec == 'focus' ? 'focus' : 'routine',
+          dayOffset: _dayOffsetOf(raw),
           intentTick: tick,
         );
       case NavIntent.kSearch:
@@ -915,7 +941,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       _clip?.remember(share.url);
       if (ok == true && mounted) {
         setState(() {
-          _idx = 6; // 文化（素材库 / 事件管理）
+          _idx = NavIntent.tabs.indexOf(NavIntent.kCulture); // 文化（素材库 / 事件管理）
           _cultureTick++;
         });
       }
@@ -937,7 +963,8 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
             reloadToken: _cultureTick,
             onOpenMenu: _openModules,
           ),
-          TodayPage(db: activeDb, section: _navArg, intentTick: _navTick),
+          TodayPage(db: activeDb, mode: 'routine', intentTick: _navTick),
+          TodayPage(db: activeDb, mode: 'focus', intentTick: _navTick),
           SearchPage(db: activeDb, initialQuery: _navArg, intentTick: _navTick),
           FamilyPage(db: activeDb, initialMemberId: _navArg, intentTick: _navTick),
           EmpirePage(db: activeDb, reloadToken: _empireTick),
@@ -1012,6 +1039,10 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
 class TodayPage extends StatefulWidget {
   final Database db;
 
+  /// 拆成两个一级模块后，用 mode 区分：
+  /// 'routine' = 常规执行（日程打卡），'focus' = 聚焦执行（战略聚焦）。
+  final String mode;
+
   /// 深链：summary / status / focus / schedule。
   /// 事件里挂「去今天的战略聚焦」，跳过来时只展开那一块，其余收起来——
   /// 一屏四块，不折叠的话跳过来还要自己找。
@@ -1026,6 +1057,7 @@ class TodayPage extends StatefulWidget {
   const TodayPage({
     super.key,
     required this.db,
+    this.mode = 'routine',
     this.section,
     this.dayOffset = 0,
     this.intentTick = 0,
@@ -1663,31 +1695,42 @@ class _TodayPageState extends State<TodayPage> {
 
   @override
   Widget build(BuildContext context) {
+    final bool isRoutine = widget.mode == 'routine';
     return Scaffold(
       appBar: AppBar(
-        toolbarHeight: 46,
+        toolbarHeight: 54,
         backgroundColor: Colors.white,
         surfaceTintColor: Colors.white,
-        title: Text(
-            _date == _today
-                ? '今天 · $_date'
-                : (_date == _yesterday ? '昨天 · $_date' : _date),
-            style:
-                const TextStyle(fontSize: 16.5, fontWeight: FontWeight.bold)),
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(isRoutine ? '常规执行' : '聚焦执行',
+                style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 1),
+            Text(
+                isRoutine
+                    ? '无阻力且有大作用的事'
+                    : '需要分解阻力的有单次重大或持续收益的事',
+                style: const TextStyle(fontSize: 10.5, color: Colors.grey)),
+          ],
+        ),
         actions: [
-          TextButton.icon(
-            onPressed: _importDailyDocx,
-            icon: const Icon(Icons.description_outlined, size: 17),
-            label: const Text('导入Word', style: TextStyle(fontSize: 13)),
-          ),
-          IconButton(
-            icon: const Icon(Icons.date_range, size: 20),
-            tooltip: '切换日期',
+          TextButton(
             onPressed: () async {
               final d = await showDatePicker(context: context, initialDate: DateTime.parse(_date), firstDate: DateTime(2020), lastDate: DateTime(2035));
               if (d != null) setState(() => _date = DateFormat('yyyy-MM-dd').format(d));
             },
-          )
+            child: Row(children: [
+              const Icon(Icons.date_range, size: 16),
+              const SizedBox(width: 4),
+              Text(
+                  _date == _today
+                      ? '今天'
+                      : (_date == _yesterday ? '昨天' : _date),
+                  style: const TextStyle(fontSize: 13)),
+            ]),
+          ),
         ],
       ),
       body: FutureBuilder(
@@ -1695,8 +1738,6 @@ class _TodayPageState extends State<TodayPage> {
         builder: (ctx, snap) {
           if (!snap.hasData) return const Center(child: CircularProgressIndicator());
           final dataMap = snap.data as Map;
-          final items = dataMap['items'] as List;
-          final disp = dataMap['disp'] as Map;
           final scheds = dataMap['scheds'] as List;
           final doneMap = dataMap['done'] as Map;
           final focusRows = dataMap['focus'] as List;
@@ -1715,141 +1756,72 @@ class _TodayPageState extends State<TodayPage> {
 
           final doneCount = doneMap.values.where((v) => v == true).length;
 
-          return ReorderableListView.builder(
-            padding: const EdgeInsets.fromLTRB(12, 10, 12, 24),
-            buildDefaultDragHandles: false,
-            itemCount: _sectionOrder.length,
-            onReorder: (oldIdx, newIdx) async {
-              if (newIdx.compareTo(oldIdx) == 1) newIdx -= 1;
-              final moved = _sectionOrder.removeAt(oldIdx);
-              _sectionOrder.insert(newIdx, moved);
-              await _saveTodayUiState();
-              setState(() {});
-            },
-            itemBuilder: (ctx, secIdx) {
-              final secKey = '${_sectionOrder[secIdx]}';
-              if (secKey == 'summary') {
-                return Container(
-                  key: const ValueKey('sec_summary'),
-                  margin: const EdgeInsets.only(bottom: 14),
-                  child: _buildSummaryCard(secIdx, items, disp, scheds, doneMap, focusRows),
-                );
-              } else if (secKey == 'status') {
-                return Container(
-                  key: const ValueKey('sec_status'),
-                  margin: const EdgeInsets.only(bottom: 14),
-                  child: _buildMajorSectionCard(
-                    dragIndex: secIdx,
-                    accentColor: const Color(0xFF4F46E5),
-                    headerBgColor: const Color(0xFFEEF2FF),
-                    icon: '📊',
-                    title: '每日状态 (${items.length})',
-                    isFolded: _foldStatusSection,
-                    onToggleFold: () {
-                      setState(() => _foldStatusSection = !_foldStatusSection);
-                      _saveTodayUiState();
-                    },
-                    actionLabel: '新条目',
-                    onAction: () => _addOrEditStatusItemDialog(),
-                    child: items.isEmpty
-                        ? const Padding(
-                            padding: EdgeInsets.all(20),
-                            child: Center(child: Text('暂无状态条目，点击右上角「+ 新条目」添加', style: TextStyle(color: Colors.grey, fontSize: 13))),
-                          )
-                        : ReorderableListView.builder(
-                            shrinkWrap: true,
-                            physics: const NeverScrollableScrollPhysics(),
-                            buildDefaultDragHandles: false,
-                            itemCount: items.length,
-                            onReorder: (oldIdx, newIdx) async {
-                              if (newIdx.compareTo(oldIdx) == 1) newIdx -= 1;
-                              final db = await AppDatabase.instance.database;
-                              final moved = items.removeAt(oldIdx) as Map;
-                              items.insert(newIdx, moved);
-                              for (int i = 0; i != items.length; i++) {
-                                await db.update('status_items', {'sort_order': i}, where: 'id = ?', whereArgs: [(items[i] as Map)['id']]);
-                              }
-                              setState(() {});
-                            },
-                            itemBuilder: (ctx, i) {
-                              final it = items[i] as Map;
-                              return Container(
-                                key: ValueKey('status_item_${it['id']}'),
-                                decoration: BoxDecoration(
-                                  color: Colors.white,
-                                  border: i >= 1 ? const Border(top: BorderSide(color: Color(0xFFE2E8F0), width: 0.8)) : null,
-                                ),
-                                child: _buildCompactStatusRow(it, disp[it['id'] as int] as Map?, i),
-                              );
-                            },
-                          ),
-                  ),
-                );
-              } else if (secKey == 'focus') {
-                return Container(
-                  key: const ValueKey('sec_focus'),
-                  margin: const EdgeInsets.only(bottom: 14),
-                  child: _buildMajorSectionCard(
-                    dragIndex: secIdx,
-                    accentColor: const Color(0xFFBE185D),
-                    headerBgColor: const Color(0xFFFDF2F8),
-                    icon: '🎯',
-                    title: '战略聚焦 ($focusDoneCount/${focusRows.length})',
-                    isFolded: _foldFocusSection,
-                    onToggleFold: () {
-                      setState(() => _foldFocusSection = !_foldFocusSection);
-                      _saveTodayUiState();
-                    },
-                    actionLabel: '新聚焦',
-                    onAction: () { _addOrEditFocusDialog(null); },
-                    child: _buildFocusBody(focusRows, focusSignal),
-                  ),
-                );
-              } else {
-                return Container(
-                  key: const ValueKey('sec_schedule'),
-                  margin: const EdgeInsets.only(bottom: 14),
-                  child: _buildMajorSectionCard(
-                    dragIndex: secIdx,
-                    accentColor: const Color(0xFF0D9488),
-                    headerBgColor: const Color(0xFFF0FDFA),
-                    icon: '📅',
-                    title: '日程打卡 ($doneCount/${scheds.length})',
-                    isFolded: _foldSchedSection,
-                    onToggleFold: () {
-                      setState(() => _foldSchedSection = !_foldSchedSection);
-                      _saveTodayUiState();
-                    },
-                    actionLabel: '新日程',
-                    onAction: () => _addOrEditSchedDialog(),
-                    child: scheds.isEmpty
-                        ? const Padding(
-                            padding: EdgeInsets.all(20),
-                            child: Center(child: Text('暂无日程，点击右上角「+ 新日程」添加', style: TextStyle(color: Colors.grey, fontSize: 13))),
-                          )
-                        : Padding(
-                            padding: const EdgeInsets.fromLTRB(8, 8, 8, 10),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                const Padding(
-                                  padding: EdgeInsets.only(left: 4, bottom: 6),
-                                  child: Text(
-                                    '💡 长按右侧 ☰ 自由拖动：拖到其他日程中央变为其子日程，拖到上下边缘调序或升为主日程',
-                                    style: TextStyle(fontSize: 11, color: Color(0xFF64748B)),
-                                  ),
-                                ),
-                                _buildScheduleTree(scheds, doneMap),
-                              ],
-                            ),
-                          ),
-                  ),
-                );
-              }
-            },
-          );
+          if (isRoutine) {
+            return _buildScheduleModule(scheds, doneMap, doneCount);
+          }
+          return _buildFocusModule(focusRows, focusSignal, focusDoneCount);
         },
       ),
+    );
+  }
+
+  Widget _buildScheduleModule(List scheds, Map doneMap, int doneCount) {
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 24),
+      children: [
+        _buildMajorSectionCard(
+          showDragHandle: false,
+          accentColor: const Color(0xFF0D9488),
+          headerBgColor: const Color(0xFFF0FDFA),
+          icon: '✅',
+          title: '今日事项 ($doneCount/${scheds.length})',
+          isFolded: false,
+          onToggleFold: () {},
+          actionLabel: '新日程',
+          onAction: () => _addOrEditSchedDialog(),
+          child: scheds.isEmpty
+              ? const Padding(
+                  padding: EdgeInsets.all(20),
+                  child: Center(child: Text('暂无日程，点击右上角「新日程」添加', style: TextStyle(color: Colors.grey, fontSize: 13))),
+                )
+              : Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 8, 8, 10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Padding(
+                        padding: EdgeInsets.only(left: 4, bottom: 6),
+                        child: Text(
+                          '💡 长按右侧 ☰ 自由拖动：拖到其他日程中央变为其子日程，拖到上下边缘调序或升为主日程',
+                          style: TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                        ),
+                      ),
+                      _buildScheduleTree(scheds, doneMap),
+                    ],
+                  ),
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildFocusModule(List focusRows, Map focusSignal, int focusDoneCount) {
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 24),
+      children: [
+        _buildMajorSectionCard(
+          showDragHandle: false,
+          accentColor: const Color(0xFFBE185D),
+          headerBgColor: const Color(0xFFFDF2F8),
+          icon: '🎯',
+          title: '今日聚焦 ($focusDoneCount/${focusRows.length})',
+          isFolded: false,
+          onToggleFold: () {},
+          actionLabel: '新聚焦',
+          onAction: () => _addOrEditFocusDialog(null),
+          child: _buildFocusBody(focusRows, focusSignal),
+        ),
+      ],
     );
   }
 
@@ -2265,7 +2237,8 @@ class _TodayPageState extends State<TodayPage> {
   }
 
   Widget _buildMajorSectionCard({
-    required int dragIndex,
+    int dragIndex = 0,
+    bool showDragHandle = true,
     required Color accentColor,
     required Color headerBgColor,
     required String icon,
@@ -2349,13 +2322,14 @@ class _TodayPageState extends State<TodayPage> {
                   ),
                 ),
                 const SizedBox(width: 4),
-                ReorderableDragStartListener(
-                  index: dragIndex,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                    child: Icon(Icons.drag_indicator, size: 20, color: accentColor.withOpacity(0.7)),
+                if (showDragHandle)
+                  ReorderableDragStartListener(
+                    index: dragIndex,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                      child: Icon(Icons.drag_indicator, size: 20, color: accentColor.withOpacity(0.7)),
+                    ),
                   ),
-                ),
               ],
             ),
           ),

@@ -65,6 +65,7 @@ class _SearchPageState extends State<SearchPage> {
     'schedule_records',
     'modules',
     'module_entries',
+    'module_entry_images',
     'module_groups',
     'mindmaps',
     'ui_states',
@@ -1407,7 +1408,6 @@ class _FamilyPageState extends State<FamilyPage> {
   }
 
   Future _openEntries(Map mod, List allMods) async {
-    final activeDb = await AppDatabase.instance.database;
     final modId = mod['id'] as int;
     final modMap = {for (final m in allMods) (m as Map)['id'] as int: m};
     String fullPathOf(int id) {
@@ -1422,11 +1422,25 @@ class _FamilyPageState extends State<FamilyPage> {
     }
 
     final fullPath = fullPathOf(modId);
-    final List entries = [];
-    final rawEntries = await activeDb.query('module_entries', where: 'module_id = ?', whereArgs: [modId], orderBy: 'sort_order ASC, seq ASC, id ASC');
-    for (final r in rawEntries) {
-      entries.add(Map.from(r));
+
+    // 读记录时顺手带上照片（绝对路径）与日期。日期在记录列里，照片在单独表里。
+    Future<List<Map>> loadEntries() async {
+      final db = await AppDatabase.instance.database;
+      final appDir = await getApplicationDocumentsDirectory();
+      final raw = await db.query('module_entries', where: 'module_id = ?', whereArgs: [modId], orderBy: 'sort_order ASC, seq ASC, id ASC');
+      final imgRows = await db.query('module_entry_images');
+      final imgByEntry = <int, List<String>>{};
+      for (final ir in imgRows) {
+        final eid = ir['entry_id'] as int;
+        (imgByEntry[eid] ??= []).add(p.join(appDir.path, '${ir['file_path']}'));
+      }
+      return [
+        for (final r in raw)
+          Map.from(r)..['images'] = imgByEntry[(r['id'] as int)] ?? <String>[],
+      ];
     }
+
+    final List entries = await loadEntries();
 
     if (!mounted) return null;
     final ctrl = TextEditingController();
@@ -1538,10 +1552,10 @@ class _FamilyPageState extends State<FamilyPage> {
                         }
 
                         ctrl.clear();
-                        final updated = await db.query('module_entries', where: 'module_id = ?', whereArgs: [modId], orderBy: 'sort_order ASC, seq ASC, id ASC');
+                        final updated = await loadEntries();
                         entries
                           ..clear()
-                          ..addAll(updated.map((r) => Map.from(r)));
+                          ..addAll(updated);
                         setS(() {});
                         setState(() {});
                       },
@@ -1601,15 +1615,29 @@ class _FamilyPageState extends State<FamilyPage> {
                                   Expanded(
                                     child: GestureDetector(
                                       onTap: () => _editEntryContentDialog(e, () async {
-                                        final db = await AppDatabase.instance.database;
-                                        final updated = await db.query('module_entries', where: 'module_id = ?', whereArgs: [modId], orderBy: 'sort_order ASC, seq ASC, id ASC');
+                                        final updated = await loadEntries();
                                         entries
                                           ..clear()
-                                          ..addAll(updated.map((r) => Map.from(r)));
+                                          ..addAll(updated);
                                         setS(() {});
                                         setState(() {});
                                       }),
-                                      child: Text('${e['content']}', style: const TextStyle(fontSize: 14.5, height: 1.45, color: Color(0xFF1E293B))),
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text('${e['content']}', style: const TextStyle(fontSize: 14.5, height: 1.45, color: Color(0xFF1E293B))),
+                                          if ('${e['entry_date'] ?? ''}'.isNotEmpty)
+                                            Padding(
+                                              padding: const EdgeInsets.only(top: 4),
+                                              child: _entryDateBadge('${e['entry_date']}'),
+                                            ),
+                                          if ((e['images'] as List? ?? const []).isNotEmpty)
+                                            Padding(
+                                              padding: const EdgeInsets.only(top: 6),
+                                              child: _entryImageThumbs(e['images'] as List),
+                                            ),
+                                        ],
+                                      ),
                                     ),
                                   ),
                                   IconButton(
@@ -1617,15 +1645,21 @@ class _FamilyPageState extends State<FamilyPage> {
                                     icon: const Icon(Icons.close, size: 18, color: Colors.redAccent),
                                     onPressed: () async {
                                       final db = await AppDatabase.instance.database;
+                                      final appDir = await getApplicationDocumentsDirectory();
+                                      final eimgs = await db.query('module_entry_images', where: 'entry_id = ?', whereArgs: [e['id']]);
+                                      for (final im in eimgs) {
+                                        try { await File(p.join(appDir.path, '${im['file_path']}')).delete(); } catch (_) {}
+                                      }
+                                      await db.delete('module_entry_images', where: 'entry_id = ?', whereArgs: [e['id']]);
                                       await db.delete('module_entries', where: 'id = ?', whereArgs: [e['id']]);
                                       final rem = await db.query('module_entries', where: 'module_id = ?', whereArgs: [modId], orderBy: 'sort_order ASC, seq ASC, id ASC');
                                       for (int idx = 0; idx != rem.length; idx++) {
                                         await db.update('module_entries', {'seq': idx + 1, 'sort_order': idx}, where: 'id = ?', whereArgs: [rem[idx]['id']]);
                                       }
-                                      final updated = await db.query('module_entries', where: 'module_id = ?', whereArgs: [modId], orderBy: 'sort_order ASC, seq ASC, id ASC');
+                                      final updated = await loadEntries();
                                       entries
                                         ..clear()
-                                        ..addAll(updated.map((r) => Map.from(r)));
+                                        ..addAll(updated);
                                       setS(() {});
                                       setState(() {});
                                     },
@@ -1653,36 +1687,189 @@ class _FamilyPageState extends State<FamilyPage> {
 
   Future _editEntryContentDialog(Map entry, VoidCallback onSaved) async {
     final ctrl = TextEditingController(text: '${entry['content']}');
+    final entryId = entry['id'] as int;
+    var date = '${entry['entry_date'] ?? ''}';
+    final db = await AppDatabase.instance.database;
+    final appDir = await getApplicationDocumentsDirectory();
+    final imgRows = await db.query('module_entry_images', where: 'entry_id = ?', whereArgs: [entryId], orderBy: 'sort_order ASC, id ASC');
+    final List<String> images = imgRows.map((r) => p.join(appDir.path, '${r['file_path']}')).toList();
+    final Set<String> removed = {};
+
+    Future<void> addImages() async {
+      final res = await FilePicker.platform.pickFiles(type: FileType.image, allowMultiple: true);
+      if (res == null || res.files.isEmpty) return;
+      for (final f in res.files) {
+        final src = f.path;
+        if (src == null) continue;
+        final rel = await _copyFamilyImage(src);
+        await db.insert('module_entry_images', {
+          'entry_id': entryId,
+          'file_path': rel,
+          'sort_order': images.length,
+        });
+        images.add(p.join(appDir.path, rel));
+      }
+    }
+
     await showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('编辑内容', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-        content: TextField(
-          controller: ctrl,
-          minLines: 3,
-          maxLines: 8,
-          autofocus: true,
-          decoration: const InputDecoration(border: OutlineInputBorder()),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-          FilledButton(
-            onPressed: () async {
-              if (ctrl.text.trim().isEmpty) return;
-              final db = await AppDatabase.instance.database;
-              await db.update(
-                'module_entries',
-                {'content': ctrl.text.trim()},
-                where: 'id = ?',
-                whereArgs: [entry['id']],
-              );
-              if (mounted) Navigator.pop(ctx);
-              onSaved();
-            },
-            child: const Text('保存'),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          title: const Text('编辑记录', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: ctrl,
+                  minLines: 3,
+                  maxLines: 8,
+                  autofocus: true,
+                  decoration: const InputDecoration(border: OutlineInputBorder(), labelText: '内容'),
+                ),
+                const SizedBox(height: 12),
+                Row(children: [
+                  const Icon(Icons.event, size: 16, color: Colors.grey),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      date.isEmpty ? '未设日期（可选）' : date,
+                      style: TextStyle(fontSize: 13.5, color: date.isEmpty ? Colors.grey : const Color(0xFF1E293B)),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () async {
+                      final d = await showDatePicker(context: ctx, initialDate: DateTime.now(), firstDate: DateTime(2000), lastDate: DateTime(2100));
+                      if (d != null) setD(() => date = DateFormat('yyyy-MM-dd').format(d));
+                    },
+                    child: const Text('选日期', style: TextStyle(fontSize: 12.5)),
+                  ),
+                  if (date.isNotEmpty)
+                    TextButton(
+                      onPressed: () => setD(() => date = ''),
+                      child: const Text('清除', style: TextStyle(fontSize: 12.5, color: Colors.redAccent)),
+                    ),
+                ]),
+                const SizedBox(height: 12),
+                Row(children: [
+                  const Icon(Icons.photo_outlined, size: 16, color: Colors.grey),
+                  const SizedBox(width: 6),
+                  const Expanded(child: Text('照片（可选）', style: TextStyle(fontSize: 13.5))),
+                  TextButton.icon(
+                    onPressed: () async {
+                      await addImages();
+                      setD(() {});
+                    },
+                    icon: const Icon(Icons.add_a_photo_outlined, size: 15),
+                    label: const Text('添加', style: TextStyle(fontSize: 12.5)),
+                  ),
+                ]),
+                if (images.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final img in images)
+                          Stack(
+                            children: [
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(8),
+                                child: Image.file(File(img), width: 64, height: 64, fit: BoxFit.cover),
+                              ),
+                              Positioned(
+                                right: 0,
+                                top: 0,
+                                child: GestureDetector(
+                                  onTap: () {
+                                    removed.add(img);
+                                    setD(() => images.remove(img));
+                                  },
+                                  child: Container(
+                                    decoration: const BoxDecoration(color: Colors.black54, shape: BoxShape.circle),
+                                    padding: const EdgeInsets.all(2),
+                                    child: const Icon(Icons.close, size: 14, color: Colors.white),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
           ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+            FilledButton(
+              onPressed: () async {
+                if (ctrl.text.trim().isEmpty) return;
+                await db.update(
+                  'module_entries',
+                  {'content': ctrl.text.trim(), 'entry_date': date},
+                  where: 'id = ?',
+                  whereArgs: [entryId],
+                );
+                for (final img in removed) {
+                  final rel = p.relative(img, from: appDir.path).replaceAll('\\', '/');
+                  await db.delete('module_entry_images', where: 'entry_id = ? AND file_path = ?', whereArgs: [entryId, rel]);
+                  try { await File(img).delete(); } catch (_) {}
+                }
+                if (mounted) Navigator.pop(ctx);
+                onSaved();
+              },
+              child: const Text('保存'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 把选中的图片复制到 App 文档目录下，返回相对路径（images/family/xxx.jpg）。
+  Future<String> _copyFamilyImage(String srcPath) async {
+    final appDir = await getApplicationDocumentsDirectory();
+    final dir = Directory(p.join(appDir.path, 'images', 'family'));
+    if (!await dir.exists()) await dir.create(recursive: true);
+    final ext = p.extension(srcPath).isEmpty ? '.jpg' : p.extension(srcPath);
+    final name = '${DateTime.now().millisecondsSinceEpoch}_${math.Random().nextInt(100000)}$ext';
+    final dst = File(p.join(dir.path, name));
+    await File(srcPath).copy(dst.path);
+    return p.join('images', 'family', name);
+  }
+
+  Widget _entryDateBadge(String date) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF1F5F9),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.event, size: 12, color: Color(0xFF64748B)),
+          const SizedBox(width: 4),
+          Text(date, style: const TextStyle(fontSize: 11.5, color: Color(0xFF475569))),
         ],
       ),
+    );
+  }
+
+  Widget _entryImageThumbs(List images) {
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        for (final img in images)
+          ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: Image.file(File('$img'), width: 56, height: 56, fit: BoxFit.cover),
+          ),
+      ],
     );
   }
 

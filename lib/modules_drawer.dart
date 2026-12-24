@@ -1,8 +1,8 @@
-// 八个模块，收进一个抽屉里。
+// 九个模块，收进一个抽屉里。
 //
 // 底部那排 tab 去掉了：主页面只回答一件事——「现在干什么」。其余的
-// 今日、查找、家庭、帝国、规划、文化、医疗不是并排的功能，是这件事
-// 需要时的去处。并排摆着，人就会在八个入口之间来回看，决策压力回来了。
+// 常规执行、聚焦执行、查找、家庭、帝国、规划、文化、医疗不是并排的功能，
+// 是这件事需要时的去处。并排摆着，人就会在九个入口之间来回看，决策压力回来了。
 //
 // 抽屉从左、右边缘都能划出来（同一个内容挂两边）：右手持机的人拇指在右边，
 // 左手持机的人在左边，不该让人先记「往哪边划」。
@@ -32,7 +32,8 @@ class ModuleEntry {
 /// 顺序就是「从最常用到最少用」。和 MainShell 的 pages 一一对应。
 const List<ModuleEntry> kModules = [
   ModuleEntry(NavIntent.kNow, Icons.bolt_outlined, '现在', '这个点该做什么'),
-  ModuleEntry(NavIntent.kToday, Icons.calendar_today_outlined, '今日', '打卡 · 状态 · 聚焦'),
+  ModuleEntry(NavIntent.kRoutine, Icons.check_circle_outline, '常规执行', '无阻力且有大作用的事'),
+  ModuleEntry(NavIntent.kFocusExec, Icons.gps_fixed, '聚焦执行', '需要分解阻力的有单次重大或持续收益的事'),
   ModuleEntry(NavIntent.kSearch, Icons.search, '查找', '素材里找东西'),
   ModuleEntry(NavIntent.kFamily, Icons.home_outlined, '家庭', '人和他们的模块'),
   ModuleEntry(NavIntent.kEmpire, Icons.account_balance_outlined, '帝国', '繁荣度怎么长'),

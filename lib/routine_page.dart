@@ -793,8 +793,8 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
                         fontWeight: FontWeight.w700,
                         letterSpacing: 0.5)),
               ),
-              // 来源：这件事件是从哪个模块调过来的。自己的事不标，省一点眼睛。
-              if (r.domain != kDomSelf) ...[
+              // 来源：这件事件是从哪个模块调过来的。常规执行是默认，不标，省一点眼睛。
+              if (r.domain != kDomToday) ...[
                 const SizedBox(width: 5),
                 Container(
                   padding:

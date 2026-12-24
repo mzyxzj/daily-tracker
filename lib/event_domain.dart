@@ -6,13 +6,11 @@
 // 这一层故意只放字符串：库、迁移、UI 都用同一套 key，
 // 名字和图标想改随时改，不用动数据。
 
-const String kDomSelf = 'self';
 const String kDomCulture = 'culture';
 const String kDomMedical = 'medical';
 const String kDomFamily = 'family';
 const String kDomToday = 'today';
 const String kDomEmpire = 'empire';
-const String kDomPlan = 'plan';
 
 class EventDomain {
   final String key;
@@ -22,32 +20,31 @@ class EventDomain {
   const EventDomain(this.key, this.name, this.icon, this.hint);
 }
 
-/// 顺序就是编辑页里 chip 的顺序：先「自己的事」，再按模块排。
+/// 顺序就是编辑页里 chip 的顺序。
 const List<EventDomain> kEventDomains = [
-  EventDomain(kDomSelf, '自己的事', '🙂', '运动、收拾、洗漱'),
-  EventDomain(kDomCulture, '文化', '📖', '读书、看片、写点东西'),
-  EventDomain(kDomMedical, '医疗', '🩹', '闭眼、快走、晒太阳'),
-  EventDomain(kDomFamily, '家庭', '🏠', '陪家人、家务'),
-  EventDomain(kDomToday, '今日', '🗓️', '日程、聚焦'),
-  EventDomain(kDomEmpire, '帝国', '🏛️', '建设、结算'),
-  EventDomain(kDomPlan, '规划', '🧭', '月计划、复盘'),
+  EventDomain(kDomCulture, '娱乐', '🎬', '看片、游戏、放松'),
+  EventDomain(kDomMedical, '休息', '😴', '闭眼、小憩、恢复'),
+  EventDomain(kDomFamily, '记录', '📝', '写日志、记账、拍照'),
+  EventDomain(kDomToday, '常规执行', '✅', '每日打卡、例行事项'),
+  EventDomain(kDomEmpire, '聚焦执行', '🎯', '战略聚焦、深度工作'),
 ];
 
 EventDomain domainOf(String key) {
   for (final d in kEventDomains) {
     if (d.key == key) return d;
   }
-  return kEventDomains.first;
+  // 未知 key（老库里已删的 self / plan 等）归到「常规执行」。
+  return kEventDomains.firstWhere((d) => d.key == kDomToday);
 }
 
 String domainName(String key) => domainOf(key).name;
 String domainIcon(String key) => domainOf(key).icon;
 
-/// 归一到已知的 key：老库里空串 / 脏值都按「自己的事」算。
+/// 归一到已知的 key：老库里空串 / 脏值 / 已删的 self、plan 都按「常规执行」算。
 String normalizeDomain(String? raw) {
   final k = (raw ?? '').trim();
   for (final d in kEventDomains) {
     if (d.key == k) return k;
   }
-  return kDomSelf;
+  return kDomToday;
 }

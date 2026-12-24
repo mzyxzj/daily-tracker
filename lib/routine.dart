@@ -235,7 +235,7 @@ class RoutineDef {
     required this.openUrl,
     required this.activeVersion,
     required this.material,
-    this.domain = kDomSelf,
+    this.domain = kDomToday,
     this.gain = 0,
     this.minutes = 0,
     this.windows = const [],
@@ -1030,7 +1030,7 @@ class RoutineDb {
       String pkg = '',
       String url = '',
       String material = '',
-      String domain = kDomSelf,
+      String domain = kDomToday,
       List<RoutineStep> steps = const [],
       List<RoutineStep> quick = const [],
     }) async {

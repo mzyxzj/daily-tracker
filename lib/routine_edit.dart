@@ -350,7 +350,7 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
     _iconTouched = r != null;
     _customIcon = r != null && r.icon.trim().isNotEmpty && !isPresetEventIcon(r.icon);
     _iconCtrl = TextEditingController(text: _icon);
-    _domain = r?.domain ?? widget.initialDomain ?? kDomSelf;
+    _domain = r?.domain ?? widget.initialDomain ?? kDomToday;
     _kind = r?.kind ?? 'drain';
     _planGoal = r?.planGoal ?? '';
     _wins = r == null

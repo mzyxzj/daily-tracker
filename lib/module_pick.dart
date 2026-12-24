@@ -26,7 +26,8 @@ class _Mod {
 }
 
 const List<_Mod> _mods = [
-  _Mod(NavIntent.kToday, '今日', '◎', '四个小模块'),
+  _Mod(NavIntent.kRoutine, '常规执行', '◉', '日程打卡'),
+  _Mod(NavIntent.kFocusExec, '聚焦执行', '◎', '战略聚焦'),
   _Mod(NavIntent.kSearch, '查找', '⌕', '带一个关键词'),
   _Mod(NavIntent.kFamily, '家庭', '♡', '具体某个人'),
   _Mod(NavIntent.kEmpire, '帝国', '♜', '就到首页'),
@@ -73,6 +74,10 @@ String describeGo(String go) {
   final m = _modOf(it.tab);
   final name = m?.name ?? NavIntent.labelOf(it.tab);
   var a = '${it.arg ?? ''}'.trim();
+  if (it.tab == NavIntent.kRoutine || it.tab == NavIntent.kFocusExec) {
+    final y = a == 'y' || a.startsWith('y:');
+    return y ? '$name · 昨天' : name;
+  }
   if (it.tab == NavIntent.kToday) {
     // 今日的 arg 可能是「y」或「y:focus」——开头带 y 表示昨天。
     // 老数据 today:focus 没有前缀，仍然是今天。
@@ -129,6 +134,12 @@ class _PickSheetState extends State<_PickSheet> {
   /// 今日那块选了「昨天」。默认今天；只在今日的二级页里有效。
   bool _yesterday = false;
 
+  /// 今日 / 常规执行 / 聚焦执行：都能切「昨天」。
+  static bool _isDayTab(String tab) =>
+      tab == NavIntent.kToday ||
+      tab == NavIntent.kRoutine ||
+      tab == NavIntent.kFocusExec;
+
   /// 二级列表：家庭的人、文化的素材要查库，别的直接在内存里给。
   bool _loading = false;
   List<MapEntry<String, String>> _items = const [];
@@ -180,6 +191,9 @@ class _PickSheetState extends State<_PickSheet> {
       // 这样旧版本的事件、旧工具里的 today:focus 不用动。
       a = a.isEmpty ? 'y' : 'y:$a';
       parts.add('昨天');
+    } else if (_isDayTab(m.tab) && _yesterday) {
+      a = a.isEmpty ? 'y' : 'y:$a';
+      parts.add('昨天');
     }
     if (name != null && name.isNotEmpty) parts.add(name);
     Navigator.pop(
@@ -213,7 +227,7 @@ class _PickSheetState extends State<_PickSheet> {
           TextButton(
             onPressed: () => _take(_cur!, null, null),
             child: Text(
-                _cur!.tab == NavIntent.kToday && _yesterday
+                _isDayTab(_cur!.tab) && _yesterday
                     ? '就打开昨天'
                     : '就打开${_cur!.name}',
                 style: const TextStyle(fontSize: 11.5, color: _kBlue)),
@@ -400,7 +414,7 @@ class _PickSheetState extends State<_PickSheet> {
     }
     return Column(mainAxisSize: MainAxisSize.min, children: [
       _header('${m.name} · 哪一块', back: true),
-      if (m.tab == NavIntent.kToday)
+      if (_isDayTab(m.tab))
         Padding(
           padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
           child: Row(children: [
