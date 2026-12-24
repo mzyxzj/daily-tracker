@@ -494,6 +494,10 @@ class DailyTrackerApp extends StatelessWidget {
     return MaterialApp(
       title: '每日记录',
       debugShowCheckedModeBanner: false,
+      // 全局手势层盖在所有路由之上：任何界面右滑家庭、左滑工具箱、
+      // 快速上甩聚焦执行。放 builder 里包住 Navigator，子页也生效。
+      builder: (context, child) =>
+          GlobalSwipeLayer(child: child ?? const SizedBox.shrink()),
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF4F46E5)),
         scaffoldBackgroundColor: const Color(0xFFF1F5F9),
@@ -525,9 +529,6 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   /// 左边抽屉（从左边划出来）。右边不挂抽屉了：右滑推进一整页。
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
 
-  /// 左右滑的累计位移。松手时超过阈值才走，避免和竖滑/点击抢。
-  double _swipeDx = 0;
-
   /// 侧页正在推入。滑动会连着报几次，不加锁会一次推出两页。
   bool _sideBusy = false;
 
@@ -557,18 +558,21 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     if (tab != null) _go(tab);
   }
 
-  /// 左右两页：右滑进家庭，左滑进工具箱。
+  /// 三个侧页：右滑家庭、左滑工具箱、快速上甩聚焦执行。
   ///
-  /// 两个都是「想到就要改」的地方，所以不设按钮、不进模块列表绕一圈——
-  /// 滑一下直接把那一页推出来。页里反向滑一下原路回去。
+  /// 三个都是「想到就要看/改」的地方，不设按钮、不进模块列表绕一圈——
+  /// 滑一下直接把那一页推出来，页里反向滑一下原路回去。
   ///
-  /// 家庭页从左边推进来（手指向右），工具箱从右边推进来（手指向左），
-  /// 方向跟手指一致，人才不会在那半秒里怀疑自己滑反了。
-  Future<void> _openSide({required bool family}) async {
+  /// 家庭从左边推进来、工具箱从右边推进来（方向跟手指一致），
+  /// 聚焦执行从底部推上来（呼应「上滑」这个动作）。
+  Future<void> _openSidePage(String which) async {
     if (_sideBusy) return;
+    final family = which == 'family';
+    final toolbox = which == 'toolbox';
     // 人已经在家庭页了，右滑就没必要再推一层同样的页。
     if (family && NavIntent.tabs[_idx] == NavIntent.kFamily) return;
     _sideBusy = true;
+    sidePageOpen = true;
     try {
       final db = await AppDatabase.instance.database;
       if (!mounted) return;
@@ -597,17 +601,25 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                   child: FamilyPage(db: db),
                 ),
               )
-            : SwipeBack(dir: 1, child: ToolboxPage(db: db)),
+            : toolbox
+                ? SwipeBack(dir: 1, child: ToolboxPage(db: db))
+                : SwipeBack(
+                    dir: 1,
+                    child: TodayPage(db: db, mode: 'focus'),
+                  ),
         transitionsBuilder: (_, anim, __, child) {
           final t = CurvedAnimation(
             parent: anim,
             curve: Curves.easeOutCubic,
             reverseCurve: Curves.easeInCubic,
           );
+          final begin = family
+              ? const Offset(-1, 0)
+              : toolbox
+                  ? const Offset(1, 0)
+                  : const Offset(0, 1);
           return SlideTransition(
-            position: Tween(
-                    begin: Offset(family ? -1 : 1, 0), end: Offset.zero)
-                .animate(t),
+            position: Tween(begin: begin, end: Offset.zero).animate(t),
             child: child,
           );
         },
@@ -616,6 +628,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       if (family && mounted) setState(() => _cultureTick++);
     } finally {
       _sideBusy = false;
+      sidePageOpen = false;
     }
   }
 
@@ -735,6 +748,8 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     navIntent.addListener(_onNavIntent);
     // 执行页的「去」要用它推子页。各模块页在这个文件里，只能反过来挂。
     openModulePeek = _openPeek;
+    // 全局手势层识别到滑动，调这里盖侧页（家庭/工具箱/聚焦执行）。
+    openSidePage = _openSidePage;
   }
 
   /// 工具箱小窗里长按「改这一条」：带着 id 回来，直接进那一条的编辑页。
@@ -826,6 +841,8 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   void dispose() {
     navIntent.removeListener(_onNavIntent);
     if (openModulePeek == _openPeek) openModulePeek = null;
+    if (openSidePage == _openSidePage) openSidePage = null;
+    sidePageOpen = false;
     WidgetsBinding.instance.removeObserver(this);
     _pendingTimer?.cancel();
     _nativeSub?.cancel();
@@ -989,18 +1006,9 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
               current: NavIntent.tabs[_idx],
               onPick: _go,
             ),
-            body: GestureDetector(
-              behavior: HitTestBehavior.translucent,
-              onHorizontalDragStart: (_) => _swipeDx = 0,
-              onHorizontalDragUpdate: (d) => _swipeDx += d.delta.dx,
-              onHorizontalDragEnd: (d) {
-                final v = d.primaryVelocity ?? 0;
-                final side = swipeSideOf(_swipeDx, v);
-                _swipeDx = 0;
-                if (side == 0) return;
-                _openSide(family: side > 0);
-              },
-              child: Stack(children: [
+            // 左右滑、上滑的全局手势已经挪到 MaterialApp.builder 的
+            // GlobalSwipeLayer 里（任何界面都生效），这里只放页面堆叠。
+            body: Stack(children: [
               pages[_idx],
               if (_pending != null)
                 Positioned(
@@ -1026,8 +1034,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                   bottom: 8,
                   child: RoutineToolBar(db: activeDb),
                 ),
-              ]),
-            ),
+            ]),
           ),
         );
       },
