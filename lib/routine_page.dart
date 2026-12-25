@@ -1538,24 +1538,23 @@ class _RoutineRunPageState extends State<RoutineRunPage>
       _timerRung = false;
     });
     _startTickLoop();
+    // 一按下就把到点时间挂给系统闹钟：进程被系统收掉 / 直接锁屏也不会漏。
+    _armSystemTimer();
   }
 
-  /// 开始计时先看三项系统权限：通知、精确闹钟、锁屏弹出。
-  /// 缺哪一项只提醒一条（带「去开启」），不挡计时。
+  /// 开始计时先看系统权限：通知；以及「全屏通知 / 显示在其他应用上层」——
+  /// 后两项是 Android 10+ 后台自动把页面弹出来的条件，两个都没开才会提示一条。
   Future<void> _warnTimerPermissions() async {
     final status = await EventReminders.status();
     if (!mounted || status == null) return;
     String? msg;
     String? method;
     if (status['notifications'] == false) {
-      msg = '通知没开：到点仍会响铃并打开 App，但通知栏看不到提醒';
+      msg = '通知没开：到点仍会响铃，但通知栏看不到提醒';
       method = 'notificationSettings';
-    } else if (status['exact'] == false) {
-      msg = '闹钟和提醒权限没开：后台响铃可能延迟';
-      method = 'exactSettings';
-    } else if (status['fullscreen'] == false) {
-      msg = '锁屏弹出权限没开：锁屏时可能只响铃、不自动弹出';
-      method = 'fullScreenSettings';
+    } else if (status['fullscreen'] == false && status['overlay'] == false) {
+      msg = '「全屏通知」和「显示在其他应用上层」都没开：到点只会响铃，不会自动弹出页面';
+      method = 'overlaySettings';
     }
     if (msg == null || method == null) return;
     final messenger = ScaffoldMessenger.of(context);
@@ -1606,6 +1605,8 @@ class _RoutineRunPageState extends State<RoutineRunPage>
     if (_timerRung) return;
     _timerRung = true;
     if (mounted) setState(() {});
+    // 到点了：撤掉系统闹钟和通知（铃声继续，由 _playAlarmRing / 页面提示接手）。
+    unawaited(EventReminders.dismissStepTimer());
     unawaited(_playAlarmRing());
     if (!mounted) return;
     final int at = _steps.isEmpty
@@ -1643,15 +1644,14 @@ class _RoutineRunPageState extends State<RoutineRunPage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // 人可能正在别的 App 里（「打开一个 App」那一步）或锁屏：
-    // 退到后台时把到点交给系统闹钟，回来时撤掉并补判一次。
+    // 退到后台时把到点交给系统闹钟；回到前台时如果已经到点就补判一次。
+    // 没到点不撤系统闹钟——留在后台也照常准时响。
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
       _armSystemTimer();
       return;
     }
     if (state != AppLifecycleState.resumed) return;
     if (_timerEnd == null) return;
-    // 只撤闹钟和通知，不掐断铃声：被闹醒回到 App 后，铃还要响到人点「知道了」。
-    unawaited(EventReminders.dismissStepTimer());
     if (!_timerRung && !DateTime.now().isBefore(_timerEnd!)) {
       _ringTimer();
     } else if (_timerTick == null && !_timerRung) {

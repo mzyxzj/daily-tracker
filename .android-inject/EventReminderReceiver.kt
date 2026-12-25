@@ -84,9 +84,9 @@ object AlarmRinger {
                     .build())
                 p.setWakeMode(app, PowerManager.PARTIAL_WAKE_LOCK)
                 p.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
-                afd.close()
                 p.isLooping = true
                 p.prepare()
+                afd.close()
                 p.start()
                 player = p
                 sound = true
@@ -194,6 +194,10 @@ object EventReminders {
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
 
+    /// App 是否在前台。计时到点时若人在 App 里，让页内自己提示，不再弹通知 / 重复拉起。
+    @Volatile
+    var appForeground = false
+
     private data class Reminder(val id: Long, val name: String, val mode: String, val time: Long) {
         fun next(after: Long): Long? {
             if (mode == "once") return time.takeIf { it > after }
@@ -269,7 +273,25 @@ object EventReminders {
         return Notification.Builder(context).setPriority(Notification.PRIORITY_MAX)
     }
 
+    /// 用系统「闹钟」级别的 setAlarmClock 排程：
+    /// - 不需要 SCHEDULE_EXACT_ALARM 权限（Android 14+ 默认不给，走精确闹钟会被降级成
+    ///   setAndAllowWhileIdle，熄屏进入 Doze 后被推迟到下次打开 App 才触发）；
+    /// - Doze 下也会准时唤醒设备，状态栏显示闹钟图标。
+    /// 万一系统拒绝，再退回原有的精确 / 非精确闹钟。
     private fun scheduleAt(context: Context, alarm: AlarmManager, at: Long, operation: PendingIntent) {
+        try {
+            val show = PendingIntent.getActivity(
+                context, 9001,
+                Intent(context, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            alarm.setAlarmClock(AlarmManager.AlarmClockInfo(at, show), operation)
+            return
+        } catch (e: Exception) {
+            Log.w("EventReminders", "setAlarmClock failed, falling back", e)
+        }
         try {
             if (canScheduleExact(context)) {
                 alarm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, operation)
@@ -331,14 +353,18 @@ object EventReminders {
 
         val now = System.currentTimeMillis()
         val scheduled = prefs.getLong("scheduled", Long.MAX_VALUE)
+        // 系统闹钟偶尔会提前几百毫秒唤起来；留 1.5 秒的提前量，别因为「还没到点」就空跑一趟。
+        val slack = 1500L
+        val from = scheduled - slack
+        val until = now + slack
         val edits = prefs.edit()
-        if (scheduled <= now) {
+        if (from <= now) {
             for (reminder in reminders) {
-                val due = reminder.latest(now)
+                val due = reminder.latest(until)
                 val tag = "event:${reminder.id}"
                 val key = "$tag:${reminder.mode}:${reminder.time}"
                 // Reopening the app or receiving BOOT_COMPLETED must not deliver the same slot twice.
-                if (due in scheduled..now && prefs.getLong(key, 0) < due) {
+                if (due in from..until && prefs.getLong(key, 0) < due) {
                     deliver(context, manager, reminder)
                     edits.putLong(key, due)
                 }
@@ -475,8 +501,13 @@ object EventReminders {
                 val quick = prefs.getBoolean("quick", false)
                 prefs.edit().clear().apply()
                 if (endAt > 0) {
-                    showStepTimer(context, context.getSystemService(NotificationManager::class.java),
-                        step, routine, routineId, stepIndex, quick)
+                    if (appForeground) {
+                        // 人就在 App 里：只负责把铃响起来，提示条由页面自己弹，不重复通知 / 拉页。
+                        AlarmRinger.start(context)
+                    } else {
+                        showStepTimer(context, context.getSystemService(NotificationManager::class.java),
+                            step, routine, routineId, stepIndex, quick)
+                    }
                 }
             } catch (e: Exception) {
                 Log.w("EventReminders", "Could not show step timer", e)

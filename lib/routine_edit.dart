@@ -503,8 +503,8 @@ class _RoutineEditPageState extends State<RoutineEditPage>
       ),
       Text(
         _reminderMode == 'once'
-            ? '到点响铃并直接打开本 App，停在该事件的开始确认页；锁屏、其他 App 里也会响铃并打开。'
-            : '按手机本地时间响铃并直接打开本 App，进入开始确认页；锁屏、其他 App 里也会响铃并打开。',
+            ? '用系统闹钟排程：到点响铃（闹钟音量）并打开本 App，停在该事件的开始确认页；锁屏、其他 App 里也会响。'
+            : '用系统闹钟排程：按手机本地时间响铃（闹钟音量）并打开本 App，进入开始确认页；锁屏、其他 App 里也会响。',
         style: const TextStyle(color: _kSub, fontSize: 11),
       ),
       if (_reminderMode == 'once' && _reminderTime > 0 &&
@@ -519,15 +519,15 @@ class _RoutineEditPageState extends State<RoutineEditPage>
           onPressed: () => _reminderSettings('notificationSettings'),
           child: const Text('开启通知权限'),
         ),
-      if (_reminderStatus?['exact'] == false)
-        TextButton(
-          onPressed: () => _reminderSettings('exactSettings'),
-          child: const Text('开启闹钟和提醒权限 · 未开启时可能延迟'),
-        ),
       if (_reminderStatus?['fullscreen'] == false)
         TextButton(
           onPressed: () => _reminderSettings('fullScreenSettings'),
-          child: const Text('允许锁屏弹出提醒'),
+          child: const Text('开启全屏通知 · 锁屏时自动弹出'),
+        ),
+      if (_reminderStatus?['overlay'] == false)
+        TextButton(
+          onPressed: () => _reminderSettings('overlaySettings'),
+          child: const Text('允许显示在其他应用上层 · 到点自动弹出页面'),
         ),
     ],
   ]);

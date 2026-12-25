@@ -82,8 +82,14 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onPause() {
+        super.onPause()
+        EventReminders.appForeground = false
+    }
+
     override fun onResume() {
         super.onResume()
+        EventReminders.appForeground = true
         // 盲弹进来时读剪贴板。放在 onResume（Activity 已可见）最稳，
         // 比 onWindowFocusChanged 早一步，冷启动也能在 Flutter 起来前读到。
         if (!pendingReadClip) return
@@ -233,7 +239,8 @@ class MainActivity : FlutterActivity() {
                         result.success(mapOf(
                             "notifications" to EventReminders.notificationsAllowed(this@MainActivity),
                             "exact" to EventReminders.canScheduleExact(this@MainActivity),
-                            "fullscreen" to EventReminders.canUseFullScreen(this@MainActivity)
+                            "fullscreen" to EventReminders.canUseFullScreen(this@MainActivity),
+                            "overlay" to Settings.canDrawOverlays(this@MainActivity)
                         ))
                     }
                     "startStepTimer" -> {
@@ -270,6 +277,10 @@ class MainActivity : FlutterActivity() {
                                     Uri.parse("package:$packageName")))
                             } catch (_: Exception) {}
                         }
+                        result.success(null)
+                    }
+                    "overlaySettings" -> {
+                        openOverlaySettings()
                         result.success(null)
                     }
                     "notificationSettings" -> {
