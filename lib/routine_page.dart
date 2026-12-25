@@ -88,6 +88,8 @@ Future<void> openScheduledEvent(BuildContext context, Database db, int id,
       ],
     ),
   );
+  // 弹窗有结果（开始 / 先不开始 / 点外面关掉）就收掉正在响的闹铃。
+  unawaited(EventReminders.stopRing());
   if (start != true || !context.mounted) return;
   final tier = await RoutineDb.energy(db, DateTime.now());
   final material = routine.material == 'culture' ? await _pickMaterial(db) : null;
@@ -104,6 +106,49 @@ Future<void> openScheduledEvent(BuildContext context, Database db, int id,
   if (done == true) {
     await RoutineDb.recordFeedback(db, id, kFbDone, energy: tier,
         now: DateTime.now(), via: source);
+    await RoutineDb.recordMedicalDone(db, routine, battery: tier);
+  }
+}
+
+/// 步骤计时到点，原生侧把 App 直接拉到前台后落到这里。
+///
+/// 那一次执行页还在栈上（最常见：切到别的 App 或锁屏），它自己会补判并显示
+/// 「时间到」，这里不用重复推页；如果进程已经被收掉、页面不在了，就按记录下来的
+/// 事件和步骤重新打开执行页，并直接停在「时间到」的状态。
+Future<void> openStepTimerTarget(BuildContext context, Database db, int routineId,
+    {int stepIndex = 0, bool quick = false}) async {
+  if (RoutineRunPage.isActive(routineId)) {
+    // 可能正赶上「离开 30 分钟自动回首页」的退场动画；等页面真销毁了再判断。
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    if (RoutineRunPage.isActive(routineId) || !context.mounted) return;
+  }
+  final routines = await RoutineDb.load(db);
+  final matches = routines.where((r) => r.id == routineId && r.enabled);
+  if (matches.isEmpty || !context.mounted) return;
+  final routine = matches.first;
+  final version = (await RoutineDb.loadVersions(db, [routine]))[routineId];
+  if (version == null || !context.mounted) return;
+  final tier = await RoutineDb.energy(db, DateTime.now());
+  final material = routine.material == 'culture' ? await _pickMaterial(db) : null;
+  if (!context.mounted) return;
+  final done = await Navigator.of(context, rootNavigator: true).push<bool>(
+    MaterialPageRoute(
+      builder: (_) => RoutineRunPage(
+        db: db,
+        routine: routine,
+        version: version,
+        material: material,
+        tier: tier,
+        source: 'timer',
+        quick: quick,
+        initialStep: stepIndex,
+        initialRung: true,
+      ),
+    ),
+  );
+  if (done == true) {
+    await RoutineDb.recordFeedback(db, routineId, kFbDone, energy: tier,
+        now: DateTime.now(), via: 'timer');
     await RoutineDb.recordMedicalDone(db, routine, battery: tier);
   }
 }
@@ -996,6 +1041,16 @@ class RoutineRunPage extends StatefulWidget {
   /// 工具按它藏起「现在用不动」的那些。传 -1 就当场读一次。
   final int tier;
 
+  /// 步骤计时到点被系统唤起：直接落在第几步。
+  final int initialStep;
+
+  /// 一进来就显示「时间到」（计时在后台已经响过了）。
+  final bool initialRung;
+
+  /// 当前还挂在栈上的执行页。查找：事件 id -> 页数。
+  static final Map<int, int> _active = {};
+  static bool isActive(int id) => (_active[id] ?? 0) > 0;
+
   const RoutineRunPage({
     super.key,
     required this.db,
@@ -1005,6 +1060,8 @@ class RoutineRunPage extends StatefulWidget {
     this.quick = false,
     this.source = '',
     this.tier = -1,
+    this.initialStep = 0,
+    this.initialRung = false,
   });
 
   @override
@@ -1046,8 +1103,19 @@ class _RoutineRunPageState extends State<RoutineRunPage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    RoutineRunPage._active.update(widget.routine.id, (v) => v + 1,
+        ifAbsent: () => 1);
     _startedAt = DateTime.now();
     _tier = widget.tier;
+    _idx = widget.initialStep;
+    if (_idx < 0 || _idx >= _steps.length) _idx = 0;
+    if (widget.initialRung && _steps.isNotEmpty) {
+      _timerStep = _idx;
+      _timerEnd = DateTime.now().subtract(const Duration(seconds: 1));
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_timerRung) _ringTimer();
+      });
+    }
     _begin();
     _loadTools();
     if (_tier < 0) _readTier();
@@ -1293,6 +1361,12 @@ class _RoutineRunPageState extends State<RoutineRunPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    final left = (RoutineRunPage._active[widget.routine.id] ?? 1) - 1;
+    if (left <= 0) {
+      RoutineRunPage._active.remove(widget.routine.id);
+    } else {
+      RoutineRunPage._active[widget.routine.id] = left;
+    }
     _timerTick?.cancel();
     // 离开执行页就不再替这一步计时（切到后台不会 dispose，系统闹钟照常留着）。
     unawaited(EventReminders.cancelStepTimer());
@@ -1474,7 +1548,7 @@ class _RoutineRunPageState extends State<RoutineRunPage>
     String? msg;
     String? method;
     if (status['notifications'] == false) {
-      msg = '通知没开：切到别的 App 或锁屏后，计时到点可能收不到提醒';
+      msg = '通知没开：到点仍会响铃并打开 App，但通知栏看不到提醒';
       method = 'notificationSettings';
     } else if (status['exact'] == false) {
       msg = '闹钟和提醒权限没开：后台响铃可能延迟';
@@ -1508,6 +1582,9 @@ class _RoutineRunPageState extends State<RoutineRunPage>
       endAt: end,
       routine: widget.routine.name,
       step: text,
+      routineId: widget.routine.id,
+      stepIndex: _timerStep,
+      quick: widget.quick,
     ));
   }
 
@@ -1529,8 +1606,7 @@ class _RoutineRunPageState extends State<RoutineRunPage>
     if (_timerRung) return;
     _timerRung = true;
     if (mounted) setState(() {});
-    HapticFeedback.vibrate();
-    SystemSound.play(SystemSoundType.alert);
+    unawaited(_playAlarmRing());
     if (!mounted) return;
     final int at = _steps.isEmpty
         ? 0
@@ -1541,6 +1617,15 @@ class _RoutineRunPageState extends State<RoutineRunPage>
       backgroundColor: const Color(0xFF92400E),
       duration: const Duration(seconds: 6),
     ));
+  }
+
+  /// 前台到点也让原生侧响铃 + 震动；桌面 / 测试环境没有原生通道时退回系统提示音。
+  Future<void> _playAlarmRing() async {
+    final ok = await EventReminders.ringNow();
+    if (!ok) {
+      HapticFeedback.vibrate();
+      SystemSound.play(SystemSoundType.alert);
+    }
   }
 
   void _stopTimer() {
@@ -1565,7 +1650,8 @@ class _RoutineRunPageState extends State<RoutineRunPage>
     }
     if (state != AppLifecycleState.resumed) return;
     if (_timerEnd == null) return;
-    unawaited(EventReminders.cancelStepTimer());
+    // 只撤闹钟和通知，不掐断铃声：被闹醒回到 App 后，铃还要响到人点「知道了」。
+    unawaited(EventReminders.dismissStepTimer());
     if (!_timerRung && !DateTime.now().isBefore(_timerEnd!)) {
       _ringTimer();
     } else if (_timerTick == null && !_timerRung) {

@@ -44,7 +44,10 @@ class MainActivity : FlutterActivity() {
     /// 冷启动时 Flutter 还没起来，先把「要改哪条工具」记着。
     private var pendingToolId: Int = 0
     private var reminderChannel: MethodChannel? = null
-    private var pendingReminderId: Long = 0
+    private val pendingReminderIds = ArrayList<Long>()
+    private var pendingStepRoutineId: Long = 0
+    private var pendingStepIndex: Int = 0
+    private var pendingStepQuick: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -104,8 +107,25 @@ class MainActivity : FlutterActivity() {
             val id = intent.getLongExtra(EventReminders.EVENT_ID, 0)
             intent.removeExtra(EventReminders.EVENT_ID)
             if (id > 0) {
-                pendingReminderId = id
+                if (!pendingReminderIds.contains(id)) pendingReminderIds.add(id)
+                EventReminders.clearNotification(this, "event:$id")
                 reminderChannel?.invokeMethod("opened", null)
+            }
+            return
+        }
+        if (intent.action == EventReminders.STEP_OPEN) {
+            val rid = intent.getLongExtra(EventReminders.ROUTINE_ID, 0)
+            val idx = intent.getIntExtra(EventReminders.STEP_INDEX, 0)
+            val quick = intent.getBooleanExtra(EventReminders.STEP_QUICK, false)
+            intent.removeExtra(EventReminders.ROUTINE_ID)
+            intent.removeExtra(EventReminders.STEP_INDEX)
+            intent.removeExtra(EventReminders.STEP_QUICK)
+            if (rid > 0) {
+                pendingStepRoutineId = rid
+                pendingStepIndex = if (idx < 0) 0 else idx
+                pendingStepQuick = quick
+                EventReminders.clearNotification(this, EventReminders.STEP_TAG)
+                reminderChannel?.invokeMethod("openedStep", null)
             }
             return
         }
@@ -188,9 +208,25 @@ class MainActivity : FlutterActivity() {
                         runOnUiThread { result.success(ok) }
                     }
                     "takeOpened" -> {
-                        val id = pendingReminderId
-                        pendingReminderId = 0
+                        val id = if (pendingReminderIds.isEmpty()) 0L else pendingReminderIds.removeAt(0)
                         result.success(id)
+                    }
+                    "takeOpenedStep" -> {
+                        val rid = pendingStepRoutineId
+                        val idx = pendingStepIndex
+                        val quick = pendingStepQuick
+                        pendingStepRoutineId = 0
+                        pendingStepIndex = 0
+                        pendingStepQuick = false
+                        if (rid > 0) {
+                            result.success(mapOf(
+                                "routineId" to rid,
+                                "stepIndex" to idx,
+                                "quick" to quick
+                            ))
+                        } else {
+                            result.success(null)
+                        }
                     }
                     "status" -> {
                         EventReminders.createChannel(this@MainActivity)
@@ -204,12 +240,27 @@ class MainActivity : FlutterActivity() {
                         val endAt = call.argument<Number>("endAt")?.toLong() ?: 0L
                         val step = call.argument<String>("step") ?: ""
                         val routine = call.argument<String>("routine") ?: ""
+                        val routineId = call.argument<Number>("routineId")?.toLong() ?: 0L
+                        val stepIndex = call.argument<Number>("stepIndex")?.toInt() ?: 0
+                        val quick = call.argument<Boolean>("quick") ?: false
                         result.success(EventReminders.startStepTimer(
-                            this@MainActivity, endAt, step, routine))
+                            this@MainActivity, endAt, step, routine,
+                            routineId, stepIndex, quick))
                     }
                     "cancelStepTimer" -> {
                         EventReminders.cancelStepTimer(this@MainActivity)
                         result.success(true)
+                    }
+                    "dismissStepTimer" -> {
+                        EventReminders.dismissStepTimer(this@MainActivity)
+                        result.success(true)
+                    }
+                    "stopRing" -> {
+                        EventReminders.stopRing()
+                        result.success(true)
+                    }
+                    "ringNow" -> {
+                        result.success(EventReminders.ringNow(this@MainActivity))
                     }
                     "fullScreenSettings" -> {
                         if (Build.VERSION.SDK_INT >= 34) {

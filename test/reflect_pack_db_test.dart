@@ -795,4 +795,22 @@ void main() {
     expect(pack.text, isNot(contains('来源不详')));
     await db.close();
   });
+
+  test('步骤计时完成：来源显示「步骤计时」而不是「来源不详」', () async {
+    final db = await _memDb();
+    const date = '2026-12-23';
+    final a = await db.insert('routines', {
+      'name': '拉伸',
+      'created_at': '2026-12-01T00:00:00.000',
+    });
+    await BatteryDb.set(db, 1, source: 'home', at: DateTime(2026, 12, 23, 9, 50));
+    await RoutineDb.recordFeedback(db, a, kFbDone,
+        energy: 1, now: DateTime(2026, 12, 23, 10, 0), via: 'timer');
+
+    final pack =
+        await buildReviewPack(db, date: date, now: DateTime(2026, 12, 23, 16));
+    expect(pack.text, contains('拉伸｜完 1（步骤计时 1）'));
+    expect(pack.text, isNot(contains('来源不详')));
+    await db.close();
+  });
 }

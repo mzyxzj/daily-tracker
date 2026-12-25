@@ -10,9 +10,16 @@ import android.content.Context
 import android.content.Intent
 import android.database.sqlite.SQLiteDatabase
 import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.util.Log
 import io.flutter.util.PathUtils
 import java.io.File
@@ -39,17 +46,153 @@ class EventReminderReceiver : BroadcastReceiver() {
     }
 }
 
+/**
+ * 响铃 + 震动。
+ *
+ * 不用通知通道的提示音：通道声音在 Android 8+ 创建后改不了，系统也可能被用户调成静音；
+ * 这里直接按「闹钟」用途播放内置铃声（USAGE_ALARM，受闹钟音量控制、不受媒体静音影响），
+ * 循环到用户处理提醒或 60 秒后自动停，同时按闹钟节奏震动。
+ */
+object AlarmRinger {
+    private val main = Handler(Looper.getMainLooper())
+    private var player: MediaPlayer? = null
+    private var vibrator: Vibrator? = null
+    private var stopTask: Runnable? = null
+    private var ringing = false
+
+    fun start(context: Context): Boolean {
+        val app = context.applicationContext
+        if (Looper.myLooper() == Looper.getMainLooper()) return startNow(app)
+        main.post { startNow(app) }
+        return true
+    }
+
+    @Synchronized
+    private fun startNow(app: Context): Boolean {
+        if (ringing) return true
+        ringing = true
+        var sound = false
+        try {
+            val res = app.resources
+            val id = res.getIdentifier("dt_alarm", "raw", app.packageName)
+            val afd = if (id != 0) res.openRawResourceFd(id) else null
+            if (afd != null) {
+                val p = MediaPlayer()
+                p.setAudioAttributes(AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build())
+                p.setWakeMode(app, PowerManager.PARTIAL_WAKE_LOCK)
+                p.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                afd.close()
+                p.isLooping = true
+                p.prepare()
+                p.start()
+                player = p
+                sound = true
+            }
+        } catch (e: Exception) {
+            Log.w("EventReminders", "Could not play bundled alarm tone", e)
+        }
+        if (!sound) {
+            try {
+                val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                if (uri != null) {
+                    val p = MediaPlayer()
+                    p.setAudioAttributes(AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build())
+                    p.setWakeMode(app, PowerManager.PARTIAL_WAKE_LOCK)
+                    p.setDataSource(app, uri)
+                    p.isLooping = true
+                    p.prepare()
+                    p.start()
+                    player = p
+                    sound = true
+                }
+            } catch (e: Exception) {
+                Log.w("EventReminders", "Could not play system alarm tone", e)
+            }
+        }
+
+        var vibe = false
+        try {
+            val v = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                app.getSystemService(VibratorManager::class.java).defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                app.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+            }
+            val pattern = longArrayOf(0, 650, 320, 650, 320, 1000)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                v.vibrate(VibrationEffect.createWaveform(pattern, 0))
+            } else {
+                @Suppress("DEPRECATION")
+                v.vibrate(pattern, 0)
+            }
+            vibrator = v
+            vibe = true
+        } catch (e: Exception) {
+            Log.w("EventReminders", "Could not vibrate alarm", e)
+        }
+
+        if (!sound && !vibe) {
+            ringing = false
+            return false
+        }
+        val task = Runnable { stopNow() }
+        stopTask = task
+        main.postDelayed(task, 60_000L)
+        return true
+    }
+
+    fun stop() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            stopNow()
+        } else {
+            main.post { stopNow() }
+        }
+    }
+
+    @Synchronized
+    private fun stopNow() {
+        stopTask?.let { main.removeCallbacks(it) }
+        stopTask = null
+        try {
+            player?.stop()
+        } catch (_: Exception) {
+        }
+        try {
+            player?.release()
+        } catch (_: Exception) {
+        }
+        player = null
+        try {
+            vibrator?.cancel()
+        } catch (_: Exception) {
+        }
+        vibrator = null
+        ringing = false
+    }
+}
+
 object EventReminders {
     const val OPEN = "__PKG__.OPEN_EVENT_REMINDER"
     const val EVENT_ID = "dt_reminder_event_id"
-    const val CHANNEL = "event_alarms"
+    const val ROUTINE_ID = "dt_reminder_routine_id"
+    const val STEP_INDEX = "dt_reminder_step_index"
+    const val STEP_QUICK = "dt_reminder_step_quick"
+    const val CHANNEL = "event_alarms_v3"
     private const val ALARM = "__PKG__.EVENT_REMINDER_ALARM"
     const val STEP_TIMER_ALARM = "__PKG__.STEP_TIMER_ALARM"
     const val STEP_OPEN = "__PKG__.OPEN_STEP_TIMER"
+    const val STEP_TAG = "step_timer"
     private const val STEP_PREFS = "step_timer_state"
-    private const val STEP_TAG = "step_timer"
     private const val STEP_REQ = 7001
     private val worker = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
 
     private data class Reminder(val id: Long, val name: String, val mode: String, val time: Long) {
         fun next(after: Long): Long? {
@@ -102,26 +245,19 @@ object EventReminders {
                 manager.getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE)
     }
 
-    private fun alarmSound(): Uri? =
-        RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-
-    private fun alarmAttrs(): AudioAttributes = AudioAttributes.Builder()
-        .setUsage(AudioAttributes.USAGE_ALARM)
-        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-        .build()
-
     fun createChannel(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(NotificationManager::class.java)
+        // 以前版本建过的旧通道（没声音 / 参数不同）直接清掉，免得残留。
+        for (old in listOf("event_reminders", "event_alarms")) {
+            if (manager.getNotificationChannel(old) != null) manager.deleteNotificationChannel(old)
+        }
         if (manager.getNotificationChannel(CHANNEL) != null) return
         val channel = NotificationChannel(CHANNEL, "事件闹钟提醒", NotificationManager.IMPORTANCE_HIGH)
         channel.description = "定时事件、一次性事件与步骤计时的响铃提醒"
-        channel.enableVibration(true)
-        channel.vibrationPattern = longArrayOf(0, 600, 350, 600, 350, 900)
+        channel.setSound(null, null)
+        channel.enableVibration(false)
         channel.lockscreenVisibility = Notification.VISIBILITY_PRIVATE
-        val sound = alarmSound()
-        if (sound != null) channel.setSound(sound, alarmAttrs())
         manager.createNotificationChannel(channel)
     }
 
@@ -130,12 +266,7 @@ object EventReminders {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             return Notification.Builder(context, CHANNEL)
         }
-        val b = Notification.Builder(context)
-            .setPriority(Notification.PRIORITY_MAX)
-            .setDefaults(Notification.DEFAULT_ALL)
-        val sound = alarmSound()
-        if (sound != null) b.setSound(sound, alarmAttrs())
-        return b
+        return Notification.Builder(context).setPriority(Notification.PRIORITY_MAX)
     }
 
     private fun scheduleAt(context: Context, alarm: AlarmManager, at: Long, operation: PendingIntent) {
@@ -208,7 +339,7 @@ object EventReminders {
                 val key = "$tag:${reminder.mode}:${reminder.time}"
                 // Reopening the app or receiving BOOT_COMPLETED must not deliver the same slot twice.
                 if (due in scheduled..now && prefs.getLong(key, 0) < due) {
-                    if (notificationsAllowed(context)) show(context, manager, reminder, tag)
+                    deliver(context, manager, reminder)
                     edits.putLong(key, due)
                 }
             }
@@ -228,29 +359,54 @@ object EventReminders {
         edits.commit()
     }
 
-    private fun show(context: Context, manager: NotificationManager, reminder: Reminder, tag: String) {
+    private fun deliver(context: Context, manager: NotificationManager, reminder: Reminder) {
         createChannel(context)
+        val tag = "event:${reminder.id}"
         val open = Intent(context, MainActivity::class.java)
             .setAction(OPEN)
             .setData(Uri.parse("dailytracker://event-reminder/${reminder.id}"))
-            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(EVENT_ID, reminder.id)
+        val req = 1000 + (reminder.id % 40000).toInt() * 2
         val content = PendingIntent.getActivity(
-            context, 0, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            context, req, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val full = PendingIntent.getActivity(
-            context, 1, Intent(open), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            context, req + 1, Intent(open), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        manager.notify(tag, 0, builder(context)
-            .setSmallIcon(android.R.drawable.ic_popup_reminder)
-            .setContentTitle(reminder.name)
-            .setContentText("到时间了，点此开始执行")
-            .setCategory(Notification.CATEGORY_ALARM)
-            .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setAutoCancel(true)
-            .setContentIntent(content)
-            .setFullScreenIntent(full, true)
-            .build())
+        if (notificationsAllowed(context)) {
+            manager.notify(tag, 0, builder(context)
+                .setSmallIcon(android.R.drawable.ic_popup_reminder)
+                .setContentTitle(reminder.name)
+                .setContentText("到时间了，正在为你打开")
+                .setCategory(Notification.CATEGORY_ALARM)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setAutoCancel(true)
+                .setContentIntent(content)
+                .setFullScreenIntent(full, true)
+                .build())
+        }
+        AlarmRinger.start(context)
+        launchReminder(context, open)
+    }
+
+    private fun launchReminder(context: Context, open: Intent) {
+        main.post {
+            try {
+                context.startActivity(Intent(open).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (e: Exception) {
+                Log.w("EventReminders", "Could not open app directly", e)
+            }
+        }
+    }
+
+    fun clearNotification(context: Context, tag: String) {
+        try {
+            context.getSystemService(NotificationManager::class.java).cancel(tag, 0)
+        } catch (_: Exception) {
+        }
     }
 
     private fun stepPending(context: Context): PendingIntent = PendingIntent.getBroadcast(
@@ -260,7 +416,8 @@ object EventReminders {
     )
 
     /// 步骤计时到点：把倒计时交给系统闹钟，App 退到后台、锁屏、进程被杀也照响。
-    fun startStepTimer(context: Context, endAt: Long, step: String, routine: String): Boolean {
+    fun startStepTimer(context: Context, endAt: Long, step: String, routine: String,
+                       routineId: Long, stepIndex: Int, quick: Boolean): Boolean {
         if (endAt <= 0) return false
         return try {
             createChannel(context)
@@ -269,6 +426,9 @@ object EventReminders {
                 .putLong("end_at", endAt)
                 .putString("step", step)
                 .putString("routine", routine)
+                .putLong("routine_id", routineId)
+                .putInt("step_index", stepIndex)
+                .putBoolean("quick", quick)
                 .commit()
             val alarm = context.getSystemService(AlarmManager::class.java)
             scheduleAt(context, alarm, endAt, stepPending(context))
@@ -279,7 +439,14 @@ object EventReminders {
         }
     }
 
+    /// 撤掉系统闹钟和通知，同时停掉正在响的铃声（用户明确了结 / 离开页面时用）。
     fun cancelStepTimer(context: Context) {
+        dismissStepTimer(context)
+        AlarmRinger.stop()
+    }
+
+    /// 只撤掉系统闹钟和通知，不打断正在响的铃（App 被闹醒回到前台时，铃声继续响到用户点「知道了」）。
+    fun dismissStepTimer(context: Context) {
         try {
             val alarm = context.getSystemService(AlarmManager::class.java)
             alarm.cancel(stepPending(context))
@@ -290,6 +457,12 @@ object EventReminders {
         }
     }
 
+    fun stopRing() {
+        AlarmRinger.stop()
+    }
+
+    fun ringNow(context: Context): Boolean = AlarmRinger.start(context)
+
     fun stepTimerFired(context: Context, done: () -> Unit) {
         worker.execute {
             try {
@@ -297,9 +470,13 @@ object EventReminders {
                 val endAt = prefs.getLong("end_at", 0)
                 val step = prefs.getString("step", "") ?: ""
                 val routine = prefs.getString("routine", "") ?: ""
+                val routineId = prefs.getLong("routine_id", 0)
+                val stepIndex = prefs.getInt("step_index", 0)
+                val quick = prefs.getBoolean("quick", false)
                 prefs.edit().clear().apply()
-                if (endAt > 0 && notificationsAllowed(context)) {
-                    showStepTimer(context, context.getSystemService(NotificationManager::class.java), step, routine)
+                if (endAt > 0) {
+                    showStepTimer(context, context.getSystemService(NotificationManager::class.java),
+                        step, routine, routineId, stepIndex, quick)
                 }
             } catch (e: Exception) {
                 Log.w("EventReminders", "Could not show step timer", e)
@@ -326,11 +503,17 @@ object EventReminders {
         }
     }
 
-    private fun showStepTimer(context: Context, manager: NotificationManager, step: String, routine: String) {
+    private fun showStepTimer(context: Context, manager: NotificationManager, step: String,
+                              routine: String, routineId: Long, stepIndex: Int, quick: Boolean) {
         createChannel(context)
         val open = Intent(context, MainActivity::class.java)
             .setAction(STEP_OPEN)
-            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(ROUTINE_ID, routineId)
+            .putExtra(STEP_INDEX, stepIndex)
+            .putExtra(STEP_QUICK, quick)
         val content = PendingIntent.getActivity(
             context, 3, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
@@ -338,17 +521,21 @@ object EventReminders {
             context, 4, Intent(open), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val title = if (step.trim().isEmpty()) "时间到" else "时间到：${step.trim()}"
-        val text = if (routine.trim().isEmpty()) "步骤计时结束，点此回到 App"
+        val text = if (routine.trim().isEmpty()) "步骤计时结束，正在为你打开"
         else "${routine.trim()} · 步骤计时结束"
-        manager.notify(STEP_TAG, 0, builder(context)
-            .setSmallIcon(android.R.drawable.ic_popup_reminder)
-            .setContentTitle(title)
-            .setContentText(text)
-            .setCategory(Notification.CATEGORY_ALARM)
-            .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setAutoCancel(true)
-            .setContentIntent(content)
-            .setFullScreenIntent(full, true)
-            .build())
+        if (notificationsAllowed(context)) {
+            manager.notify(STEP_TAG, 0, builder(context)
+                .setSmallIcon(android.R.drawable.ic_popup_reminder)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setCategory(Notification.CATEGORY_ALARM)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setAutoCancel(true)
+                .setContentIntent(content)
+                .setFullScreenIntent(full, true)
+                .build())
+        }
+        AlarmRinger.start(context)
+        launchReminder(context, open)
     }
 }

@@ -388,6 +388,8 @@ String _winnerLabel(String source) {
       return '自己挑的';
     case 'reminder':
       return '到点提醒';
+    case 'timer':
+      return '步骤计时';
     case 'quick':
       return '点 2 分钟版';
     default:
@@ -670,6 +672,8 @@ Future<ReflectPack> buildReviewPack(
             return '自己挑';
           case 'reminder':
             return '到点提醒';
+          case 'timer':
+            return '步骤计时';
           case 'quick':
             return '点2分钟版';
           default:

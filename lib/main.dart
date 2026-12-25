@@ -25,7 +25,7 @@ import 'culture_techtree.dart';
 import 'medical_page.dart';
 import 'event_domain.dart';
 import 'event_reminders.dart';
-import 'routine_page.dart' show openScheduledEvent;
+import 'routine_page.dart' show openScheduledEvent, openStepTimerTarget;
 import 'focus_board.dart';
 import 'focus_editor.dart';
 import 'modules_drawer.dart';
@@ -767,11 +767,13 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     _wireQuick();
     EventReminders.channel.setMethodCallHandler((call) async {
       if (call.method == 'opened') _readOpenedReminder();
+      if (call.method == 'openedStep') _readOpenedStep();
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(EventReminders.sync());
       _readOpenedReminder();
+      _readOpenedStep();
     });
     navIntent.addListener(_onNavIntent);
     // 执行页的「去」要用它推子页。各模块页在这个文件里，只能反过来挂。
@@ -804,6 +806,40 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       }
     } finally {
       _openingReminder = false;
+    }
+  }
+
+  bool _openingStep = false;
+
+  /// 步骤计时到点，原生侧直接把 App 拉到前台：落回那次执行页；页面已不在栈上，
+  /// 就按原事件和步骤重新打开执行页，并把「时间到」显示出来。
+  Future<void> _readOpenedStep() async {
+    if (!mounted || _openingStep ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+    _openingStep = true;
+    try {
+      while (mounted) {
+        final target = await EventReminders.takeOpenedStep();
+        if (target == null || !mounted) break;
+        final rid = (target['routineId'] as num?)?.toInt() ?? 0;
+        if (rid <= 0) break;
+        final stepIndex = (target['stepIndex'] as num?)?.toInt() ?? 0;
+        final quick = target['quick'] == true;
+        final Database db = await AppDatabase.instance.database;
+        if (!mounted) break;
+        await openStepTimerTarget(context, db, rid,
+            stepIndex: stepIndex, quick: quick);
+      }
+    } on MissingPluginException {
+      // Desktop and widget tests have no Android reminder channel.
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('无法回到刚才的步骤')),
+        );
+      }
+    } finally {
+      _openingStep = false;
     }
   }
 
@@ -945,6 +981,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       _clip?.checkNow();
       unawaited(EventReminders.sync());
       _readOpenedReminder();
+      _readOpenedStep();
       // 从外部 App 回来了：球该收了，改由底部那条工具条接手。
       OverlayBubble.hide();
     } else if (state == AppLifecycleState.paused ||

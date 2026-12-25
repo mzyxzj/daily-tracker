@@ -503,8 +503,8 @@ class _RoutineEditPageState extends State<RoutineEditPage>
       ),
       Text(
         _reminderMode == 'once'
-            ? '到点响铃并弹出提醒；锁屏、其他 App 里也会提醒。可从通知或事件列表打开执行。'
-            : '按手机本地时间响铃提醒；锁屏、其他 App 里也会弹出。',
+            ? '到点响铃并直接打开本 App，停在该事件的开始确认页；锁屏、其他 App 里也会响铃并打开。'
+            : '按手机本地时间响铃并直接打开本 App，进入开始确认页；锁屏、其他 App 里也会响铃并打开。',
         style: const TextStyle(color: _kSub, fontSize: 11),
       ),
       if (_reminderMode == 'once' && _reminderTime > 0 &&
@@ -956,7 +956,7 @@ class _RoutineEditPageState extends State<RoutineEditPage>
               const Align(
                 alignment: Alignment.centerLeft,
                 child: Text(
-                  '填了秒数：到这一步点「开始计时」，到点响铃震动；切到别的 App 或锁屏也会提醒（不会强制结束）。',
+                  '填了秒数：到这一步点「开始计时」，到点响铃震动并打开本 App 回到这一步；切到别的 App 或锁屏也会响（不会强制结束）。',
                   style: TextStyle(fontSize: 10, height: 1.4, color: _kSub),
                 ),
               ),
@@ -1262,7 +1262,7 @@ class _RoutineEditPageState extends State<RoutineEditPage>
                 const Align(
                   alignment: Alignment.centerLeft,
                   child: Text(
-                    '比如「玩 20 分钟」填 1200：到点系统响铃提醒，人在别的 App 或锁屏也能知道（不会强制退出 App）。',
+                    '比如「玩 20 分钟」填 1200：到点响铃震动并打开本 App 回到这一步，人在别的 App 或锁屏也能知道（不会强制退出 App）。',
                     style: TextStyle(fontSize: 10, height: 1.4, color: _kSub),
                   ),
                 ),
