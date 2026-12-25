@@ -18,6 +18,7 @@ import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.Settings
 import android.util.Log
 import io.flutter.util.PathUtils
 import org.json.JSONArray
@@ -30,6 +31,7 @@ class EventReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val pending = goAsync()
         val app = context.applicationContext
+        if (intent.action == EventReminders.ALARM) EventReminders.noteAlarmFired(app)
         if (intent.action == EventReminders.STEP_TIMER_ALARM) {
             EventReminders.stepTimerFired(app) { pending.finish() }
             return
@@ -79,10 +81,11 @@ object AlarmRinger {
                 @Suppress("DEPRECATION")
                 app.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
             }
-            // 长震 + 短歇，循环播放，隔着衣服也能感觉到。
-            val pattern = longArrayOf(0, 900, 350, 900, 350, 1200, 300)
+            // 长震 + 短歇，满振幅，隔着衣服也能感觉到。
+            val pattern = longArrayOf(0, 550, 220, 550, 220, 800, 200, 800, 200, 1200, 350)
+            val amps = intArrayOf(0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val effect = VibrationEffect.createWaveform(pattern, 0)
+                val effect = VibrationEffect.createWaveform(pattern, amps, 0)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     val attrs = VibrationAttributes.Builder()
                         .setUsage(VibrationAttributes.USAGE_ALARM)
@@ -154,7 +157,7 @@ object EventReminders {
     const val STEP_INDEX = "dt_reminder_step_index"
     const val STEP_QUICK = "dt_reminder_step_quick"
     const val CHANNEL = "event_alarms_v3"
-    private const val ALARM = "__PKG__.EVENT_REMINDER_ALARM"
+    const val ALARM = "__PKG__.EVENT_REMINDER_ALARM"
     const val STEP_TIMER_ALARM = "__PKG__.STEP_TIMER_ALARM"
     const val STEP_OPEN = "__PKG__.OPEN_STEP_TIMER"
     const val STEP_TAG = "step_timer"
@@ -413,8 +416,26 @@ object EventReminders {
         out["now"] = System.currentTimeMillis()
         out["exact"] = canScheduleExact(context)
         out["battery"] = batteryIgnored(context)
+        out["notifications"] = notificationsAllowed(context)
+        out["fullscreen"] = canUseFullScreen(context)
+        out["overlay"] = Settings.canDrawOverlays(context)
+        out["lastFiredAt"] = prefs.getLong("last_fire", 0L)
         return out
     }
+
+    /// 真实闹钟广播进来时记一笔时间，用来判断「到点到底有没有在后台触发」。
+    fun noteAlarmFired(context: Context) {
+        try {
+            context.applicationContext
+                .getSharedPreferences("event_reminder_delivery", Context.MODE_PRIVATE)
+                .edit().putLong("last_fire", System.currentTimeMillis()).commit()
+        } catch (_: Exception) {
+        }
+    }
+
+    fun lastFiredAt(context: Context): Long =
+        context.getSharedPreferences("event_reminder_delivery", Context.MODE_PRIVATE)
+            .getLong("last_fire", 0L)
 
     fun batteryIgnored(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true

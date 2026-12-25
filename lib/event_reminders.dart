@@ -73,6 +73,18 @@ class EventReminders {
     }
   }
 
+  /// 上一次系统闹钟真正触发的时间（毫秒，0 = 从没触发过）。
+  /// 用来区分「到点没触发」和「触发了但没弹出」。
+  static Future<int> lastFiredAt() async {
+    try {
+      return await channel.invokeMethod<int>('lastFire') ?? 0;
+    } on MissingPluginException {
+      return 0;
+    } on PlatformException {
+      return 0;
+    }
+  }
+
   /// 步骤计时交给系统闹钟：App 退到后台、锁屏、甚至进程被收掉也能响。
   /// 带上事件 id / 步骤下标 / 是否 2 分钟版：到点自动打开 App 时能落回对应页面。
   static Future<bool> startStepTimer({

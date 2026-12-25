@@ -217,6 +217,7 @@ class MainActivity : FlutterActivity() {
                     "syncInfo" -> EventReminders.syncReport(applicationContext) { info ->
                         runOnUiThread { result.success(info) }
                     }
+                    "lastFire" -> result.success(EventReminders.lastFiredAt(applicationContext))
                     "testReminder" -> EventReminders.testReminder(applicationContext) { info ->
                         runOnUiThread { result.success(info) }
                     }

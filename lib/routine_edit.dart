@@ -438,8 +438,24 @@ class _RoutineEditPageState extends State<RoutineEditPage>
     if (!mounted) return;
     if (info == null || info['ok'] == false) {
       _snack('测试提醒没发出去：${info?['error'] ?? '原生通道不可用'}');
+      return;
+    }
+    final at = (info['scheduled'] as num?)?.toInt() ?? 0;
+    final String when = at > 0
+        ? _hm(DateTime.fromMillisecondsSinceEpoch(at).hour * 60 +
+            DateTime.fromMillisecondsSinceEpoch(at).minute)
+        : '已排上';
+    _snack('已排上系统闹钟（$when）。3 秒后到点：持续振动 + 自动打开 App；现在可锁屏或切到桌面。');
+    // 5 秒后自查：真实闹钟到底有没有在后台触发。
+    await Future<void>.delayed(const Duration(milliseconds: 5000));
+    if (!mounted) return;
+    final fired = await EventReminders.lastFiredAt();
+    if (!mounted) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (fired > 0 && now - fired < 8000) {
+      _snack('✅ 闹钟已在后台触发。若屏幕没亮、没跳到 App，是系统拦了后台弹出——去「应用信息」允许自启动与后台运行。');
     } else {
-      _snack('3 秒后振动并打开 App，可先锁屏或切到桌面');
+      _snack('⚠️ 闹钟没在后台触发（可能被系统冻结）。去「应用信息」允许自启动 / 后台运行后，再点一次测试。');
     }
   }
 
