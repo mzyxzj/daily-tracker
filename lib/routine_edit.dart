@@ -439,7 +439,7 @@ class _RoutineEditPageState extends State<RoutineEditPage>
     if (info == null || info['ok'] == false) {
       _snack('测试提醒没发出去：${info?['error'] ?? '原生通道不可用'}');
     } else {
-      _snack('3 秒后响铃并打开 App，可先锁屏或切到桌面');
+      _snack('3 秒后振动并打开 App，可先锁屏或切到桌面');
     }
   }
 
@@ -513,8 +513,8 @@ class _RoutineEditPageState extends State<RoutineEditPage>
       ),
       Text(
         _reminderMode == 'once'
-            ? '用系统闹钟排程：到点响铃（闹钟音量）并打开本 App，停在该事件的开始确认页；锁屏、其他 App 里也会响。'
-            : '用系统闹钟排程：按手机本地时间响铃（闹钟音量）并打开本 App，进入开始确认页；锁屏、其他 App 里也会响。',
+            ? '用系统闹钟排程：到点持续振动并打开本 App，停在该事件的开始确认页；锁屏、其他 App 里也会震（不出声）。'
+            : '用系统闹钟排程：按手机本地时间持续振动并打开本 App，进入开始确认页；锁屏、其他 App 里也会震（不出声）。',
         style: const TextStyle(color: _kSub, fontSize: 11),
       ),
       if (_reminderMode == 'once' && _reminderTime > 0 &&
@@ -993,7 +993,7 @@ class _RoutineEditPageState extends State<RoutineEditPage>
               const Align(
                 alignment: Alignment.centerLeft,
                 child: Text(
-                  '填了秒数：到这一步点「开始计时」，到点响铃震动并打开本 App 回到这一步；切到别的 App 或锁屏也会响（不会强制结束）。',
+                  '填了秒数：到这一步点「开始计时」，到点持续震动并打开本 App 回到这一步；切到别的 App 或锁屏也会震（不会强制结束）。',
                   style: TextStyle(fontSize: 10, height: 1.4, color: _kSub),
                 ),
               ),
@@ -1299,7 +1299,7 @@ class _RoutineEditPageState extends State<RoutineEditPage>
                 const Align(
                   alignment: Alignment.centerLeft,
                   child: Text(
-                    '比如「玩 20 分钟」填 1200：到点响铃震动并打开本 App 回到这一步，人在别的 App 或锁屏也能知道（不会强制退出 App）。',
+                    '比如「玩 20 分钟」填 1200：到点持续震动并打开本 App 回到这一步，人在别的 App 或锁屏也能感觉到（不会强制退出 App）。',
                     style: TextStyle(fontSize: 10, height: 1.4, color: _kSub),
                   ),
                 ),

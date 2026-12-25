@@ -49,7 +49,7 @@ class EventReminders {
     }
   }
 
-  /// 3 秒后触发一条测试提醒（响铃 + 通知 + 打开 App），用来验证整条链路。
+  /// 3 秒后触发一条测试提醒（震动 + 通知 + 打开 App），用来验证整条链路。
   static Future<Map<String, dynamic>?> testReminder() async {
     try {
       final map = await channel.invokeMapMethod<String, dynamic>('testReminder');
@@ -99,7 +99,7 @@ class EventReminders {
     }
   }
 
-  /// 回到 App、停止计时或离开执行页时，撤掉系统闹钟、通知和铃声。
+  /// 回到 App、停止计时或离开执行页时，撤掉系统闹钟、通知和震动。
   static Future<bool> cancelStepTimer() async {
     try {
       return await channel.invokeMethod<bool>('cancelStepTimer') ?? false;
@@ -110,8 +110,8 @@ class EventReminders {
     }
   }
 
-  /// 只撤掉系统闹钟和通知，不打断正在响的铃声。
-  /// App 被计时闹钟拉回前台时用：铃声继续响，直到人点「知道了」。
+  /// 只撤掉系统闹钟和通知，不打断正在持续的震动。
+  /// App 被计时闹钟拉回前台时用：震动继续，直到人点「知道了」。
   static Future<bool> dismissStepTimer() async {
     try {
       return await channel.invokeMethod<bool>('dismissStepTimer') ?? false;
@@ -122,7 +122,7 @@ class EventReminders {
     }
   }
 
-  /// 让原生侧开始闹铃（响铃 + 震动，60 秒自动停）。
+  /// 让原生侧开始到点提醒（持续震动，60 秒自动停）。
   static Future<bool> ringNow() async {
     try {
       return await channel.invokeMethod<bool>('ringNow') ?? false;
@@ -133,7 +133,7 @@ class EventReminders {
     }
   }
 
-  /// 停掉正在响的闹铃。
+  /// 停掉正在持续的震动。
   static Future<bool> stopRing() async {
     try {
       return await channel.invokeMethod<bool>('stopRing') ?? false;

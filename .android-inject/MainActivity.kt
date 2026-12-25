@@ -221,7 +221,15 @@ class MainActivity : FlutterActivity() {
                         runOnUiThread { result.success(info) }
                     }
                     "setSchedule" -> {
-                        val raw = call.arguments as? List<*>
+                        // Dart 用 invokeMapMethod 传的是 {'items': [...]}（Map），
+                        // 以前按 List 强转直接拿到 null，清单被存成空的 → 正常定时提醒永远排不上。
+                        // 两种形态都兼容：直接 List，或 Map 里的 items。
+                        val args = call.arguments
+                        val raw: List<*>? = when (args) {
+                            is List<*> -> args
+                            is Map<*, *> -> args["items"] as? List<*>
+                            else -> null
+                        }
                         val items = ArrayList<Map<String, Any?>>()
                         if (raw != null) {
                             for (e in raw) {

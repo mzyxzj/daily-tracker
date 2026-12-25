@@ -66,7 +66,7 @@ Future<void> openScheduledEvent(BuildContext context, Database db, int id,
   final matches = routines.where((r) =>
       r.id == id && r.enabled && r.reminderMode.isNotEmpty);
   if (matches.isEmpty) {
-    // 事件已删/停用（或测试提醒）：别让铃声一直响着。
+    // 事件已删/停用（或测试提醒）：别让震动一直响着。
     unawaited(EventReminders.stopRing());
     return;
   }
@@ -1521,7 +1521,7 @@ class _RoutineRunPageState extends State<RoutineRunPage>
 
   // ---- 步骤计时提醒 ----
   //
-  // 步骤设了秒数，执行到这一步会出现「开始计时」。到点：震动 + 系统响铃通知，
+  // 步骤设了秒数，执行到这一步会出现「开始计时」。到点：持续震动 + 系统通知，
   // 不强制结束、不翻页——它只负责喊一声，什么时候停由人决定。
   // 人在前台时用页内提示；切到别的 App / 锁屏时交给系统闹钟，回来再撤掉并补判。
 
@@ -1555,10 +1555,10 @@ class _RoutineRunPageState extends State<RoutineRunPage>
     String? msg;
     String? method;
     if (status['notifications'] == false) {
-      msg = '通知没开：到点仍会响铃，但通知栏看不到提醒';
+      msg = '通知没开：到点仍会振动，但通知栏看不到提醒';
       method = 'notificationSettings';
     } else if (status['fullscreen'] == false && status['overlay'] == false) {
-      msg = '「全屏通知」和「显示在其他应用上层」都没开：到点只会响铃，不会自动弹出页面';
+      msg = '「全屏通知」和「显示在其他应用上层」都没开：到点只会振动，不会自动弹出页面';
       method = 'overlaySettings';
     }
     if (msg == null || method == null) return;
@@ -1610,7 +1610,7 @@ class _RoutineRunPageState extends State<RoutineRunPage>
     if (_timerRung) return;
     _timerRung = true;
     if (mounted) setState(() {});
-    // 到点了：撤掉系统闹钟和通知（铃声继续，由 _playAlarmRing / 页面提示接手）。
+    // 到点了：撤掉系统闹钟和通知（震动继续，由 _playAlarmRing / 页面提示接手）。
     unawaited(EventReminders.dismissStepTimer());
     unawaited(_playAlarmRing());
     if (!mounted) return;
@@ -1625,12 +1625,11 @@ class _RoutineRunPageState extends State<RoutineRunPage>
     ));
   }
 
-  /// 前台到点也让原生侧响铃 + 震动；桌面 / 测试环境没有原生通道时退回系统提示音。
+  /// 前台到点也让原生侧持续震动；桌面 / 测试环境没有原生通道时退回一次系统震动。
   Future<void> _playAlarmRing() async {
     final ok = await EventReminders.ringNow();
     if (!ok) {
       HapticFeedback.vibrate();
-      SystemSound.play(SystemSoundType.alert);
     }
   }
 
@@ -2032,7 +2031,7 @@ class _RoutineRunPageState extends State<RoutineRunPage>
         const SizedBox(width: 6),
         Expanded(
           child: Text(
-            rung ? '该停了，或者再来一遍' : '到点响铃提醒你（切出去也会）',
+            rung ? '该停了，或者再来一遍' : '到点震动提醒你（切出去也会）',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(fontSize: 10.5, color: _kSub),

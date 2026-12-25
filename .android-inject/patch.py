@@ -57,11 +57,11 @@ def main():
         write(os.path.join(pkg_dir, name), body)
         print("wrote " + name)
 
-    # 闹铃提示音：放 res/raw，由 AlarmRinger 按闹钟音量循环播放。
-    raw_dir = os.path.join(ROOT, "android/app/src/main/res/raw")
-    os.makedirs(raw_dir, exist_ok=True)
-    shutil.copyfile(os.path.join(HERE, "dt_alarm.wav"), os.path.join(raw_dir, "dt_alarm.wav"))
-    print("wrote res/raw/dt_alarm.wav")
+    # V6.24.6 起到点提醒只震动不出声：清掉旧版本拷贝进来的提示音文件。
+    old_raw = os.path.join(ROOT, "android/app/src/main/res/raw/dt_alarm.wav")
+    if os.path.exists(old_raw):
+        os.remove(old_raw)
+        print("removed res/raw/dt_alarm.wav")
 
     res_xml = os.path.join(ROOT, "android/app/src/main/res/xml/clip_service.xml")
     # 事件类型给全：很多 ROM 复制时只回 typeWindowContentChanged 甚至只回点击事件，
@@ -180,7 +180,7 @@ def main():
         "android.permission.SYSTEM_ALERT_WINDOW",
         # 复制到链接时抖一下，视觉被系统吞了也知道有反应。
         "android.permission.VIBRATE",
-        # 响铃时保住 CPU，锁屏 / 后台也能把闹铃放完。
+        # 到点震动时保住 CPU，锁屏 / 后台也能一直震到用户处理。
         "android.permission.WAKE_LOCK",
         # ColorOS 拦「后台弹出界面」时，改为发通知提醒——没这个权限通知会被静默丢弃。
         "android.permission.POST_NOTIFICATIONS",

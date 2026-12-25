@@ -9,14 +9,12 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.database.sqlite.SQLiteDatabase
-import android.media.AudioAttributes
-import android.media.MediaPlayer
-import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -49,16 +47,16 @@ class EventReminderReceiver : BroadcastReceiver() {
 }
 
 /**
- * 响铃 + 震动。
+ * 只震动，不出声。
  *
- * 不用通知通道的提示音：通道声音在 Android 8+ 创建后改不了，系统也可能被用户调成静音；
- * 这里直接按「闹钟」用途播放内置铃声（USAGE_ALARM，受闹钟音量控制、不受媒体静音影响），
- * 循环到用户处理提醒或 60 秒后自动停，同时按闹钟节奏震动。
+ * 铃声在办公室里太吵，所以所有到点提醒（事件定时 / 一次性、步骤计时）统一改成持续震动：
+ * 按接近闹钟的长节奏波形循环，直到用户处理提醒或 60 秒后自动停。
+ * 用 USAGE_ALARM 的震动属性，跟随系统「闹钟」震动设置。
  */
 object AlarmRinger {
     private val main = Handler(Looper.getMainLooper())
-    private var player: MediaPlayer? = null
     private var vibrator: Vibrator? = null
+    private var wake: PowerManager.WakeLock? = null
     private var stopTask: Runnable? = null
     private var ringing = false
 
@@ -73,52 +71,6 @@ object AlarmRinger {
     private fun startNow(app: Context): Boolean {
         if (ringing) return true
         ringing = true
-        var sound = false
-        try {
-            val res = app.resources
-            // 直接引用 R.raw.dt_alarm：按名字 getIdentifier 会被 resource shrinker 当成无用资源删掉。
-            val afd = res.openRawResourceFd(R.raw.dt_alarm)
-            if (afd != null) {
-                val p = MediaPlayer()
-                p.setAudioAttributes(AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ALARM)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build())
-                p.setWakeMode(app, PowerManager.PARTIAL_WAKE_LOCK)
-                p.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
-                p.isLooping = true
-                p.prepare()
-                afd.close()
-                p.start()
-                player = p
-                sound = true
-            }
-        } catch (e: Exception) {
-            Log.w("EventReminders", "Could not play bundled alarm tone", e)
-        }
-        if (!sound) {
-            try {
-                val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-                if (uri != null) {
-                    val p = MediaPlayer()
-                    p.setAudioAttributes(AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ALARM)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build())
-                    p.setWakeMode(app, PowerManager.PARTIAL_WAKE_LOCK)
-                    p.setDataSource(app, uri)
-                    p.isLooping = true
-                    p.prepare()
-                    p.start()
-                    player = p
-                    sound = true
-                }
-            } catch (e: Exception) {
-                Log.w("EventReminders", "Could not play system alarm tone", e)
-            }
-        }
-
         var vibe = false
         try {
             val v = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -127,9 +79,18 @@ object AlarmRinger {
                 @Suppress("DEPRECATION")
                 app.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
             }
-            val pattern = longArrayOf(0, 650, 320, 650, 320, 1000)
+            // 长震 + 短歇，循环播放，隔着衣服也能感觉到。
+            val pattern = longArrayOf(0, 900, 350, 900, 350, 1200, 300)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                v.vibrate(VibrationEffect.createWaveform(pattern, 0))
+                val effect = VibrationEffect.createWaveform(pattern, 0)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val attrs = VibrationAttributes.Builder()
+                        .setUsage(VibrationAttributes.USAGE_ALARM)
+                        .build()
+                    v.vibrate(effect, attrs)
+                } else {
+                    v.vibrate(effect)
+                }
             } else {
                 @Suppress("DEPRECATION")
                 v.vibrate(pattern, 0)
@@ -137,12 +98,22 @@ object AlarmRinger {
             vibrator = v
             vibe = true
         } catch (e: Exception) {
-            Log.w("EventReminders", "Could not vibrate alarm", e)
+            Log.w("EventReminders", "Could not start vibration", e)
         }
 
-        if (!sound && !vibe) {
+        if (!vibe) {
             ringing = false
             return false
+        }
+        // 震动期间保住 CPU，锁屏 / 后台也能完整震到用户处理。
+        try {
+            val pm = app.getSystemService(Context.POWER_SERVICE) as PowerManager
+            wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "dt:alarm-vibrate").apply {
+                setReferenceCounted(false)
+                acquire(70_000L)
+            }
+        } catch (e: Exception) {
+            Log.w("EventReminders", "Could not hold wake lock", e)
         }
         val task = Runnable { stopNow() }
         stopTask = task
@@ -163,19 +134,15 @@ object AlarmRinger {
         stopTask?.let { main.removeCallbacks(it) }
         stopTask = null
         try {
-            player?.stop()
-        } catch (_: Exception) {
-        }
-        try {
-            player?.release()
-        } catch (_: Exception) {
-        }
-        player = null
-        try {
             vibrator?.cancel()
         } catch (_: Exception) {
         }
         vibrator = null
+        try {
+            if (wake?.isHeld == true) wake?.release()
+        } catch (_: Exception) {
+        }
+        wake = null
         ringing = false
     }
 }
@@ -260,7 +227,7 @@ object EventReminders {
         }
         if (manager.getNotificationChannel(CHANNEL) != null) return
         val channel = NotificationChannel(CHANNEL, "事件闹钟提醒", NotificationManager.IMPORTANCE_HIGH)
-        channel.description = "定时事件、一次性事件与步骤计时的响铃提醒"
+        channel.description = "定时事件、一次性事件与步骤计时的到点振动提醒"
         channel.setSound(null, null)
         channel.enableVibration(false)
         channel.lockscreenVisibility = Notification.VISIBILITY_PRIVATE
@@ -351,7 +318,7 @@ object EventReminders {
         }
     }
 
-    /// 3 秒后触发一条测试提醒，验证「响铃 + 通知 + 打开 App」整条链路。
+    /// 3 秒后触发一条测试提醒，验证「震动 + 通知 + 打开 App」整条链路。
     fun testReminder(context: Context, done: (Map<String, Any?>) -> Unit) {
         worker.execute {
             try {
@@ -371,7 +338,7 @@ object EventReminders {
                 }
                 val o = JSONObject()
                 o.put("id", 880000001L)
-                o.put("name", "测试提醒：到点响铃并打开")
+                o.put("name", "测试提醒：到点振动并打开")
                 o.put("mode", "once")
                 o.put("time", at)
                 arr.put(o)
@@ -657,13 +624,13 @@ object EventReminders {
         }
     }
 
-    /// 撤掉系统闹钟和通知，同时停掉正在响的铃声（用户明确了结 / 离开页面时用）。
+    /// 撤掉系统闹钟和通知，同时停掉正在震动的提醒（用户明确了结 / 离开页面时用）。
     fun cancelStepTimer(context: Context) {
         dismissStepTimer(context)
         AlarmRinger.stop()
     }
 
-    /// 只撤掉系统闹钟和通知，不打断正在响的铃（App 被闹醒回到前台时，铃声继续响到用户点「知道了」）。
+    /// 只撤掉系统闹钟和通知，不打断正在震动的提醒（App 到点回到前台后，震动继续到用户点「知道了」）。
     fun dismissStepTimer(context: Context) {
         try {
             val alarm = context.getSystemService(AlarmManager::class.java)
@@ -694,7 +661,7 @@ object EventReminders {
                 prefs.edit().clear().apply()
                 if (endAt > 0) {
                     if (appForeground) {
-                        // 人就在 App 里：只负责把铃响起来，提示条由页面自己弹，不重复通知 / 拉页。
+                        // 人就在 App 里：只负责开始震动，提示条由页面自己弹，不重复通知 / 拉页。
                         AlarmRinger.start(context)
                     } else {
                         showStepTimer(context, context.getSystemService(NotificationManager::class.java),
