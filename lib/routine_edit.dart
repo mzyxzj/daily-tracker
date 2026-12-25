@@ -196,7 +196,7 @@ class _RoutineListPageState extends State<RoutineListPage> {
                       for (final r in _defs) _row(r),
                       const SizedBox(height: 18),
                       Text(
-                        '关掉开关会暂停推荐和提醒，执行记录会保留。\n点一行进去改时间、结束条件、步骤脚本。',
+                        '关掉开关会停止推荐，执行记录会保留。\n点一行进去改时间、结束条件、步骤脚本。',
                         style: TextStyle(
                             fontSize: 10.5,
                             height: 1.7,
@@ -1544,7 +1544,7 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
               onChanged: (v) => setState(() => _enabled = v),
               title: const Text('启用事件',
                   style: TextStyle(fontSize: 13, color: _kInk)),
-              subtitle: const Text('停用后暂停推荐和系统提醒',
+              subtitle: const Text('停用后暂停推荐',
                   style: TextStyle(fontSize: 10.5, color: _kSub)),
             ),
           ]),

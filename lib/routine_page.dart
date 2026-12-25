@@ -65,7 +65,7 @@ Future<void> openScheduledEvent(BuildContext context, Database db, int id,
   final routines = await RoutineDb.load(db);
   final matches = routines.where((r) => r.id == id && r.enabled);
   if (matches.isEmpty) {
-    // 事件已删/停用（或测试提醒）：别让震动一直响着。
+    // 事件已删/停用：别让震动一直响着。
     unawaited(EventReminders.stopRing());
     return;
   }
@@ -1547,7 +1547,7 @@ class _RoutineRunPageState extends State<RoutineRunPage>
   }
 
   /// 开始计时先看系统权限：闹钟与提醒、通知、全屏通知 / 悬浮窗、忽略电池优化。
-  /// 缺哪一项就到点可能不响 / 不弹出，在后台时一律提示一条并直接跳到对应设置页。
+  /// 缺哪一项都可能让到点不响 / 不弹出，一律提示一条并可直接跳到对应设置页。
   Future<void> _warnTimerPermissions() async {
     final status = await EventReminders.status();
     if (!mounted || status == null) return;
