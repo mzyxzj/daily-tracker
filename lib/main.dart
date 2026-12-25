@@ -1853,8 +1853,7 @@ class _TodayPageState extends State<TodayPage> {
     );
   }
 
-  Color _dimensionColor(int id) =>
-      HSLColor.fromAHSL(1, (id * 137.508 + 192) % 360, .58, .36).toColor();
+  Color _dimensionColor(int id) => focusDimensionColor(id);
 
   // ---------- 聚焦页状态 ----------
   /// 默认每个维度只露出「可推进的下一步」，这里记着哪些维度被展开。
@@ -2297,6 +2296,7 @@ class _TodayPageState extends State<TodayPage> {
                         }
                       });
                     },
+                    onLongPress: () => _addOrEditFocusDialog(f),
                     child: Padding(
                       padding: const EdgeInsets.fromLTRB(4, 4, 2, 6),
                       child: Row(
@@ -2608,10 +2608,18 @@ class _TodayPageState extends State<TodayPage> {
     final dimensions = await FocusBoardDb.catalog(db);
     final tasks = await FocusBoardDb.tasks(db, date);
     if (!mounted) return;
-    final merged = await showDialog<bool>(
+    final merged = await showModalBottomSheet<bool>(
       context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      barrierColor: const Color(0x660F172A),
       builder: (_) => FocusEditor(
-        db: db, date: date, existing: existing, dimensions: dimensions, tasks: tasks,
+        db: db,
+        date: date,
+        existing: existing,
+        dimensions: dimensions,
+        tasks: tasks,
       ),
     );
     if (merged == null) return;

@@ -58,23 +58,60 @@ void main() {
     expect(catalog.last['id'], health['id']);
   });
 
-  test('跨维度前置任务会顺延并重新指向当天任务', () async {
+  test('同一维度按上下顺序形成前置，顺延后仍然成立', () async {
     await FocusBoardDb.migrate(db);
-    final prepare = await add('准备', '列提纲');
-    await add('写作', '写开头', after: prepare);
+    await add('写作', '列提纲');
+    await add('写作', '写开头');
+    final day = await FocusBoardDb.tasks(db, first);
+    expect(day.length, 2);
+    expect(day.first['prerequisite_id'], isNull);
+    expect(day.last['prerequisite_id'], day.first['id']);
+    expect(day.last['predecessor_step'], '列提纲');
+    expect(day.last['predecessor_done'], 0);
     await FocusBoardDb.carryOver(db, next);
     await FocusBoardDb.carryOver(db, next);
     final today = await FocusBoardDb.tasks(db, next);
     expect(today.length, 2);
     expect(today.last['prerequisite_id'], today.first['id']);
-    expect(today.last['prerequisite_id'], isNot(prepare));
     expect(today.last['predecessor_step'], '列提纲');
-    expect(today.last['predecessor_done'], 0);
     await FocusBoardDb.sortTasks(db, next, [
       today.last['id'] as int,
       today.first['id'] as int,
     ]);
-    expect((await FocusBoardDb.tasks(db, next)).first['next_step'], '写开头');
+    final sorted = await FocusBoardDb.tasks(db, next);
+    expect(sorted.first['next_step'], '写开头');
+    expect(sorted.first['prerequisite_id'], isNull);
+    expect(sorted.last['prerequisite_id'], sorted.first['id']);
+  });
+
+  test('旧跨维度前置不再生效，只按同维度顺序判断', () async {
+    await FocusBoardDb.migrate(db);
+    final prepare = await add('准备', '列提纲');
+    await add('写作', '写开头', after: prepare);
+    final tasks = await FocusBoardDb.tasks(db, first);
+    expect(tasks.first['prerequisite_id'], isNull);
+    expect(tasks.last['prerequisite_id'], isNull);
+  });
+
+  test('编辑时换维度会排到新维度的最后', () async {
+    await FocusBoardDb.migrate(db);
+    final prepare = await add('准备', '列提纲');
+    final write = await add('写作', '写开头');
+    final revise = await add('写作', '改稿');
+    await FocusBoardDb.save(
+      db,
+      date: first,
+      title: '写作',
+      step: '列提纲',
+      criteria: '',
+      multiplier: 1.05,
+      prerequisite: null,
+      id: prepare,
+    );
+    final tasks = await FocusBoardDb.tasks(db, first);
+    expect(tasks.map((row) => row['id']), [write, revise, prepare]);
+    expect(tasks.last['prerequisite_id'], revise);
+    expect(tasks.last['predecessor_step'], '改稿');
   });
 
   test('拒绝循环依赖，保留现有关系', () async {
@@ -94,8 +131,34 @@ void main() {
       ),
       throwsA(isA<FocusEditException>()),
     );
+    final raw = await db.query('focus_items', orderBy: 'id');
+    expect(raw.first['prerequisite_id'], isNull);
+    expect(raw.last['prerequisite_id'], prepare);
     final tasks = await FocusBoardDb.tasks(db, first);
-    expect(tasks.first['prerequisite_id'], isNull);
-    expect(tasks.last['prerequisite_id'], prepare);
+    expect(tasks.last['prerequisite_id'], isNull);
+  });
+
+  test('维度预设可手动增减，移除预设不删任务', () async {
+    await FocusBoardDb.migrate(db);
+    await FocusBoardDb.addPreset(db, '写作');
+    await FocusBoardDb.addPreset(db, '健康');
+    await FocusBoardDb.addPreset(db, '写作');
+    expect(
+      (await FocusBoardDb.presets(db)).map((row) => row['name']),
+      ['写作', '健康'],
+    );
+    await add('写作', '写开头');
+    await FocusBoardDb.removePreset(db, '写作');
+    expect((await FocusBoardDb.presets(db)).map((row) => row['name']), ['健康']);
+    final tasks = await FocusBoardDb.tasks(db, first);
+    expect(tasks.single['next_step'], '写开头');
+    await FocusBoardDb.addPreset(db, '写作');
+    expect((await FocusBoardDb.presets(db)).length, 2);
+    await FocusBoardDb.removePreset(db, '写作');
+    await add('写作', '写下一段');
+    expect(
+      (await FocusBoardDb.presets(db)).map((row) => row['name']),
+      contains('写作'),
+    );
   });
 }

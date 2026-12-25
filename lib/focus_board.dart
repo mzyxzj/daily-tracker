@@ -1,6 +1,12 @@
+import 'package:flutter/painting.dart' show Color, HSLColor;
+
 import 'package:sqflite/sqflite.dart';
 
 typedef FocusRow = Map<String, Object?>;
+
+/// 维度颜色只用来标归属：编号稳定，和聚焦页一致。
+Color focusDimensionColor(num seed) =>
+    HSLColor.fromAHSL(1, (seed * 137.508 + 192) % 360, .58, .36).toColor();
 
 class FocusEditException implements Exception {
   final String message;
@@ -32,16 +38,52 @@ class FocusBoardDb {
         sort_order INTEGER NOT NULL
       )
     ''');
+    final dimensionColumns = await db.rawQuery(
+      'PRAGMA table_info(focus_dimensions)',
+    );
+    if (!dimensionColumns.any((column) => column['name'] == 'hidden')) {
+      await db.execute(
+        'ALTER TABLE focus_dimensions ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0',
+      );
+    }
     await catalog(db);
   }
 
   static Future<void> _register(DatabaseExecutor db, String name) async {
+    final restored = await db.rawUpdate(
+      'UPDATE focus_dimensions SET hidden = 0 WHERE name = ?',
+      [name],
+    );
+    if (restored > 0) return;
     await db.rawInsert(
       '''
-      INSERT OR IGNORE INTO focus_dimensions (name, sort_order)
-      SELECT ?, COALESCE(MAX(sort_order), 0) + 1 FROM focus_dimensions
+      INSERT OR IGNORE INTO focus_dimensions (name, sort_order, hidden)
+      SELECT ?, COALESCE(MAX(sort_order), 0) + 1, 0 FROM focus_dimensions
     ''',
       [name],
+    );
+  }
+
+  /// 预设列表：只返回用户保留的维度，隐藏的旧维度仍留在目录里保住顺序和颜色。
+  static Future<List<FocusRow>> presets(DatabaseExecutor db) async {
+    final rows = await catalog(db);
+    return rows.where((row) => ((row['hidden'] as int?) ?? 0) == 0).toList();
+  }
+
+  /// 手动新增/恢复一个维度预设。
+  static Future<void> addPreset(DatabaseExecutor db, String name) async {
+    final clean = name.trim();
+    if (clean.isEmpty) return;
+    await _register(db, clean);
+  }
+
+  /// 手动移除一个维度预设：只从可选列表里隐藏，已有任务不删。
+  static Future<void> removePreset(DatabaseExecutor db, String name) async {
+    await db.update(
+      'focus_dimensions',
+      {'hidden': 1},
+      where: 'name = ?',
+      whereArgs: [name],
     );
   }
 
@@ -133,19 +175,37 @@ class FocusBoardDb {
     });
   }
 
-  static Future<List<FocusRow>> tasks(DatabaseExecutor db, String date) =>
-      db.rawQuery(
-        '''
-        SELECT item.*, predecessor.title AS predecessor_dimension,
-               predecessor.next_step AS predecessor_step,
-               predecessor.done AS predecessor_done
-        FROM focus_items item
-        LEFT JOIN focus_items predecessor ON predecessor.id = item.prerequisite_id
-        WHERE item.date = ?
-        ORDER BY item.sort_order, item.id
-      ''',
-        [date],
-      );
+  /// 同一维度内，上下顺序就是前置关系：排在前面且还没突破的最近一条，
+  /// 就是当前这条要等的任务。旧的跨维度 prerequisite_id 不再参与判断，
+  /// 这里统一按当天顺序覆盖成有效的前置信息（done 的行为空）。
+  static Future<List<FocusRow>> tasks(
+    DatabaseExecutor db,
+    String date,
+  ) async {
+    final rows = await db.query(
+      'focus_items',
+      where: 'date = ?',
+      whereArgs: [date],
+      orderBy: 'sort_order, id',
+    );
+    final lastPending = <String, FocusRow>{};
+    final result = <FocusRow>[];
+    for (final row in rows) {
+      final dim = dimension(row['title']);
+      final done = ((row['done'] as int?) ?? 0) == 1;
+      final previous = done ? null : lastPending[dim];
+      final item = Map<String, Object?>.from(row);
+      item['prerequisite_id'] = previous?['id'];
+      item['predecessor_dimension'] =
+          previous == null ? null : dimension(previous['title']);
+      item['predecessor_step'] = previous?['next_step'];
+      item['predecessor_done'] =
+          previous == null ? null : ((previous['done'] as int?) ?? 0);
+      result.add(item);
+      if (!done) lastPending[dim] = row;
+    }
+    return result;
+  }
 
   static Future<bool> _canLink(
     DatabaseExecutor db,
@@ -178,55 +238,67 @@ class FocusBoardDb {
     required double multiplier,
     required int? prerequisite,
     int? id,
-  }) => db.transaction((txn) async {
-    final same = await txn.query(
-      'focus_items',
-      columns: ['id', 'prerequisite_id'],
-      where: 'date = ? AND title = ? AND next_step = ?',
-      whereArgs: [date, title, step],
-    );
-    final existingId = same.isEmpty ? null : same.first['id'] as int;
-    if (id != null && existingId != null && existingId != id) {
-      throw const FocusEditException('同一天已有这条聚焦任务');
-    }
-    final target = id ?? existingId;
-    final predecessor = id == null && same.isNotEmpty
-        ? prerequisite ?? same.first['prerequisite_id'] as int?
-        : prerequisite;
-    if (predecessor != null && !await _canLink(txn, target, predecessor)) {
-      throw const FocusEditException('前置任务会形成循环，请另选一条');
-    }
-    await _register(txn, title);
-    final patch = <String, Object?>{
-      'title': title,
-      'next_step': step,
-      'done_criteria': criteria,
-      'multiplier': multiplier,
-      'prerequisite_id': predecessor,
-    };
-    if (target == null) {
-      await txn.insert('focus_items', {
-        ...patch,
-        'date': date,
-        'sort_order': await _nextOrder(txn, date),
-        'created_at': DateTime.now().toIso8601String(),
+  }) =>
+      db.transaction((txn) async {
+        final same = await txn.query(
+          'focus_items',
+          columns: ['id', 'prerequisite_id'],
+          where: 'date = ? AND title = ? AND next_step = ?',
+          whereArgs: [date, title, step],
+        );
+        final existingId = same.isEmpty ? null : same.first['id'] as int;
+        if (id != null && existingId != null && existingId != id) {
+          throw const FocusEditException('同一天已有这条聚焦任务');
+        }
+        final target = id ?? existingId;
+        final predecessor = id == null && same.isNotEmpty
+            ? prerequisite ?? same.first['prerequisite_id'] as int?
+            : prerequisite;
+        if (predecessor != null && !await _canLink(txn, target, predecessor)) {
+          throw const FocusEditException('前置任务会形成循环，请另选一条');
+        }
+        await _register(txn, title);
+        final patch = <String, Object?>{
+          'title': title,
+          'next_step': step,
+          'done_criteria': criteria,
+          'multiplier': multiplier,
+          'prerequisite_id': predecessor,
+        };
+        if (target == null) {
+          await txn.insert('focus_items', {
+            ...patch,
+            'date': date,
+            'sort_order': await _nextOrder(txn, date),
+            'created_at': DateTime.now().toIso8601String(),
+          });
+        } else {
+          // 换到别的维度时排到那个维度的最后一条，避免旧 sort_order 插进中间。
+          final oldRows = await txn.query(
+            'focus_items',
+            columns: ['title'],
+            where: 'id = ?',
+            whereArgs: [target],
+            limit: 1,
+          );
+          if (oldRows.isNotEmpty &&
+              dimension(oldRows.first['title']) != title) {
+            patch['sort_order'] = await _nextOrder(txn, date);
+          }
+          await txn.update(
+            'focus_items',
+            patch,
+            where: 'id = ?',
+            whereArgs: [target],
+          );
+        }
+        return id == null && existingId != null;
       });
-    } else {
-      await txn.update(
-        'focus_items',
-        patch,
-        where: 'id = ?',
-        whereArgs: [target],
-      );
-    }
-    return id == null && existingId != null;
-  });
 
   static Future<void> moveDimension(Database db, String from, String to) async {
     await db.transaction((txn) async {
-      final dimensions = (await catalog(txn))
-          .map((row) => row['name'] as String)
-          .toList();
+      final dimensions =
+          (await catalog(txn)).map((row) => row['name'] as String).toList();
       final index = dimensions.indexOf(to);
       if (index < 0 || !dimensions.remove(from)) return;
       dimensions.insert(index, from);
