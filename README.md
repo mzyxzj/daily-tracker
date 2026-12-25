@@ -2,6 +2,13 @@
 
 本仓库只放源码（lib / pubspec / CI），Android 工程由 CI 里的 `flutter create` 生成。
 
+## 6.24.11 · 移除事件定时提醒；修复步骤计时到点不跳回
+
+1. **删除「事件到点提醒」**：事件编辑页的「到点提醒」区块（不提醒 / 每日定时 / 一次性）、事件列表的提醒标签、测试提醒入口，以及原生侧整套事件排程（plan / reconcile / 事件通知 / 事件打开分支）一并移除。数据库的 `reminder_mode` / `reminder_time` 列保留不动，老数据原样保留但不再读写；事件仍可在列表里手动「开始执行」。步骤计时复用的闹钟、通知、震动链路全部保留。
+2. **修复「切到桌面 / 锁屏后到点没反应」的主因**：执行页的 250ms 倒计时循环在退到后台时没有停止，进程还活着时它会在后台先跑到点，自己调用 `dismissStepTimer()` 把刚排上的系统闹钟（含负责打开页面的 Activity 闹钟）取消掉。现在进入 `paused` / `hidden` 就停掉页内循环，到点完全交给系统闹钟；回到前台若已过点再补判一次。
+3. **闹钟排失败不再静默**：`startStepTimer` 返回失败时提示「系统闹钟没排上」并带上具体原因，同时把原因记录到原生侧；开始计时时的权限自检补上「闹钟和提醒」和「忽略电池优化」两项。
+4. **去掉 MainActivity 的空 `taskAffinity`**：Flutter 模板给 MainActivity 写了 `android:taskAffinity=""`，空 affinity + `FLAG_ACTIVITY_NEW_TASK` 在 ColorOS 上会在后台新建任务时被静默丢掉（和 ClipPromptActivity 踩过的坑一样）。`patch.py` 在注入时去掉它，系统闹钟从后台拉起页面才能正常落到任务里。
+
 ## 6.24.10 · 修复「测试提醒没发出去：IllegalArgumentException」
 
 1. **根因**：Android 15 起明确规定，**创建** `PendingIntent` 时不能携带 `setPendingIntentBackgroundActivityStartMode`——那个选项是给 **发送者** 调 `PendingIntent.send(options)` 用的；创建时带上会被系统直接拒绝并抛 `IllegalArgumentException: pendingIntentBackgroundActivityStartMode must not be set when creating a PendingIntent`。6.24.9 的 `balOptions()` 把「发送者侧」和「创建者侧」两个模式都写进了创建用的 Bundle，导致一加 13T（Android 15）上「3 秒后测试提醒」一调用就失败。

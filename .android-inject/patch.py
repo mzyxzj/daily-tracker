@@ -173,6 +173,24 @@ def main():
     mf = read(manifest)
     changed = False
 
+    # Flutter 模板给 MainActivity 写了 android:taskAffinity=""：空 affinity + NEW_TASK
+    # 在后台新建任务时，ColorOS 会把这个任务静默丢掉（和 ClipPromptActivity 踩过的坑一样）。
+    # 步骤计时到点要靠系统闹钟直接拉起 MainActivity，必须去掉空 affinity，
+    # 让它能被正常创建 / 复用到本应用的任务里。
+    def _strip_main_affinity(manifest_text):
+        def _fix(m):
+            block = m.group(0)
+            if ".MainActivity" not in block:
+                return block
+            return re.sub(r'\s*android:taskAffinity=""', "", block)
+        return re.sub(r"<activity\b[^>]*?>", _fix, manifest_text, flags=re.S)
+
+    mf2 = _strip_main_affinity(mf)
+    if mf2 != mf:
+        mf = mf2
+        changed = True
+        print("removed empty taskAffinity from MainActivity")
+
     perms = [
         "android.permission.INTERNET",
         # 悬浮条优先用「显示在其他应用上层」窗口类型，MIUI/HyperOS 上比

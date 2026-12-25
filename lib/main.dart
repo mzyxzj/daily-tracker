@@ -25,7 +25,7 @@ import 'culture_techtree.dart';
 import 'medical_page.dart';
 import 'event_domain.dart';
 import 'event_reminders.dart';
-import 'routine_page.dart' show openScheduledEvent, openStepTimerTarget;
+import 'routine_page.dart' show openStepTimerTarget;
 import 'focus_board.dart';
 import 'focus_editor.dart';
 import 'modules_drawer.dart';
@@ -766,13 +766,10 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     _wireNative();
     _wireQuick();
     EventReminders.channel.setMethodCallHandler((call) async {
-      if (call.method == 'opened') _readOpenedReminder();
       if (call.method == 'openedStep') _readOpenedStep();
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      unawaited(EventReminders.syncAll(widget.db));
-      _readOpenedReminder();
       _readOpenedStep();
     });
     navIntent.addListener(_onNavIntent);
@@ -780,34 +777,6 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     openModulePeek = _openPeek;
     // 全局手势层识别到滑动，调这里盖侧页（家庭/工具箱/聚焦执行）。
     openSidePage = _openSidePage;
-  }
-
-  bool _openingReminder = false;
-
-  Future<void> _readOpenedReminder() async {
-    // 到点冷启动时 Activity 已创建，但 Flutter 的 lifecycleState 可能还没同步到
-    // resumed。这里若提前 return，原生保存的事件 id 会一直没人取，页面就不跳。
-    if (!mounted || _openingReminder) return;
-    _openingReminder = true;
-    try {
-      while (mounted) {
-        final id = await EventReminders.channel.invokeMethod<int>('takeOpened') ?? 0;
-        if (id <= 0 || !mounted) break;
-        final Database db = await AppDatabase.instance.database;
-        if (!mounted) break;
-        await openScheduledEvent(context, db, id, fromNotification: true);
-      }
-    } on MissingPluginException {
-      // Desktop and widget tests have no Android reminder channel.
-    } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('无法打开这条事件')),
-        );
-      }
-    } finally {
-      _openingReminder = false;
-    }
   }
 
   bool _openingStep = false;
@@ -979,8 +948,6 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       }
       _clip?.start();
       _clip?.checkNow();
-      unawaited(EventReminders.syncAll(widget.db));
-      _readOpenedReminder();
       _readOpenedStep();
       // 从外部 App 回来了：球该收了，改由底部那条工具条接手。
       OverlayBubble.hide();

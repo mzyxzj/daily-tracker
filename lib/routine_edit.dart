@@ -14,7 +14,6 @@ import 'app_picker.dart';
 import 'app_update.dart';
 import 'event_domain.dart';
 import 'event_icons.dart';
-import 'event_reminders.dart';
 import 'event_tile.dart';
 import 'module_pick.dart';
 import 'plan.dart';
@@ -36,11 +35,6 @@ const Color _kRed = Color(0xFFF87171);
 String _hm(int minutes) {
   final m = minutes % (24 * 60);
   return '${(m ~/ 60).toString().padLeft(2, '0')}:${(m % 60).toString().padLeft(2, '0')}';
-}
-
-String _onceLabel(int timestamp) {
-  final time = DateTime.fromMillisecondsSinceEpoch(timestamp);
-  return '${_dateOf(time.toIso8601String())} ${_hm(time.hour * 60 + time.minute)}';
 }
 
 String _dateOf(String iso) {
@@ -254,8 +248,6 @@ class _RoutineListPageState extends State<RoutineListPage> {
         r.windowLabel,
       if (r.reminderMode != 'once' && r.weekdays.trim().isNotEmpty) r.weekdaysLabel,
       if (r.reminderMode != 'once') '每天 ${r.quotaPerDay} 次',
-      if (r.reminderMode == 'daily') '每日提醒 ${_hm(r.reminderTime)}',
-      if (r.reminderMode == 'once') '单次提醒 ${_onceLabel(r.reminderTime)}',
       'v$version',
     ];
     if ((_toolCounts[r.id] ?? 0) > 0) sub.add('${_toolCounts[r.id]} 个工具');
@@ -279,7 +271,7 @@ class _RoutineListPageState extends State<RoutineListPage> {
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (r.enabled && r.reminderMode.isNotEmpty)
+            if (r.enabled)
               IconButton(
                 tooltip: '开始执行',
                 icon: const Icon(Icons.play_circle_outline, color: _lbInk),
@@ -325,11 +317,7 @@ class RoutineEditPage extends StatefulWidget {
   State<RoutineEditPage> createState() => _RoutineEditPageState();
 }
 
-class _RoutineEditPageState extends State<RoutineEditPage>
-    with WidgetsBindingObserver {
-  late String _reminderMode;
-  late int _reminderTime;
-  Map<String, bool>? _reminderStatus;
+class _RoutineEditPageState extends State<RoutineEditPage> {
   late final TextEditingController _name;
   late final TextEditingController _end;
   late final TextEditingController _iconCtrl;
@@ -371,11 +359,7 @@ class _RoutineEditPageState extends State<RoutineEditPage>
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
     final r = widget.routine;
-    _reminderMode = r?.reminderMode ?? '';
-    _reminderTime = r?.reminderTime ?? 0;
-    if (_reminderMode.isNotEmpty) _refreshReminderStatus();
     _name = TextEditingController(text: r?.name ?? '');
     _end = TextEditingController(text: r?.endCondition ?? '');
     _icon = r?.icon ?? kDefaultEventIcon;
@@ -415,163 +399,6 @@ class _RoutineEditPageState extends State<RoutineEditPage>
     _loadPresets();
   }
 
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && _reminderMode.isNotEmpty) {
-      _refreshReminderStatus();
-    }
-  }
-
-  Future<void> _refreshReminderStatus() async {
-    try {
-      final status = await EventReminders.channel.invokeMapMethod<String, bool>('status');
-      if (mounted) setState(() => _reminderStatus = status);
-    } on MissingPluginException {
-      if (mounted) setState(() => _reminderStatus = const {});
-    } on PlatformException {
-      if (mounted) setState(() => _reminderStatus = const {});
-    }
-  }
-
-  Future<void> _testReminder() async {
-    final info = await EventReminders.testReminder();
-    if (!mounted) return;
-    if (info == null || info['ok'] == false) {
-      _snack('测试提醒没发出去：${info?['error'] ?? '原生通道不可用'}');
-      return;
-    }
-    final at = (info['scheduled'] as num?)?.toInt() ?? 0;
-    final String when = at > 0
-        ? _hm(DateTime.fromMillisecondsSinceEpoch(at).hour * 60 +
-            DateTime.fromMillisecondsSinceEpoch(at).minute)
-        : '已排上';
-    _snack('已排上系统闹钟（$when）。3 秒后到点：持续振动 + 自动打开 App；现在可锁屏或切到桌面。');
-    // 5 秒后自查：真实闹钟到底有没有在后台触发。
-    await Future<void>.delayed(const Duration(milliseconds: 5000));
-    if (!mounted) return;
-    final fired = await EventReminders.lastFiredAt();
-    if (!mounted) return;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    if (fired > 0 && now - fired < 8000) {
-      _snack('✅ 闹钟已在后台触发。若屏幕没亮、没跳到 App，是系统拦了后台弹出——去「应用信息」允许自启动与后台运行。');
-    } else {
-      _snack('⚠️ 闹钟没在后台触发（可能被系统冻结）。去「应用信息」允许自启动 / 后台运行后，再点一次测试。');
-    }
-  }
-
-  Future<void> _reminderSettings(String method) async {
-    try {
-      await EventReminders.channel.invokeMethod<void>(method);
-      await _refreshReminderStatus();
-    } on PlatformException {
-      if (mounted) _snack('无法打开系统设置');
-    }
-  }
-
-  Future<void> _pickReminderTime() async {
-    final now = DateTime.now();
-    if (_reminderMode == 'daily') {
-      final time = await showTimePicker(
-        context: context,
-        initialTime: TimeOfDay(hour: _reminderTime ~/ 60, minute: _reminderTime % 60),
-      );
-      if (time != null && mounted) {
-        setState(() => _reminderTime = time.hour * 60 + time.minute);
-      }
-      return;
-    }
-    final previous = DateTime.fromMillisecondsSinceEpoch(_reminderTime);
-    final initial = previous.isAfter(now) ? previous : now.add(const Duration(minutes: 5));
-    final last = DateTime(now.year + 20, 12, 31);
-    final date = await showDatePicker(
-      context: context,
-      initialDate: initial.isAfter(last) ? now : initial,
-      firstDate: DateUtils.dateOnly(now),
-      lastDate: last,
-    );
-    if (date == null || !mounted) return;
-    final time = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(initial));
-    if (time == null || !mounted) return;
-    final at = DateTime(date.year, date.month, date.day, time.hour, time.minute);
-    if (!at.isAfter(DateTime.now())) {
-      _snack('请选择未来的提醒时间');
-      return;
-    }
-    setState(() => _reminderTime = at.millisecondsSinceEpoch);
-  }
-
-  Widget _reminderSection() => _section('到点提醒', [
-    Wrap(
-      spacing: 6,
-      runSpacing: 6,
-      children: [
-        for (final type in const {'': '不提醒', 'daily': '每日定时', 'once': '一次性'}.entries)
-          _chip(type.value, _reminderMode == type.key, () {
-            if (_reminderMode == type.key) return;
-            setState(() {
-              _reminderMode = type.key;
-              _reminderTime = type.key == 'daily' ? _wins.first[0] : 0;
-            });
-            if (type.key.isNotEmpty) _refreshReminderStatus();
-            if (type.key == 'once') _pickReminderTime();
-          }),
-      ],
-    ),
-    if (_reminderMode.isNotEmpty) ...[
-      ListTile(
-        contentPadding: EdgeInsets.zero,
-        leading: const Icon(Icons.notifications_active_outlined, color: _kBlue),
-        title: Text(_reminderMode == 'daily' ? '每天 ${_hm(_reminderTime)}' :
-            (_reminderTime == 0 ? '选择日期和时间' : _onceLabel(_reminderTime)),
-            style: const TextStyle(color: _kInk, fontSize: 13)),
-        trailing: const Icon(Icons.edit_calendar_outlined, color: _kSub),
-        onTap: _pickReminderTime,
-      ),
-      Text(
-        _reminderMode == 'once'
-            ? '用系统闹钟排程：到点持续振动并打开本 App，停在该事件的开始确认页；锁屏、其他 App 里也会震（不出声）。'
-            : '用系统闹钟排程：按手机本地时间持续振动并打开本 App，进入开始确认页；锁屏、其他 App 里也会震（不出声）。',
-        style: const TextStyle(color: _kSub, fontSize: 11),
-      ),
-      if (_reminderMode == 'once' && _reminderTime > 0 &&
-          _reminderTime <= DateTime.now().millisecondsSinceEpoch)
-        const Text('提醒时间已过，可选择新的时间。', style: TextStyle(color: _kSub, fontSize: 11)),
-      if (!_enabled)
-        const Text('事件已停用，启用后才会提醒。', style: TextStyle(color: _kAmber, fontSize: 11)),
-      if (_reminderStatus?.isEmpty == true)
-        const Text('系统提醒需要 Android 原生构建。', style: TextStyle(color: _kAmber, fontSize: 11)),
-      if (_reminderStatus?['notifications'] == false)
-        TextButton(
-          onPressed: () => _reminderSettings('notificationSettings'),
-          child: const Text('开启通知权限'),
-        ),
-      if (_reminderStatus?['fullscreen'] == false)
-        TextButton(
-          onPressed: () => _reminderSettings('fullScreenSettings'),
-          child: const Text('开启全屏通知 · 锁屏时自动弹出'),
-        ),
-      if (_reminderStatus?['overlay'] == false)
-        TextButton(
-          onPressed: () => _reminderSettings('overlaySettings'),
-          child: const Text('允许显示在其他应用上层 · 到点自动弹出页面'),
-        ),
-      if (_reminderStatus?['battery'] == false)
-        TextButton(
-          onPressed: () => _reminderSettings('batterySettings'),
-          child: const Text('允许后台运行 · 忽略电池优化'),
-        ),
-      if (_reminderStatus != null && _reminderStatus!.isNotEmpty)
-        TextButton(
-          onPressed: _testReminder,
-          child: const Text('3 秒后测试提醒（可先锁屏 / 切到桌面）'),
-        ),
-      const Text(
-        '若锁屏 / 后台不响：到系统「应用信息」里允许自启动与后台运行（「强行停止」会清掉闹钟）。',
-        style: TextStyle(color: _kSub, fontSize: 11),
-      ),
-    ],
-  ]);
-
   /// 工具库只能挂在已经存在的事件上——新建时 id 还是 0，没有可挂的地方。
   Future<void> _openTools() async {
     final r = widget.routine;
@@ -588,7 +415,6 @@ class _RoutineEditPageState extends State<RoutineEditPage>
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
     _name.dispose();
     _end.dispose();
     _iconCtrl.dispose();
@@ -800,14 +626,6 @@ class _RoutineEditPageState extends State<RoutineEditPage>
       _snack('写一句「做到哪算完」，这是它和刷手机的区别');
       return;
     }
-    if (_reminderMode == 'once' &&
-        _reminderTime <= DateTime.now().millisecondsSinceEpoch &&
-        (_reminderTime == 0 || widget.routine?.reminderMode != 'once' ||
-            widget.routine?.reminderTime != _reminderTime ||
-            (_enabled && widget.routine?.enabled == false))) {
-      _snack('请选择未来的一次性提醒时间');
-      return;
-    }
     setState(() => _saving = true);
     final def = RoutineDef(
       id: widget.routine?.id ?? 0,
@@ -834,8 +652,9 @@ class _RoutineEditPageState extends State<RoutineEditPage>
       enabled: _enabled,
       quickSteps: _quickOn ? _quick : const [],
       planGoal: _planGoal,
-      reminderMode: _reminderMode,
-      reminderTime: _reminderTime,
+      // 事件级定时提醒已移除（V6.24.11），老数据里的提醒设置原样保留、不再读写。
+      reminderMode: widget.routine?.reminderMode ?? '',
+      reminderTime: widget.routine?.reminderTime ?? 0,
     );
     try {
       final res = await RoutineDb.save(
@@ -844,25 +663,9 @@ class _RoutineEditPageState extends State<RoutineEditPage>
         steps: _steps,
         quickSteps: _quickOn ? _quick : const [],
       );
-      final info = await EventReminders.syncAll(widget.db);
       if (!mounted) return;
       final messenger = ScaffoldMessenger.of(context);
-      String msg = _isNew ? '建好了 · v${res.version}' : '存好了 · v${res.version}';
-      if (_reminderMode.isNotEmpty) {
-        final bool failed = info != null && info['ok'] == false;
-        final int count = (info?['count'] as num?)?.toInt() ?? -1;
-        final int next = (info?['scheduled'] as num?)?.toInt() ?? 0;
-        if (failed) {
-          msg = '事件已保存，提醒没排上：${info['error'] ?? '未知原因'}';
-        } else if (count == 0) {
-          msg = '事件已保存，但系统没读到提醒（请重开 App 再试）';
-        } else if (count > 0 && next <= 0) {
-          msg = '事件已保存，但下次闹钟没排上';
-        } else if (next > 0) {
-          final at = DateTime.fromMillisecondsSinceEpoch(next);
-          msg = '${_isNew ? '建好了' : '存好了'} · 下次闹钟 ${_hm(at.hour * 60 + at.minute)}';
-        }
-      }
+      final String msg = _isNew ? '建好了 · v${res.version}' : '存好了 · v${res.version}';
       Navigator.of(context).pop(true);
       messenger.showSnackBar(SnackBar(
         content: Text(msg, style: const TextStyle(fontSize: 12.5)),
@@ -1745,7 +1548,6 @@ class _RoutineEditPageState extends State<RoutineEditPage>
                   style: TextStyle(fontSize: 10.5, color: _kSub)),
             ),
           ]),
-          _reminderSection(),
           _section('什么时候', [
             for (var i = 0; i < _wins.length; i++) ...[
               Row(children: [

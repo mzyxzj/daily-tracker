@@ -45,7 +45,6 @@ class MainActivity : FlutterActivity() {
     /// 冷启动时 Flutter 还没起来，先把「要改哪条工具」记着。
     private var pendingToolId: Int = 0
     private var reminderChannel: MethodChannel? = null
-    private val pendingReminderIds = ArrayList<Long>()
     private var pendingStepRoutineId: Long = 0
     private var pendingStepIndex: Int = 0
     private var pendingStepQuick: Boolean = false
@@ -63,11 +62,10 @@ class MainActivity : FlutterActivity() {
         consumeIntent(intent)
     }
 
-    /// 闹钟提醒从锁屏 / 息屏拉起时，要让屏幕亮起并直接显示提醒。
+    /// 步骤计时到点从锁屏 / 息屏拉起时，要让屏幕亮起并直接显示提醒。
     /// 普通打开 App 则恢复默认，避免之后一直盖在锁屏上。
     private fun applyReminderWindow(intent: Intent?) {
-        val reminder = intent?.action == EventReminders.OPEN ||
-            intent?.action == EventReminders.STEP_OPEN
+        val reminder = intent?.action == EventReminders.STEP_OPEN
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(reminder)
             setTurnScreenOn(reminder)
@@ -110,19 +108,7 @@ class MainActivity : FlutterActivity() {
 
     private fun consumeIntent(intent: Intent?) {
         if (intent == null) return
-        if (intent.action == EventReminders.OPEN) {
-            val id = intent.getLongExtra(EventReminders.EVENT_ID, 0)
-            intent.removeExtra(EventReminders.EVENT_ID)
-            if (id > 0) {
-                // Activity 闹钟也能到点直接打开页面；即使广播被 ColorOS 拦住，
-                // 这里仍记录一次真实到点，避免测试页误报「闹钟没触发」。
-                EventReminders.noteAlarmFired(this)
-                if (!pendingReminderIds.contains(id)) pendingReminderIds.add(id)
-                EventReminders.clearNotification(this, "event:$id")
-                reminderChannel?.invokeMethod("opened", null)
-            }
-            return
-        }
+        // 步骤计时到点，系统闹钟直接拉起本页（Activity PendingIntent 通道）。
         if (intent.action == EventReminders.STEP_OPEN) {
             val rid = intent.getLongExtra(EventReminders.ROUTINE_ID, 0)
             val idx = intent.getIntExtra(EventReminders.STEP_INDEX, 0)
@@ -131,7 +117,6 @@ class MainActivity : FlutterActivity() {
             intent.removeExtra(EventReminders.STEP_INDEX)
             intent.removeExtra(EventReminders.STEP_QUICK)
             if (rid > 0) {
-                EventReminders.noteAlarmFired(this)
                 pendingStepRoutineId = rid
                 pendingStepIndex = if (idx < 0) 0 else idx
                 pendingStepQuick = quick
@@ -215,46 +200,6 @@ class MainActivity : FlutterActivity() {
         reminderChannel = MethodChannel(messenger, "daily_tracker/reminders").apply {
             setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "sync" -> EventReminders.sync(applicationContext) { ok ->
-                        runOnUiThread { result.success(ok) }
-                    }
-                    "syncInfo" -> EventReminders.syncReport(applicationContext) { info ->
-                        runOnUiThread { result.success(info) }
-                    }
-                    "lastFire" -> result.success(EventReminders.lastFiredAt(applicationContext))
-                    "testReminder" -> EventReminders.testReminder(applicationContext) { info ->
-                        runOnUiThread { result.success(info) }
-                    }
-                    "setSchedule" -> {
-                        // Dart 用 invokeMapMethod 传的是 {'items': [...]}（Map），
-                        // 以前按 List 强转直接拿到 null，清单被存成空的 → 正常定时提醒永远排不上。
-                        // 两种形态都兼容：直接 List，或 Map 里的 items。
-                        val args = call.arguments
-                        val raw: List<*>? = when (args) {
-                            is List<*> -> args
-                            is Map<*, *> -> args["items"] as? List<*>
-                            else -> null
-                        }
-                        val items = ArrayList<Map<String, Any?>>()
-                        if (raw != null) {
-                            for (e in raw) {
-                                val m = e as? Map<*, *> ?: continue
-                                val out = HashMap<String, Any?>()
-                                out["id"] = (m["id"] as? Number)?.toLong() ?: 0L
-                                out["name"] = m["name"] as? String ?: ""
-                                out["mode"] = m["mode"] as? String ?: ""
-                                out["time"] = (m["time"] as? Number)?.toLong() ?: 0L
-                                items.add(out)
-                            }
-                        }
-                        EventReminders.savePlan(applicationContext, items) { info ->
-                            runOnUiThread { result.success(info) }
-                        }
-                    }
-                    "takeOpened" -> {
-                        val id = if (pendingReminderIds.isEmpty()) 0L else pendingReminderIds.removeAt(0)
-                        result.success(id)
-                    }
                     "takeOpenedStep" -> {
                         val rid = pendingStepRoutineId
                         val idx = pendingStepIndex
@@ -293,6 +238,8 @@ class MainActivity : FlutterActivity() {
                             this@MainActivity, endAt, step, routine,
                             routineId, stepIndex, quick))
                     }
+                    "lastTimerError" ->
+                        result.success(EventReminders.lastStepTimerError(this@MainActivity))
                     "cancelStepTimer" -> {
                         EventReminders.cancelStepTimer(this@MainActivity)
                         result.success(true)

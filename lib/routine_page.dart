@@ -63,8 +63,7 @@ Future<Map<String, dynamic>?> _pickMaterial(Database db) async {
 Future<void> openScheduledEvent(BuildContext context, Database db, int id,
     {bool fromNotification = false}) async {
   final routines = await RoutineDb.load(db);
-  final matches = routines.where((r) =>
-      r.id == id && r.enabled && r.reminderMode.isNotEmpty);
+  final matches = routines.where((r) => r.id == id && r.enabled);
   if (matches.isEmpty) {
     // 事件已删/停用（或测试提醒）：别让震动一直响着。
     unawaited(EventReminders.stopRing());
@@ -1547,19 +1546,25 @@ class _RoutineRunPageState extends State<RoutineRunPage>
     _armSystemTimer();
   }
 
-  /// 开始计时先看系统权限：通知；以及「全屏通知 / 显示在其他应用上层」——
-  /// 后两项是 Android 10+ 后台自动把页面弹出来的条件，两个都没开才会提示一条。
+  /// 开始计时先看系统权限：闹钟与提醒、通知、全屏通知 / 悬浮窗、忽略电池优化。
+  /// 缺哪一项就到点可能不响 / 不弹出，在后台时一律提示一条并直接跳到对应设置页。
   Future<void> _warnTimerPermissions() async {
     final status = await EventReminders.status();
     if (!mounted || status == null) return;
     String? msg;
     String? method;
-    if (status['notifications'] == false) {
+    if (status['exact'] == false) {
+      msg = '「闹钟和提醒」权限没开：到点可能不会准时响';
+      method = 'exactSettings';
+    } else if (status['notifications'] == false) {
       msg = '通知没开：到点仍会振动，但通知栏看不到提醒';
       method = 'notificationSettings';
     } else if (status['fullscreen'] == false && status['overlay'] == false) {
       msg = '「全屏通知」和「显示在其他应用上层」都没开：到点只会振动，不会自动弹出页面';
       method = 'overlaySettings';
+    } else if (status['battery'] == false) {
+      msg = '没允许「忽略电池优化」：锁屏或切到别的 App 后，到点可能被系统压住';
+      method = 'batterySettings';
     }
     if (msg == null || method == null) return;
     final messenger = ScaffoldMessenger.of(context);
@@ -1582,13 +1587,31 @@ class _RoutineRunPageState extends State<RoutineRunPage>
     if (end == null || _timerRung || !end.isAfter(DateTime.now())) return;
     final int at = _steps.isEmpty ? 0 : _timerStep.clamp(0, _steps.length - 1);
     final String text = _steps.isEmpty ? '' : _steps[at].text;
-    unawaited(EventReminders.startStepTimer(
+    unawaited(_startSystemTimer(end, text));
+  }
+
+  /// 真的把闹钟排到系统里。失败时必须说出来——否则界面照常倒计时，
+  /// 实际系统闹钟没排上，切到后台或锁屏后到点什么都不会发生。
+  Future<void> _startSystemTimer(DateTime end, String text) async {
+    final bool ok = await EventReminders.startStepTimer(
       endAt: end,
       routine: widget.routine.name,
       step: text,
       routineId: widget.routine.id,
       stepIndex: _timerStep,
       quick: widget.quick,
+    );
+    if (ok || !mounted) return;
+    final String why = await EventReminders.lastTimerError();
+    if (!mounted) return;
+    final String detail = why.trim().isEmpty ? '' : '（$why）';
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(SnackBar(
+      content: Text('系统闹钟没排上$detail：切到后台或锁屏后到点可能不会自动跳回这一步',
+          style: const TextStyle(fontSize: 12.5)),
+      backgroundColor: const Color(0xFF92400E),
+      duration: const Duration(seconds: 7),
     ));
   }
 
@@ -1611,6 +1634,9 @@ class _RoutineRunPageState extends State<RoutineRunPage>
     _timerRung = true;
     if (mounted) setState(() {});
     // 到点了：撤掉系统闹钟和通知（震动继续，由 _playAlarmRing / 页面提示接手）。
+    // 页内循环在后台已经停掉（见 didChangeAppLifecycleState），所以走到这里时
+    // 要么 App 就在前台，要么是系统闹钟已经把 App 拉起来了——这时撤销是安全的，
+    // 不会再把「负责打开页面的 Activity 闹钟」提前清掉。
     unawaited(EventReminders.dismissStepTimer());
     unawaited(_playAlarmRing());
     if (!mounted) return;
@@ -1647,10 +1673,14 @@ class _RoutineRunPageState extends State<RoutineRunPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    // 人可能正在别的 App 里（「打开一个 App」那一步）或锁屏：
-    // 退到后台时把到点交给系统闹钟；回到前台时如果已经到点就补判一次。
-    // 没到点不撤系统闹钟——留在后台也照常准时响。
+    // 人可能正在别的 App 里（「打开一个 App」那一步）或锁屏。
+    // 退到后台时必须**停掉页内 250ms 倒计时循环**：进程还活着时它会在后台先跑到点，
+    // 自己调 dismissStepTimer 把刚排上的系统闹钟（尤其是负责打开页面的 Activity 闹钟）
+    // 取消掉，系统就再也不会拉起 App —— 这是「切到桌面后到点没反应」的主因。
+    // 到点交给系统闹钟负责；回到前台时如果已经过点，再在这里补判一次。
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      _timerTick?.cancel();
+      _timerTick = null;
       _armSystemTimer();
       return;
     }

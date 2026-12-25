@@ -16,7 +16,6 @@ import 'package:sqflite/sqflite.dart';
 import 'battery.dart';
 import 'event_domain.dart';
 import 'event_icons.dart';
-import 'event_reminders.dart';
 import 'routine_tool.dart';
 
 /// 事件类型。用「耗电 / 回电」而不是「学习 / 娱乐」，
@@ -1393,7 +1392,6 @@ class RoutineDb {
   static Future<void> setEnabled(Database db, int id, bool on) async {
     await db.update('routines', {'enabled': on ? 1 : 0},
         where: 'id = ?', whereArgs: [id]);
-    await EventReminders.syncAll(db);
   }
 
   /// 医疗类事件做完了，往医疗流水补一条。
@@ -1433,7 +1431,6 @@ class RoutineDb {
         .delete('routine_versions', where: 'routine_id = ?', whereArgs: [id]);
     await db.delete('routine_runs', where: 'routine_id = ?', whereArgs: [id]);
     await db.delete('routines', where: 'id = ?', whereArgs: [id]);
-    await EventReminders.syncAll(db);
   }
 
   /// 一件事件的所有版本，新的在前。给「版本记录」用。
