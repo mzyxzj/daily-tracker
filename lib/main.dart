@@ -1856,6 +1856,87 @@ class _TodayPageState extends State<TodayPage> {
   Color _dimensionColor(int id) =>
       HSLColor.fromAHSL(1, (id * 137.508 + 192) % 360, .58, .36).toColor();
 
+  // ---------- 聚焦页状态 ----------
+  /// 默认每个维度只露出「可推进的下一步」，这里记着哪些维度被展开。
+  final Set<String> _expandedDims = {};
+  /// 哪些任务卡被点开显示详情（完成标准、乘数、笔记）。
+  final Set<int> _expandedFocus = {};
+  /// 每张卡在构建时记下自己的 context，点「等待：xxx」时滚过去。
+  final Map<int, BuildContext> _focusContexts = {};
+  int? _highlightFocusId;
+  Timer? _highlightTimer;
+  bool _sortingFocus = false;
+
+  bool _focusDone(FocusRow row) => ((row['done'] as int?) ?? 0) == 1;
+
+  /// 有前置、前置还在、而前置没突破 → 这一条被卡住。
+  bool _focusBlocked(FocusRow row) {
+    if (row['prerequisite_id'] == null) return false;
+    if (row['predecessor_dimension'] == null) return false;
+    return row['predecessor_done'] != 1;
+  }
+
+  String _focusWaitingName(FocusRow f) => FocusBoardDb.taskName({
+        'title': f['predecessor_dimension'],
+        'next_step': f['predecessor_step'],
+      });
+
+  /// 维度默认露出的一条：第一条未完成且可推进的；
+  /// 全被卡住就露第一条未完成的；全部完成则全部露出。
+  List<FocusRow> _focusDefaultRows(List<FocusRow> group) {
+    final pending = group.where((row) => !_focusDone(row)).toList();
+    if (pending.isEmpty) return group;
+    final ready = pending.where((row) => !_focusBlocked(row));
+    if (ready.isNotEmpty) return [ready.first];
+    return [pending.first];
+  }
+
+  /// 点「等待：xxx」→ 展开前置任务所在维度、滚到那条并闪一下。
+  Future<void> _locatePredecessor(FocusRow row) async {
+    final pid = row['prerequisite_id'] as int?;
+    if (pid == null) return;
+    final db = await AppDatabase.instance.database;
+    final found = await db.query(
+      'focus_items',
+      columns: ['id', 'title'],
+      where: 'id = ?',
+      whereArgs: [pid],
+      limit: 1,
+    );
+    if (!mounted) return;
+    if (found.isEmpty) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('这条前置任务已被删除')));
+      return;
+    }
+    final dim = FocusBoardDb.dimension(found.first['title']);
+    setState(() {
+      _expandedDims.add(dim);
+      _highlightFocusId = pid;
+    });
+    _highlightTimer?.cancel();
+    _highlightTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _highlightFocusId = null);
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      final ctx = _focusContexts[pid];
+      if (ctx == null || !ctx.mounted) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('已展开「$dim」维度，前置任务不在当前屏幕内')),
+          );
+        }
+        return;
+      }
+      await Scrollable.ensureVisible(
+        ctx,
+        duration: const Duration(milliseconds: 320),
+        curve: Curves.easeOutCubic,
+        alignment: 0.25,
+      );
+    });
+  }
+
   Widget _buildFocusModule(List<FocusRow> rows, List<FocusRow> dimensions,
       Map signal, int doneCount) {
     final groups = <String, List<FocusRow>>{};
@@ -1863,106 +1944,242 @@ class _TodayPageState extends State<TodayPage> {
       final name = FocusBoardDb.dimension(row['title']);
       (groups[name] ??= []).add(row);
     }
+    final byName = {
+      for (final dim in dimensions) dim['name'] as String: dim['id'] as int
+    };
+    final names = [
+      ...byName.keys.where(groups.containsKey),
+      ...groups.keys.where((name) => !byName.containsKey(name)),
+    ];
     final entries = <FocusBoardEntry>[];
-    final byName = {for (final dim in dimensions) dim['name'] as String: dim['id'] as int};
-    final names = [...byName.keys.where(groups.containsKey),
-      ...groups.keys.where((name) => !byName.containsKey(name))];
+    final expandable = <String, bool>{};
+    final hiddenCounts = <String, int>{};
     for (final name in names) {
+      final group = groups[name]!;
+      final defaults = _focusDefaultRows(group);
+      final canExpand = defaults.length < group.length;
+      final expanded = canExpand && _expandedDims.contains(name);
+      final visible = expanded ? group : defaults;
+      expandable[name] = canExpand;
+      hiddenCounts[name] = canExpand && !expanded ? group.length - defaults.length : 0;
       entries.add(FocusBoardEntry(name));
-      entries.addAll(groups[name]!.map((row) => FocusBoardEntry(name, row)));
+      entries.addAll(visible.map((row) => FocusBoardEntry(name, row)));
     }
 
     final dayMul = (signal['day'] as num?)?.toDouble() ?? 1.0;
     final totalMul = (signal['total'] as num?)?.toDouble() ?? 1.0;
     return ReorderableListView(
       key: ValueKey(_date),
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 28),
       buildDefaultDragHandles: false,
       onReorder: (from, to) => _reorderFocus(entries, groups, from, to),
       header: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
             children: [
-              Expanded(child: Text(
-                _date == _today ? '今日聚焦' : '当日聚焦',
-                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
-              )),
+              Expanded(
+                child: Text(
+                  _date == _today ? '今日聚焦' : '当日聚焦',
+                  style: const TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFF0F172A),
+                  ),
+                ),
+              ),
               TextButton.icon(
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
                 onPressed: () => _addOrEditFocusDialog(),
                 icon: const Icon(Icons.add, size: 18),
                 label: const Text('新聚焦'),
               ),
             ],
           ),
-          Container(
-            margin: const EdgeInsets.only(bottom: 12),
-            padding: const EdgeInsets.symmetric(vertical: 10),
-            decoration: BoxDecoration(
-              color: const Color(0xFFFCE7F3),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Row(children: [
-              _focusKv('当日', '×${dayMul.toStringAsFixed(3)}'),
-              _focusKv('累计', '×${totalMul.toStringAsFixed(3)}'),
-              _focusKv('已突破', '$doneCount/${rows.length}'),
-            ]),
-          ),
+          const SizedBox(height: 4),
+          _focusSummary(dayMul, totalMul, doneCount, rows.length),
           if (rows.isEmpty)
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 18),
-              child: Text('点击「新聚焦」添加第一条任务'),
+              child: Text(
+                '点击「新聚焦」添加第一条任务',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 12.5, color: Color(0xFF94A3B8)),
+              ),
             ),
         ],
       ),
       children: [
         for (var index = 0; index < entries.length; index++)
-          _focusEntry(entries[index], _dimensionColor(byName[entries[index].dimension] ?? 0),
-              index, groups[entries[index].dimension]!),
+          _focusEntry(
+            entries[index],
+            _dimensionColor(byName[entries[index].dimension] ?? 0),
+            index,
+            groups[entries[index].dimension]!,
+            hiddenCount: hiddenCounts[entries[index].dimension] ?? 0,
+            expanded: expandable[entries[index].dimension] == true &&
+                _expandedDims.contains(entries[index].dimension),
+          ),
       ],
     );
   }
 
-  Widget _focusEntry(FocusBoardEntry entry, Color color, int index, List<FocusRow> group) {
+  Widget _focusSummary(double day, double total, int done, int all) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 4),
+      padding: const EdgeInsets.symmetric(vertical: 11),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+      ),
+      child: Row(children: [
+        _focusKv('当日乘数', '×${day.toStringAsFixed(3)}'),
+        _focusDivider(),
+        _focusKv('累计乘数', '×${total.toStringAsFixed(3)}'),
+        _focusDivider(),
+        _focusKv('已突破', '$done/$all'),
+      ]),
+    );
+  }
+
+  Widget _focusDivider() =>
+      Container(width: 1, height: 26, color: const Color(0xFFE2E8F0));
+
+  Widget _focusKv(String label, String value) {
+    return Expanded(
+      child: Column(
+        children: [
+          Text(label,
+              style: const TextStyle(
+                  fontSize: 10.5, color: Color(0xFF64748B), letterSpacing: .3)),
+          const SizedBox(height: 3),
+          Text(
+            value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 14.5,
+              fontWeight: FontWeight.w700,
+              color: Color(0xFF0F172A),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _focusEntry(
+    FocusBoardEntry entry,
+    Color color,
+    int index,
+    List<FocusRow> group, {
+    required int hiddenCount,
+    required bool expanded,
+  }) {
     final row = entry.task;
     final handle = ReorderableDragStartListener(
       enabled: !_sortingFocus && (row == null || group.length > 1),
       index: index,
       child: Tooltip(
         message: row == null ? '拖动维度' : '拖动组内任务',
-        child: Padding(
-          padding: const EdgeInsets.all(8),
-          child: Icon(Icons.drag_indicator, color: color, size: 19),
+        child: const Padding(
+          padding: EdgeInsets.all(6),
+          child: Icon(Icons.drag_indicator, color: Color(0xFF94A3B8), size: 18),
         ),
       ),
     );
     if (row != null) {
       return KeyedSubtree(
         key: ValueKey(row['id']),
-        child: _buildFocusRow(row, color, group.length > 1 ? handle : null),
+        child: _buildFocusRow(
+          row,
+          color,
+          group.length > 1 && hiddenCount == 0 ? handle : null,
+        ),
       );
     }
-    final done = group.where((task) => task['done'] == 1).length;
+    final done = group.where(_focusDone).length;
+    final canToggle = expanded || hiddenCount > 0;
     return Container(
       key: ValueKey(entry.dimension),
-      margin: const EdgeInsets.only(top: 7, bottom: 6),
-      padding: const EdgeInsets.only(left: 11, right: 3),
+      margin: const EdgeInsets.only(top: 10, bottom: 5),
+      padding: const EdgeInsets.only(left: 10, right: 2),
       decoration: BoxDecoration(
-        color: Color.alphaBlend(color.withOpacity(.11), Colors.white),
+        color: Color.alphaBlend(color.withOpacity(.07), Colors.white),
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: color.withOpacity(.28)),
       ),
-      child: Row(children: [
-        Icon(Icons.category_outlined, size: 17, color: color),
-        const SizedBox(width: 8),
-        Expanded(child: Text(entry.dimension,
-          style: TextStyle(color: color, fontSize: 14, fontWeight: FontWeight.w700))),
-        Text('$done/${group.length}', style: TextStyle(color: color, fontSize: 12)),
-        handle,
-      ]),
+      child: Row(
+        children: [
+          Container(
+            width: 3,
+            height: 16,
+            decoration: BoxDecoration(
+              color: color,
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text.rich(
+              TextSpan(children: [
+                TextSpan(
+                  text: entry.dimension,
+                  style: TextStyle(
+                    color: color,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                TextSpan(
+                  text: ' · $done/${group.length}',
+                  style: TextStyle(
+                    color: color.withOpacity(.7),
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ]),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          if (canToggle)
+            TextButton(
+              style: TextButton.styleFrom(
+                foregroundColor: color,
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              onPressed: () {
+                setState(() {
+                  if (expanded) {
+                    _expandedDims.remove(entry.dimension);
+                  } else {
+                    _expandedDims.add(entry.dimension);
+                  }
+                });
+              },
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(expanded ? '收起' : '展开 $hiddenCount 条',
+                      style: const TextStyle(fontSize: 11.5)),
+                  Icon(expanded ? Icons.expand_less : Icons.expand_more,
+                      size: 16),
+                ],
+              ),
+            ),
+          handle,
+        ],
+      ),
     );
   }
-
-  bool _sortingFocus = false;
 
   Future<void> _reorderFocus(List<FocusBoardEntry> entries,
       Map<String, List<FocusRow>> groups, int from, int to) async {
@@ -1977,16 +2194,35 @@ class _TodayPageState extends State<TodayPage> {
       final Database db = await AppDatabase.instance.database;
       if (source.task == null) {
         if (source.dimension != target.dimension) {
-          await FocusBoardDb.moveDimension(db, source.dimension, target.dimension);
+          await FocusBoardDb.moveDimension(
+              db, source.dimension, target.dimension);
         }
       } else {
         final group = groups[source.dimension]!;
-        final first = entries.indexWhere((e) => e.dimension == source.dimension) + 1;
-        final ids = group.map((row) => row['id'] as int).toList();
-        final id = ids.removeAt(from - first);
-        // A task dropped outside its group stays at the nearest edge of that group.
-        ids.insert((to - first).clamp(0, ids.length).toInt(), id);
-        await FocusBoardDb.sortTasks(db, date, ids);
+        final groupIds = group.map((row) => row['id'] as int).toList();
+        final visibleIds = [
+          for (final e in entries)
+            if (e.dimension == source.dimension && e.task != null)
+              e.task!['id'] as int,
+        ];
+        final first = entries.indexWhere(
+                (e) => e.dimension == source.dimension) +
+            1;
+        final fromRel = (from - first).clamp(0, visibleIds.length - 1).toInt();
+        final toRel = (to - first).clamp(0, visibleIds.length).toInt();
+        final moved = visibleIds.removeAt(fromRel);
+        visibleIds.insert(toRel.clamp(0, visibleIds.length).toInt(), moved);
+        // 折叠时只显示一部分：只在这部分可见任务之间调序，
+        // 把新顺序填回它们在完整组里原来的槽位，被折叠的任务位置不动。
+        final visibleSet = visibleIds.toSet();
+        final slots = <int>[];
+        for (var i = 0; i < groupIds.length; i++) {
+          if (visibleSet.contains(groupIds[i])) slots.add(i);
+        }
+        for (var i = 0; i < slots.length && i < visibleIds.length; i++) {
+          groupIds[slots[i]] = visibleIds[i];
+        }
+        await FocusBoardDb.sortTasks(db, date, groupIds);
       }
     } catch (_) {
       if (mounted) {
@@ -1998,165 +2234,326 @@ class _TodayPageState extends State<TodayPage> {
     }
   }
 
-  Widget _focusKv(String label, String value) {
-    return Expanded(
-      child: Column(
-        children: [
-          Text(label,
-              style: const TextStyle(fontSize: 9, color: Color(0xFFBE185D), letterSpacing: .5)),
-          const SizedBox(height: 2),
-          Text(value,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                  fontSize: 12.5, fontWeight: FontWeight.bold, color: Color(0xFF9D174D))),
-        ],
-      ),
-    );
-  }
-
   Widget _buildFocusRow(FocusRow f, Color color, Widget? handle) {
-    final bool done = ((f['done'] as int?) ?? 0) == 1;
+    final id = f['id'] as int;
+    final bool done = _focusDone(f);
+    final bool blocked = !done && _focusBlocked(f);
+    final bool expanded = _expandedFocus.contains(id);
+    final bool highlight = _highlightFocusId == id;
     final double mul = (f['multiplier'] as num?)?.toDouble() ?? 1.0;
     final primary = FocusBoardDb.taskName(f);
-    final predecessor = f['prerequisite_id'];
-    final previousDimension = f['predecessor_dimension'];
-    final previousTask = FocusBoardDb.taskName({
-      'title': previousDimension,
-      'next_step': f['predecessor_step'],
-    });
-    final previousStatus = f['predecessor_done'] == 1 ? '已突破' : '待完成';
-    final predecessorLabel = previousDimension == null
-        ? '已删除的任务'
-        : '${FocusBoardDb.dimension(previousDimension)} · $previousTask · $previousStatus';
-    return Container(
+    final hasPredecessor = f['prerequisite_id'] != null;
+    final predecessorMissing = hasPredecessor && f['predecessor_dimension'] == null;
+    final predecessorDone = f['predecessor_done'] == 1;
+
+    return Builder(builder: (ctx) {
+      _focusContexts[id] = ctx;
+      return Container(
+      key: ValueKey('focus-row-$id'),
       margin: const EdgeInsets.only(bottom: 8),
       decoration: BoxDecoration(
-        color: Color.alphaBlend(color.withOpacity(done ? .08 : .025), Colors.white),
-        borderRadius: BorderRadius.circular(10),
+        color: highlight
+            ? Color.alphaBlend(color.withOpacity(.10), Colors.white)
+            : Colors.white,
+        borderRadius: BorderRadius.circular(12),
         border: Border.all(
-          color: color.withOpacity(done ? .45 : .26),
-          width: 1.1,
+          color: highlight ? color.withOpacity(.75) : const Color(0xFFE2E8F0),
+          width: highlight ? 1.4 : 1,
         ),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x0A0F172A),
+            blurRadius: 6,
+            offset: Offset(0, 2),
+          ),
+        ],
       ),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(6, 6, 8, 10),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: Stack(
           children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                SizedBox(
-                  width: 32,
-                  height: 32,
-                  child: Checkbox(
-                    value: done,
-                    activeColor: color,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    onChanged: (_) { _toggleFocusDone(f); },
-                  ),
-                ),
-                const SizedBox(width: 2),
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.only(top: 5),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.only(top: 2),
-                          child: Icon(Icons.subdirectory_arrow_right,
-                              size: 13, color: color),
-                        ),
-                        const SizedBox(width: 4),
-                        Expanded(
-                          child: Text(
-                            primary,
-                            style: TextStyle(
-                              fontSize: 13.5,
-                              height: 1.35,
-                              fontWeight: FontWeight.bold,
-                              color: done ? color : const Color(0xFF0F172A),
-                              decoration: done ? TextDecoration.lineThrough : null,
+            Positioned(
+              left: 0,
+              top: 0,
+              bottom: 0,
+              child: Container(
+                width: 4,
+                color: done ? color.withOpacity(.30) : color,
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 2, 2, 2),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () {
+                      setState(() {
+                        if (expanded) {
+                          _expandedFocus.remove(id);
+                        } else {
+                          _expandedFocus.add(id);
+                        }
+                      });
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(4, 4, 2, 6),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          SizedBox(
+                            width: 34,
+                            height: 34,
+                            child: Checkbox(
+                              value: done,
+                              activeColor: color,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(5),
+                              ),
+                              materialTapTargetSize:
+                                  MaterialTapTargetSize.shrinkWrap,
+                              onChanged: (_) {
+                                _toggleFocusDone(f);
+                              },
                             ),
                           ),
-                        ),
-                      ],
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  primary,
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    height: 1.3,
+                                    fontWeight: FontWeight.w700,
+                                    color: done
+                                        ? const Color(0xFF94A3B8)
+                                        : const Color(0xFF0F172A),
+                                    decoration:
+                                        done ? TextDecoration.lineThrough : null,
+                                    decorationColor: const Color(0xFF94A3B8),
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                _focusStatus(f, done: done, blocked: blocked),
+                              ],
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.only(left: 2),
+                            child: Icon(
+                              expanded ? Icons.expand_less : Icons.expand_more,
+                              size: 20,
+                              color: const Color(0xFF94A3B8),
+                            ),
+                          ),
+                          if (handle != null) handle,
+                        ],
+                      ),
                     ),
                   ),
-                ),
-                if (done)
-                  Container(
-                    margin: const EdgeInsets.only(top: 4, left: 4),
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: color.withOpacity(.13),
-                      borderRadius: BorderRadius.circular(5),
+                  if (expanded)
+                    _focusDetails(
+                      f,
+                      color,
+                      mul,
+                      hasPredecessor: hasPredecessor,
+                      predecessorMissing: predecessorMissing,
+                      predecessorDone: predecessorDone,
                     ),
-                    child: Text('已突破',
-                        style: TextStyle(
-                            fontSize: 9.5, fontWeight: FontWeight.bold, color: color)),
-                  ),
-                IconButton(
-                  icon: Icon(Icons.edit_outlined, size: 16, color: color),
-                  padding: EdgeInsets.zero,
-                  visualDensity: VisualDensity.compact,
-                  constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                  onPressed: () { _addOrEditFocusDialog(f); },
-                ),
-                IconButton(
-                  icon: const Icon(Icons.delete_outline, size: 16, color: Color(0xFF94A3B8)),
-                  padding: EdgeInsets.zero,
-                  visualDensity: VisualDensity.compact,
-                  constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                  onPressed: () { _deleteFocus(f); },
-                ),
-                if (handle != null) handle,
-              ],
-            ),
-            if (predecessor != null)
-              _focusField('前置任务', predecessorLabel, Icons.account_tree_outlined),
-            _focusField('完成标准', '${f['done_criteria'] ?? ''}', Icons.rule),
-            _focusField('乘数效应', '×${mul.toStringAsFixed(3)}', Icons.trending_up),
-            const SizedBox(height: 6),
-            TextFormField(
-              initialValue: '${f['note'] ?? ''}',
-              minLines: 1,
-              maxLines: 3,
-              style: const TextStyle(fontSize: 12),
-              decoration: const InputDecoration(
-                labelText: '今日文本记录',
-                hintText: '记录推进过程、卡点或复盘…',
-                border: OutlineInputBorder(),
-                isDense: true,
-                contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                ],
               ),
-              onChanged: (v) { _saveFocusNote(f, v); },
             ),
           ],
         ),
       ),
     );
+    });
   }
 
-  Widget _focusField(String label, String value, IconData icon) {
+  /// 卡面第二行：只用品类色之外的文字写状态——可推进 / 等待：xxx / 已突破。
+  Widget _focusStatus(FocusRow f,
+      {required bool done, required bool blocked}) {
+    const base = TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, height: 1.25);
+    if (done) {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.check_circle_outline,
+              size: 12, color: Color(0xFF64748B)),
+          const SizedBox(width: 4),
+          Text('已突破', style: base.copyWith(color: const Color(0xFF64748B))),
+        ],
+      );
+    }
+    if (blocked) {
+      return InkWell(
+        onTap: () => _locatePredecessor(f),
+        borderRadius: BorderRadius.circular(4),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.hourglass_empty,
+                  size: 12, color: Color(0xFFB45309)),
+              const SizedBox(width: 4),
+              Flexible(
+                child: Text(
+                  '等待：${_focusWaitingName(f)}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: base.copyWith(color: const Color(0xFFB45309)),
+                ),
+              ),
+              const SizedBox(width: 2),
+              const Icon(Icons.chevron_right,
+                  size: 14, color: Color(0xFFB45309)),
+            ],
+          ),
+        ),
+      );
+    }
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 6,
+          height: 6,
+          decoration: const BoxDecoration(
+            color: Color(0xFF047857),
+            shape: BoxShape.circle,
+          ),
+        ),
+        const SizedBox(width: 5),
+        Text('可推进', style: base.copyWith(color: const Color(0xFF047857))),
+      ],
+    );
+  }
+
+  Widget _focusDetails(
+    FocusRow f,
+    Color color,
+    double mul, {
+    required bool hasPredecessor,
+    required bool predecessorMissing,
+    required bool predecessorDone,
+  }) {
+    final criteria = '${f['done_criteria'] ?? ''}'.trim();
+    final predecessorText = predecessorMissing
+        ? '已删除的任务'
+        : '${_focusWaitingName(f)} · ${predecessorDone ? '已突破' : '未完成'}';
     return Padding(
-      padding: const EdgeInsets.only(left: 34, top: 3),
-      child: Row(
+      padding: const EdgeInsets.fromLTRB(14, 0, 8, 10),
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(icon, size: 12, color: const Color(0xFFBE185D)),
-          const SizedBox(width: 5),
-          Text('$label：',
-              style: const TextStyle(
-                  fontSize: 11.5, fontWeight: FontWeight.bold, color: Color(0xFF9D174D))),
-          Expanded(
-            child: Text(value.trim().isEmpty ? '—' : value,
-                style: const TextStyle(fontSize: 11.5, height: 1.4, color: Color(0xFF475569))),
+          Container(height: 1, color: const Color(0xFFF1F5F9)),
+          const SizedBox(height: 8),
+          _focusDetailLine('完成标准', criteria.isEmpty ? '—' : criteria),
+          const SizedBox(height: 5),
+          _focusDetailLine('乘数效应', '×${mul.toStringAsFixed(3)}'),
+          if (hasPredecessor) ...[
+            const SizedBox(height: 5),
+            InkWell(
+              onTap: predecessorMissing ? null : () => _locatePredecessor(f),
+              child: _focusDetailLine('前置任务', predecessorText),
+            ),
+          ],
+          const SizedBox(height: 8),
+          TextFormField(
+            initialValue: '${f['note'] ?? ''}',
+            minLines: 1,
+            maxLines: 3,
+            style: const TextStyle(fontSize: 12, color: Color(0xFF0F172A)),
+            decoration: InputDecoration(
+              labelText: '今日记录',
+              hintText: '推进过程、卡点或复盘…',
+              labelStyle:
+                  const TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
+              hintStyle:
+                  const TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+              isDense: true,
+              filled: true,
+              fillColor: const Color(0xFFF8FAFC),
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(8),
+                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(8),
+                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(8),
+                borderSide: BorderSide(color: color.withOpacity(.55)),
+              ),
+            ),
+            onChanged: (v) {
+              _saveFocusNote(f, v);
+            },
+          ),
+          const SizedBox(height: 2),
+          Row(
+            children: [
+              TextButton.icon(
+                style: TextButton.styleFrom(
+                  foregroundColor: const Color(0xFF475569),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  minimumSize: const Size(0, 32),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: () {
+                  _addOrEditFocusDialog(f);
+                },
+                icon: const Icon(Icons.edit_outlined, size: 15),
+                label: const Text('编辑', style: TextStyle(fontSize: 12)),
+              ),
+              TextButton.icon(
+                style: TextButton.styleFrom(
+                  foregroundColor: const Color(0xFF94A3B8),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  minimumSize: const Size(0, 32),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: () {
+                  _deleteFocus(f);
+                },
+                icon: const Icon(Icons.delete_outline, size: 15),
+                label: const Text('删除', style: TextStyle(fontSize: 12)),
+              ),
+            ],
           ),
         ],
       ),
+    );
+  }
+
+  Widget _focusDetailLine(String label, String value) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          width: 62,
+          child: Text(label,
+              style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B))),
+        ),
+        Expanded(
+          child: Text(
+            value,
+            style: const TextStyle(
+              fontSize: 11.5,
+              height: 1.4,
+              color: Color(0xFF334155),
+            ),
+          ),
+        ),
+      ],
     );
   }
 

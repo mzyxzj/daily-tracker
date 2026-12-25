@@ -162,7 +162,9 @@ class RoutineStep {
   /// 界面上怎么喊这个 App。选了 App 就有名字，手填包名时退回包名。
   String get appName => goLabel.trim().isNotEmpty ? goLabel.trim() : appPackage;
 
-  String get detail => secs > 0 ? '$secs 秒' : (counts > 0 ? '$counts 个' : '');
+  /// 步骤副标题只显示计时秒数。「个数」在 V6.24.13 已从界面移除，
+  /// counts 字段仍保留在 JSON 里以兼容旧数据，但不再展示。
+  String get detail => secs > 0 ? '$secs 秒' : '';
 }
 
 class RoutineVersion {

@@ -752,8 +752,6 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
     final text = TextEditingController(text: init?.text ?? '');
     final secs = TextEditingController(
         text: (init != null && init.secs > 0) ? '${init.secs}' : '');
-    final counts = TextEditingController(
-        text: (init != null && init.counts > 0) ? '${init.counts}' : '');
     var useMaterial = (init?.ref ?? '') == 'culture';
     // 去处：这一步在哪个模块的哪一块做。空＝就在这一页做完。
     var go = init?.go ?? '';
@@ -774,25 +772,12 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
                 decoration: _dec('比如：深蹲 15 个'),
               ),
               const SizedBox(height: 10),
-              Row(children: [
-                Expanded(
-                  child: TextField(
-                    controller: secs,
-                    keyboardType: TextInputType.number,
-                    style: const TextStyle(fontSize: 13, color: _kInk),
-                    decoration: _dec('计时提醒（秒）'),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: TextField(
-                    controller: counts,
-                    keyboardType: TextInputType.number,
-                    style: const TextStyle(fontSize: 13, color: _kInk),
-                    decoration: _dec('个数'),
-                  ),
-                ),
-              ]),
+              TextField(
+                controller: secs,
+                keyboardType: TextInputType.number,
+                style: const TextStyle(fontSize: 13, color: _kInk),
+                decoration: _dec('计时提醒（秒）'),
+              ),
               const SizedBox(height: 4),
               const Align(
                 alignment: Alignment.centerLeft,
@@ -896,7 +881,6 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
                         ? (goLabel.isEmpty ? describeGo(go) : goLabel)
                         : t,
                     secs: int.tryParse(secs.text.trim()) ?? 0,
-                    counts: int.tryParse(counts.text.trim()) ?? 0,
                     ref: useMaterial ? 'culture' : '',
                     go: go,
                     goLabel: goLabel,
@@ -911,7 +895,6 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
     );
     text.dispose();
     secs.dispose();
-    counts.dispose();
     return out;
   }
 
