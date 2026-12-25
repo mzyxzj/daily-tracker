@@ -52,7 +52,8 @@ def main():
 
     for name in ("MainActivity.kt", "ClipWatchService.kt",
                  "ClipPromptActivity.kt", "ApkProvider.kt",
-                 "OverlayBubble.kt", "EventReminderReceiver.kt"):
+                 "OverlayBubble.kt", "EventReminderReceiver.kt",
+                 "StepTimerService.kt"):
         body = read(os.path.join(HERE, name)).replace("__PKG__", pkg)
         write(os.path.join(pkg_dir, name), body)
         print("wrote " + name)
@@ -207,6 +208,10 @@ def main():
         "android.permission.USE_EXACT_ALARM",
         "android.permission.USE_FULL_SCREEN_INTENT",
         "android.permission.RECEIVE_BOOT_COMPLETED",
+        # 步骤计时期间的前台服务：ColorOS 后台速冻会冻结进程、闹钟广播进不来，
+        # 用常驻通知把进程钉在「正在运行」，到点才可靠。Android 14+ 还要声明具体类型。
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
         # 引导用户把本应用放进「忽略电池优化」白名单，避免熄屏后被系统压住闹钟。
         "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
         # App 内检查更新后直接装新包（还要用户在系统里开「安装未知应用」）。
@@ -328,6 +333,22 @@ def main():
         mf = mf[:idx].rstrip() + "\n" + receiver + "    " + mf[idx:]
         changed = True
 
+    if 'android:name=".StepTimerService"' not in mf:
+        # 步骤计时期间的前台服务：防 ColorOS 应用速冻，到点自己振动 + 拉起执行页。
+        timer_svc = """        <service
+            android:name=".StepTimerService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="step countdown timer" />
+        </service>
+"""
+        idx = mf.index("</application>")
+        mf = mf[:idx].rstrip() + "\n" + timer_svc + "    " + mf[idx:]
+        changed = True
+        print("added StepTimerService")
+
     if changed:
         write(manifest, mf)
     else:
@@ -335,7 +356,8 @@ def main():
 
     # 编译前自查：这几行缺一个就会在 build 时才炸。
     check = read(manifest)
-    for needle in (".ClipWatchService", "@xml/clip_service", ".EventReminderReceiver"):
+    for needle in (".ClipWatchService", "@xml/clip_service", ".EventReminderReceiver",
+                   ".StepTimerService", "FOREGROUND_SERVICE_SPECIAL_USE"):
         if needle not in check:
             fail("manifest 缺少 " + needle)
     if not os.path.exists(res_xml):

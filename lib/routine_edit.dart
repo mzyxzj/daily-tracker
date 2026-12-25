@@ -18,7 +18,6 @@ import 'event_tile.dart';
 import 'module_pick.dart';
 import 'plan.dart';
 import 'routine.dart';
-import 'routine_page.dart' show openScheduledEvent;
 import 'routine_tool.dart';
 import 'routine_tools.dart';
 
@@ -268,28 +267,14 @@ class _RoutineListPageState extends State<RoutineListPage> {
         line: _lbLine,
         dim: !r.enabled,
         onTap: () => _openEdit(r),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (r.enabled)
-              IconButton(
-                tooltip: '开始执行',
-                icon: const Icon(Icons.play_circle_outline, color: _lbInk),
-                onPressed: () async {
-                  await openScheduledEvent(context, widget.db, r.id);
-                  if (mounted) await _load();
-                },
-              ),
-            Transform.scale(
-              scale: 0.78,
-              child: Switch(
-                value: r.enabled,
-                onChanged: (v) => _toggle(r, v),
-                activeTrackColor: _lbAccent.withOpacity(0.45),
-                activeColor: _lbAccent,
-              ),
-            ),
-          ],
+        trailing: Transform.scale(
+          scale: 0.78,
+          child: Switch(
+            value: r.enabled,
+            onChanged: (v) => _toggle(r, v),
+            activeTrackColor: _lbAccent.withOpacity(0.45),
+            activeColor: _lbAccent,
+          ),
         ),
       ),
     );
