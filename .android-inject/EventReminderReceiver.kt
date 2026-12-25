@@ -285,11 +285,7 @@ object EventReminders {
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(EVENT_ID, reminder.id)
-        return PendingIntent.getActivity(
-            context, 9001, open,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            balOptions()
-        )
+        return activityPending(context, 9001, open)
     }
 
     /// 步骤计时的闹钟详情入口：点状态栏 / 锁屏上的闹钟信息时回到那一步。
@@ -303,25 +299,41 @@ object EventReminders {
             .putExtra(ROUTINE_ID, routineId)
             .putExtra(STEP_INDEX, stepIndex)
             .putExtra(STEP_QUICK, quick)
-        return PendingIntent.getActivity(
-            context, 9002, open,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            balOptions()
-        )
+        return activityPending(context, 9002, open)
     }
 
-    /// Android 14/15+ 对 PendingIntent 的后台启动默认不再放行。这个 App 的闹钟是用户
-    /// 主动创建的、且已有悬浮窗 / 全屏通知权限，明确声明允许系统发送方拉起 Activity。
+    /// Android 15+（targetSdk 35+）创建 PendingIntent 时，必须声明「创建者」侧的后台启动授权。
+    /// 注意：这里只能设置 setPendingIntentCreatorBackgroundActivityStartMode。
+    /// setPendingIntentBackgroundActivityStartMode 是给「发送者」调用 send(options) 用的，
+    /// 在创建 PendingIntent 时携带会被系统直接拒绝并抛：
+    ///   IllegalArgumentException: pendingIntentBackgroundActivityStartMode must not be set
+    ///   when creating a PendingIntent
     private fun balOptions(): android.os.Bundle? {
-        if (Build.VERSION.SDK_INT < 34) return null
-        val options = ActivityOptions.makeBasic()
-        options.setPendingIntentBackgroundActivityStartMode(
-            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
-        if (Build.VERSION.SDK_INT >= 35) {
+        if (Build.VERSION.SDK_INT < 35) return null
+        return try {
+            val options = ActivityOptions.makeBasic()
             options.setPendingIntentCreatorBackgroundActivityStartMode(
                 ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+            options.toBundle()
+        } catch (e: Exception) {
+            Log.w("EventReminders", "Could not build creator BAL options", e)
+            null
         }
-        return options.toBundle()
+    }
+
+    /// 创建 Activity PendingIntent，带着后台启动授权；任何异常都退回普通 PendingIntent，
+    /// 保证到点提醒不会因为一个可选优化而整体失败。
+    private fun activityPending(context: Context, req: Int, intent: Intent): PendingIntent {
+        val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        val options = balOptions()
+        if (options != null) {
+            try {
+                return PendingIntent.getActivity(context, req, intent, flags, options)
+            } catch (e: Exception) {
+                Log.w("EventReminders", "getActivity with BAL options failed, retrying plain", e)
+            }
+        }
+        return PendingIntent.getActivity(context, req, intent, flags)
     }
 
     /// 直接把「打开事件确认页」注册为系统闹钟 operation。AlarmManager 到点发送的是
@@ -335,11 +347,7 @@ object EventReminders {
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(EVENT_ID, eventId)
-        return PendingIntent.getActivity(
-            context, EVENT_OPEN_REQ, open,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            balOptions()
-        )
+        return activityPending(context, EVENT_OPEN_REQ, open)
     }
 
     /// 步骤计时同样直接注册 Activity 闹钟；与广播通道并存，谁先到都能回到对应步骤。
@@ -352,11 +360,7 @@ object EventReminders {
             .putExtra(ROUTINE_ID, routineId)
             .putExtra(STEP_INDEX, stepIndex)
             .putExtra(STEP_QUICK, quick)
-        return PendingIntent.getActivity(
-            context, STEP_OPEN_REQ, open,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            balOptions()
-        )
+        return activityPending(context, STEP_OPEN_REQ, open)
     }
 
     fun sync(context: Context, done: (Boolean) -> Unit = {}) {
@@ -435,7 +439,7 @@ object EventReminders {
             } catch (e: Exception) {
                 val out = HashMap<String, Any?>()
                 out["ok"] = false
-                out["error"] = e.javaClass.simpleName
+                out["error"] = e.javaClass.simpleName + ":" + (e.message ?: "")
                 done(out)
             }
         }
@@ -664,14 +668,8 @@ object EventReminders {
                 Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(EVENT_ID, reminder.id)
         val req = 1000 + (reminder.id % 40000).toInt() * 2
-        val content = PendingIntent.getActivity(
-            context, req, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            balOptions()
-        )
-        val full = PendingIntent.getActivity(
-            context, req + 1, Intent(open), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            balOptions()
-        )
+        val content = activityPending(context, req, open)
+        val full = activityPending(context, req + 1, Intent(open))
         // Activity 闹钟可能已先把 App 打开，这时不再重复弹通知 / 拉起页面。
         if (notificationsAllowed(context) && !appForeground) {
             manager.notify(tag, 0, builder(context)
@@ -824,14 +822,8 @@ object EventReminders {
             .putExtra(ROUTINE_ID, routineId)
             .putExtra(STEP_INDEX, stepIndex)
             .putExtra(STEP_QUICK, quick)
-        val content = PendingIntent.getActivity(
-            context, 3, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            balOptions()
-        )
-        val full = PendingIntent.getActivity(
-            context, 4, Intent(open), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            balOptions()
-        )
+        val content = activityPending(context, 3, open)
+        val full = activityPending(context, 4, Intent(open))
         val title = if (step.trim().isEmpty()) "时间到" else "时间到：${step.trim()}"
         val text = if (routine.trim().isEmpty()) "步骤计时结束，正在为你打开"
         else "${routine.trim()} · 步骤计时结束"

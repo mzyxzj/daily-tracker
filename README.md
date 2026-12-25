@@ -2,6 +2,12 @@
 
 本仓库只放源码（lib / pubspec / CI），Android 工程由 CI 里的 `flutter create` 生成。
 
+## 6.24.10 · 修复「测试提醒没发出去：IllegalArgumentException」
+
+1. **根因**：Android 15 起明确规定，**创建** `PendingIntent` 时不能携带 `setPendingIntentBackgroundActivityStartMode`——那个选项是给 **发送者** 调 `PendingIntent.send(options)` 用的；创建时带上会被系统直接拒绝并抛 `IllegalArgumentException: pendingIntentBackgroundActivityStartMode must not be set when creating a PendingIntent`。6.24.9 的 `balOptions()` 把「发送者侧」和「创建者侧」两个模式都写进了创建用的 Bundle，导致一加 13T（Android 15）上「3 秒后测试提醒」一调用就失败。
+2. **修复**：`balOptions()` 只设置 **创建者侧** 的 `setPendingIntentCreatorBackgroundActivityStartMode(ALLOWED)`（Android 15 / API 35+ 才有），并整体包在 try/catch 中；新增 `activityPending()` 统一创建 Activity PendingIntent，任何异常都自动退回不带 options 的普通 `PendingIntent`，保证到点提醒不被可选优化拖垮。
+3. **诊断增强**：`testReminder` 等失败时，错误信息带上异常 message，不再只有类名，便于后续一眼定位。
+
 ## 6.24.9 · 到点直接由系统闹钟打开页面（双通道），适配一加 / OPPO ColorOS 与 Android 15
 
 1. **修正对 `AlarmClockInfo.showIntent` 的认知**：它只是「点状态栏 / 锁屏上的闹钟图标时查看这条闹钟」的入口，**并不会在到点时自动启动 Activity**。所以上一版只给 showIntent 补跳转目标，在后台广播被拦（一加 ColorOS 15 冻结后台进程）时依然不会跳转。
