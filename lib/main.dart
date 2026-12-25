@@ -785,8 +785,9 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   bool _openingReminder = false;
 
   Future<void> _readOpenedReminder() async {
-    if (!mounted || _openingReminder ||
-        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+    // 到点冷启动时 Activity 已创建，但 Flutter 的 lifecycleState 可能还没同步到
+    // resumed。这里若提前 return，原生保存的事件 id 会一直没人取，页面就不跳。
+    if (!mounted || _openingReminder) return;
     _openingReminder = true;
     try {
       while (mounted) {
@@ -814,8 +815,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   /// 步骤计时到点，原生侧直接把 App 拉到前台：落回那次执行页；页面已不在栈上，
   /// 就按原事件和步骤重新打开执行页，并把「时间到」显示出来。
   Future<void> _readOpenedStep() async {
-    if (!mounted || _openingStep ||
-        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+    if (!mounted || _openingStep) return;
     _openingStep = true;
     try {
       while (mounted) {

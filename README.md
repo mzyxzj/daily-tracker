@@ -2,6 +2,16 @@
 
 本仓库只放源码（lib / pubspec / CI），Android 工程由 CI 里的 `flutter create` 生成。
 
+## 6.24.9 · 到点直接由系统闹钟打开页面（双通道），适配一加 / OPPO ColorOS 与 Android 15
+
+1. **修正对 `AlarmClockInfo.showIntent` 的认知**：它只是「点状态栏 / 锁屏上的闹钟图标时查看这条闹钟」的入口，**并不会在到点时自动启动 Activity**。所以上一版只给 showIntent 补跳转目标，在后台广播被拦（一加 ColorOS 15 冻结后台进程）时依然不会跳转。
+2. **双通道排程**：到点提醒现在同时注册两路系统闹钟——
+   - 广播通道（`getBroadcast`）：负责振动、通知、重排下一次；
+   - **Activity 通道（`getActivity`）**：把「打开事件确认页 / 回到对应步骤」直接作为系统闹钟的 `operation` 注册。到点时由系统直接发送 Activity 的 `PendingIntent`，**不依赖广播接收器先运行、也不靠 `startActivity` 硬闯后台限制**，即使进程被冻结也能拉起页面。
+3. **适配 Android 14/15 后台启动规则**：给所有到点相关的 Activity `PendingIntent` 加上 `ActivityOptions.setPendingIntentBackgroundActivityStartMode(ALLOWED)`（Android 15 再补 `setPendingIntentCreatorBackgroundActivityStartMode`），明确放行系统发送方在后台拉起 Activity。
+4. **冷启动跳转更稳**：Flutter 侧不再要求 `lifecycleState` 已是 `resumed` 才读待跳转事件——到点冷启动时页面可能尚未同步，原逻辑会一直把事件 id 留在原生队列里不消费，导致不跳转。
+5. **到点更少重复打扰**：App 已被 Activity 闹钟拉到前台时，广播通道不再重复弹通知、不再重复 `startActivity`；同时 Activity 闹钟到点也记一次 `lastFiredAt`，避免测试页误报「闹钟没触发」。
+
 ## 6.24.8 · 修复到点「打开 App 但不跳转」：系统闹钟全屏页带上跳转目标
 
 1. **根因**：`setAlarmClock` 排程时传给系统的 `showIntent`（闹钟到点时由系统直接展示的全屏闹钟页）是一份**裸的 MainActivity**——没带 `OPEN` 动作、也没带事件 id。国产 ROM（鸿蒙 / 华为 / 小米等）冻结后台后，闹钟广播进不来（表现为「闹钟没在后台触发」），但系统级的全屏闹钟页仍会弹；结果它只把 App 打开到首页，**没有跳转到事件确认页**。

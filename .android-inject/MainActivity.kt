@@ -114,6 +114,9 @@ class MainActivity : FlutterActivity() {
             val id = intent.getLongExtra(EventReminders.EVENT_ID, 0)
             intent.removeExtra(EventReminders.EVENT_ID)
             if (id > 0) {
+                // Activity 闹钟也能到点直接打开页面；即使广播被 ColorOS 拦住，
+                // 这里仍记录一次真实到点，避免测试页误报「闹钟没触发」。
+                EventReminders.noteAlarmFired(this)
                 if (!pendingReminderIds.contains(id)) pendingReminderIds.add(id)
                 EventReminders.clearNotification(this, "event:$id")
                 reminderChannel?.invokeMethod("opened", null)
@@ -128,6 +131,7 @@ class MainActivity : FlutterActivity() {
             intent.removeExtra(EventReminders.STEP_INDEX)
             intent.removeExtra(EventReminders.STEP_QUICK)
             if (rid > 0) {
+                EventReminders.noteAlarmFired(this)
                 pendingStepRoutineId = rid
                 pendingStepIndex = if (idx < 0) 0 else idx
                 pendingStepQuick = quick

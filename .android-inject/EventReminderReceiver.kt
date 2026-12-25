@@ -1,5 +1,6 @@
 package __PKG__
 
+import android.app.ActivityOptions
 import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -163,6 +164,8 @@ object EventReminders {
     const val STEP_TAG = "step_timer"
     private const val STEP_PREFS = "step_timer_state"
     private const val STEP_REQ = 7001
+    private const val EVENT_OPEN_REQ = 9101
+    private const val STEP_OPEN_REQ = 9102
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
 
@@ -251,10 +254,8 @@ object EventReminders {
     /// - Doze 下也会准时唤醒设备，状态栏显示闹钟图标。
     /// 万一系统拒绝，再退回原有的精确 / 非精确闹钟。
     ///
-    /// show 是系统在闹钟到点时「直接展示」的全屏闹钟页。它是系统级拉起、不依赖 App
-    /// 进程有没有被冻结——国产 ROM（鸿蒙 / 华为 / 小米等）冻结后台后，闹钟广播可能进不来，
-    /// 但这个全屏页仍会弹。所以它必须带上 OPEN / STEP_OPEN 动作和目标 id，
-    /// 否则到点只会打开 App 首页、却不会跳转到对应页面。
+    /// show 是「查看 / 编辑这条闹钟」的入口（点状态栏闹钟图标时使用），并不会在到点时
+    /// 自动启动 Activity。真正负责打开页面的，是另外登记的 Activity PendingIntent 闹钟。
     private fun scheduleAt(context: Context, alarm: AlarmManager, at: Long,
                            operation: PendingIntent, show: PendingIntent) {
         try {
@@ -274,7 +275,7 @@ object EventReminders {
         }
     }
 
-    /// 事件到点的全屏闹钟页：带 OPEN 动作和事件 id，到点直接落到该事件的开始确认页。
+    /// 事件闹钟详情入口：点状态栏 / 锁屏上的闹钟信息时落到该事件。
     /// 请求码 9001，和步骤计时（9002）分开，避免互相覆盖。
     private fun eventShow(context: Context, reminder: Reminder): PendingIntent {
         val open = Intent(context, MainActivity::class.java)
@@ -286,11 +287,12 @@ object EventReminders {
             .putExtra(EVENT_ID, reminder.id)
         return PendingIntent.getActivity(
             context, 9001, open,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            balOptions()
         )
     }
 
-    /// 步骤计时的全屏闹钟页：带 STEP_OPEN 动作和 routine / 步骤下标，到点回到那一步。
+    /// 步骤计时的闹钟详情入口：点状态栏 / 锁屏上的闹钟信息时回到那一步。
     /// 请求码 9002，和事件提醒（9001）分开。
     private fun stepShow(context: Context, routineId: Long, stepIndex: Int, quick: Boolean): PendingIntent {
         val open = Intent(context, MainActivity::class.java)
@@ -303,7 +305,57 @@ object EventReminders {
             .putExtra(STEP_QUICK, quick)
         return PendingIntent.getActivity(
             context, 9002, open,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            balOptions()
+        )
+    }
+
+    /// Android 14/15+ 对 PendingIntent 的后台启动默认不再放行。这个 App 的闹钟是用户
+    /// 主动创建的、且已有悬浮窗 / 全屏通知权限，明确声明允许系统发送方拉起 Activity。
+    private fun balOptions(): android.os.Bundle? {
+        if (Build.VERSION.SDK_INT < 34) return null
+        val options = ActivityOptions.makeBasic()
+        options.setPendingIntentBackgroundActivityStartMode(
+            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+        if (Build.VERSION.SDK_INT >= 35) {
+            options.setPendingIntentCreatorBackgroundActivityStartMode(
+                ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+        }
+        return options.toBundle()
+    }
+
+    /// 直接把「打开事件确认页」注册为系统闹钟 operation。AlarmManager 到点发送的是
+    /// Activity PendingIntent（系统发送方），不等广播接收器先运行，也不靠 startActivity
+    /// 硬闯后台限制。请求码固定、目标 id 只放 extra（extra 不参与 PendingIntent 身份），
+    /// 因此重排会替换旧闹钟，取消也能找到同一个 PendingIntent。
+    private fun eventOpen(context: Context, eventId: Long): PendingIntent {
+        val open = Intent(context, MainActivity::class.java)
+            .setAction(OPEN)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(EVENT_ID, eventId)
+        return PendingIntent.getActivity(
+            context, EVENT_OPEN_REQ, open,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            balOptions()
+        )
+    }
+
+    /// 步骤计时同样直接注册 Activity 闹钟；与广播通道并存，谁先到都能回到对应步骤。
+    private fun stepOpen(context: Context, routineId: Long, stepIndex: Int, quick: Boolean): PendingIntent {
+        val open = Intent(context, MainActivity::class.java)
+            .setAction(STEP_OPEN)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(ROUTINE_ID, routineId)
+            .putExtra(STEP_INDEX, stepIndex)
+            .putExtra(STEP_QUICK, quick)
+        return PendingIntent.getActivity(
+            context, STEP_OPEN_REQ, open,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            balOptions()
         )
     }
 
@@ -588,9 +640,13 @@ object EventReminders {
         )
         if (next == null) {
             alarm.cancel(operation)
+            alarm.cancel(eventOpen(context, 0L))
             edits.remove("scheduled")
         } else {
-            scheduleAt(context, alarm, next.second, operation, eventShow(context, next.first))
+            val show = eventShow(context, next.first)
+            // 双通道：广播负责振动 / 通知 / 重排，Activity 闹钟直接打开对应页面。
+            scheduleAt(context, alarm, next.second, operation, show)
+            scheduleAt(context, alarm, next.second, eventOpen(context, next.first.id), show)
             edits.putLong("scheduled", next.second)
         }
         edits.commit()
@@ -609,12 +665,15 @@ object EventReminders {
             .putExtra(EVENT_ID, reminder.id)
         val req = 1000 + (reminder.id % 40000).toInt() * 2
         val content = PendingIntent.getActivity(
-            context, req, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            context, req, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            balOptions()
         )
         val full = PendingIntent.getActivity(
-            context, req + 1, Intent(open), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            context, req + 1, Intent(open), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            balOptions()
         )
-        if (notificationsAllowed(context)) {
+        // Activity 闹钟可能已先把 App 打开，这时不再重复弹通知 / 拉起页面。
+        if (notificationsAllowed(context) && !appForeground) {
             manager.notify(tag, 0, builder(context)
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
                 .setContentTitle(reminder.name)
@@ -627,7 +686,7 @@ object EventReminders {
                 .build())
         }
         AlarmRinger.start(context)
-        launchReminder(context, open)
+        if (!appForeground) launchReminder(context, open)
     }
 
     private fun launchReminder(context: Context, open: Intent) {
@@ -669,7 +728,9 @@ object EventReminders {
                 .putBoolean("quick", quick)
                 .commit()
             val alarm = context.getSystemService(AlarmManager::class.java)
-            scheduleAt(context, alarm, endAt, stepPending(context), stepShow(context, routineId, stepIndex, quick))
+            val show = stepShow(context, routineId, stepIndex, quick)
+            scheduleAt(context, alarm, endAt, stepPending(context), show)
+            scheduleAt(context, alarm, endAt, stepOpen(context, routineId, stepIndex, quick), show)
             true
         } catch (e: Exception) {
             Log.w("EventReminders", "Could not schedule step timer", e)
@@ -688,6 +749,7 @@ object EventReminders {
         try {
             val alarm = context.getSystemService(AlarmManager::class.java)
             alarm.cancel(stepPending(context))
+            alarm.cancel(stepOpen(context, 0L, 0, false))
             context.getSharedPreferences(STEP_PREFS, Context.MODE_PRIVATE).edit().clear().apply()
             context.getSystemService(NotificationManager::class.java).cancel(STEP_TAG, 0)
         } catch (e: Exception) {
@@ -743,7 +805,9 @@ object EventReminders {
             val routineId = prefs.getLong("routine_id", 0)
             val stepIndex = prefs.getInt("step_index", 0)
             val quick = prefs.getBoolean("quick", false)
-            scheduleAt(context, alarm, endAt, stepPending(context), stepShow(context, routineId, stepIndex, quick))
+            val show = stepShow(context, routineId, stepIndex, quick)
+            scheduleAt(context, alarm, endAt, stepPending(context), show)
+            scheduleAt(context, alarm, endAt, stepOpen(context, routineId, stepIndex, quick), show)
         } catch (e: Exception) {
             Log.w("EventReminders", "Could not restore step timer", e)
         }
@@ -761,10 +825,12 @@ object EventReminders {
             .putExtra(STEP_INDEX, stepIndex)
             .putExtra(STEP_QUICK, quick)
         val content = PendingIntent.getActivity(
-            context, 3, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            context, 3, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            balOptions()
         )
         val full = PendingIntent.getActivity(
-            context, 4, Intent(open), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            context, 4, Intent(open), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            balOptions()
         )
         val title = if (step.trim().isEmpty()) "时间到" else "时间到：${step.trim()}"
         val text = if (routine.trim().isEmpty()) "步骤计时结束，正在为你打开"
