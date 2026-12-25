@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
@@ -213,6 +214,30 @@ class MainActivity : FlutterActivity() {
                     "sync" -> EventReminders.sync(applicationContext) { ok ->
                         runOnUiThread { result.success(ok) }
                     }
+                    "syncInfo" -> EventReminders.syncReport(applicationContext) { info ->
+                        runOnUiThread { result.success(info) }
+                    }
+                    "testReminder" -> EventReminders.testReminder(applicationContext) { info ->
+                        runOnUiThread { result.success(info) }
+                    }
+                    "setSchedule" -> {
+                        val raw = call.arguments as? List<*>
+                        val items = ArrayList<Map<String, Any?>>()
+                        if (raw != null) {
+                            for (e in raw) {
+                                val m = e as? Map<*, *> ?: continue
+                                val out = HashMap<String, Any?>()
+                                out["id"] = (m["id"] as? Number)?.toLong() ?: 0L
+                                out["name"] = m["name"] as? String ?: ""
+                                out["mode"] = m["mode"] as? String ?: ""
+                                out["time"] = (m["time"] as? Number)?.toLong() ?: 0L
+                                items.add(out)
+                            }
+                        }
+                        EventReminders.savePlan(applicationContext, items) { info ->
+                            runOnUiThread { result.success(info) }
+                        }
+                    }
                     "takeOpened" -> {
                         val id = if (pendingReminderIds.isEmpty()) 0L else pendingReminderIds.removeAt(0)
                         result.success(id)
@@ -240,7 +265,8 @@ class MainActivity : FlutterActivity() {
                             "notifications" to EventReminders.notificationsAllowed(this@MainActivity),
                             "exact" to EventReminders.canScheduleExact(this@MainActivity),
                             "fullscreen" to EventReminders.canUseFullScreen(this@MainActivity),
-                            "overlay" to Settings.canDrawOverlays(this@MainActivity)
+                            "overlay" to Settings.canDrawOverlays(this@MainActivity),
+                            "battery" to EventReminders.batteryIgnored(this@MainActivity)
                         ))
                     }
                     "startStepTimer" -> {
@@ -281,6 +307,28 @@ class MainActivity : FlutterActivity() {
                     }
                     "overlaySettings" -> {
                         openOverlaySettings()
+                        result.success(null)
+                    }
+                    "batterySettings" -> {
+                        try {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                                !EventReminders.batteryIgnored(this@MainActivity)) {
+                                startActivity(Intent(
+                                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    Uri.parse("package:$packageName")))
+                            } else {
+                                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                            }
+                        } catch (_: Exception) {
+                        }
+                        result.success(null)
+                    }
+                    "appDetails" -> {
+                        try {
+                            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:$packageName")))
+                        } catch (_: Exception) {
+                        }
                         result.success(null)
                     }
                     "notificationSettings" -> {

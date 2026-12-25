@@ -65,7 +65,12 @@ Future<void> openScheduledEvent(BuildContext context, Database db, int id,
   final routines = await RoutineDb.load(db);
   final matches = routines.where((r) =>
       r.id == id && r.enabled && r.reminderMode.isNotEmpty);
-  if (matches.isEmpty || !context.mounted) return;
+  if (matches.isEmpty) {
+    // 事件已删/停用（或测试提醒）：别让铃声一直响着。
+    unawaited(EventReminders.stopRing());
+    return;
+  }
+  if (!context.mounted) return;
   final routine = matches.first;
   final version = (await RoutineDb.loadVersions(db, [routine]))[id];
   if (version == null || !context.mounted) return;

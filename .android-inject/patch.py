@@ -185,8 +185,12 @@ def main():
         # ColorOS 拦「后台弹出界面」时，改为发通知提醒——没这个权限通知会被静默丢弃。
         "android.permission.POST_NOTIFICATIONS",
         "android.permission.SCHEDULE_EXACT_ALARM",
+        # Android 13+ 自动授予、不可撤销的精确闹钟权限（应用商店外分发），保证 setAlarmClock 不被拒。
+        "android.permission.USE_EXACT_ALARM",
         "android.permission.USE_FULL_SCREEN_INTENT",
         "android.permission.RECEIVE_BOOT_COMPLETED",
+        # 引导用户把本应用放进「忽略电池优化」白名单，避免熄屏后被系统压住闹钟。
+        "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
         # App 内检查更新后直接装新包（还要用户在系统里开「安装未知应用」）。
         "android.permission.REQUEST_INSTALL_PACKAGES",
     ]

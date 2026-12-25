@@ -433,6 +433,16 @@ class _RoutineEditPageState extends State<RoutineEditPage>
     }
   }
 
+  Future<void> _testReminder() async {
+    final info = await EventReminders.testReminder();
+    if (!mounted) return;
+    if (info == null || info['ok'] == false) {
+      _snack('测试提醒没发出去：${info?['error'] ?? '原生通道不可用'}');
+    } else {
+      _snack('3 秒后响铃并打开 App，可先锁屏或切到桌面');
+    }
+  }
+
   Future<void> _reminderSettings(String method) async {
     try {
       await EventReminders.channel.invokeMethod<void>(method);
@@ -529,6 +539,20 @@ class _RoutineEditPageState extends State<RoutineEditPage>
           onPressed: () => _reminderSettings('overlaySettings'),
           child: const Text('允许显示在其他应用上层 · 到点自动弹出页面'),
         ),
+      if (_reminderStatus?['battery'] == false)
+        TextButton(
+          onPressed: () => _reminderSettings('batterySettings'),
+          child: const Text('允许后台运行 · 忽略电池优化'),
+        ),
+      if (_reminderStatus != null && _reminderStatus!.isNotEmpty)
+        TextButton(
+          onPressed: _testReminder,
+          child: const Text('3 秒后测试提醒（可先锁屏 / 切到桌面）'),
+        ),
+      const Text(
+        '若锁屏 / 后台不响：到系统「应用信息」里允许自启动与后台运行（「强行停止」会清掉闹钟）。',
+        style: TextStyle(color: _kSub, fontSize: 11),
+      ),
     ],
   ]);
 
@@ -804,12 +828,25 @@ class _RoutineEditPageState extends State<RoutineEditPage>
         steps: _steps,
         quickSteps: _quickOn ? _quick : const [],
       );
-      final synced = await EventReminders.sync();
+      final info = await EventReminders.syncAll(widget.db);
       if (!mounted) return;
       final messenger = ScaffoldMessenger.of(context);
-      final msg = !synced && _reminderMode.isNotEmpty
-          ? '事件已保存，系统提醒未同步'
-          : (_isNew ? '建好了 · v${res.version}' : '存好了 · v${res.version}');
+      String msg = _isNew ? '建好了 · v${res.version}' : '存好了 · v${res.version}';
+      if (_reminderMode.isNotEmpty) {
+        final bool failed = info != null && info['ok'] == false;
+        final int count = (info?['count'] as num?)?.toInt() ?? -1;
+        final int next = (info?['scheduled'] as num?)?.toInt() ?? 0;
+        if (failed) {
+          msg = '事件已保存，提醒没排上：${info['error'] ?? '未知原因'}';
+        } else if (count == 0) {
+          msg = '事件已保存，但系统没读到提醒（请重开 App 再试）';
+        } else if (count > 0 && next <= 0) {
+          msg = '事件已保存，但下次闹钟没排上';
+        } else if (next > 0) {
+          final at = DateTime.fromMillisecondsSinceEpoch(next);
+          msg = '${_isNew ? '建好了' : '存好了'} · 下次闹钟 ${_hm(at.hour * 60 + at.minute)}';
+        }
+      }
       Navigator.of(context).pop(true);
       messenger.showSnackBar(SnackBar(
         content: Text(msg, style: const TextStyle(fontSize: 12.5)),

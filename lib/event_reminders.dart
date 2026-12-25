@@ -1,3 +1,4 @@
+import 'package:sqflite/sqflite.dart';
 import 'package:flutter/services.dart';
 
 class EventReminders {
@@ -10,6 +11,65 @@ class EventReminders {
       return false;
     } on PlatformException {
       return false;
+    }
+  }
+
+  /// 把当前所有事件的提醒清单交给原生排程。
+  /// 原生不再依赖自己去读 SQLite：路径 / WAL / 锁都不会再导致「排不上」。
+  static Future<Map<String, dynamic>?> syncAll(Database db) async {
+    List<Map<String, Object>> items = const [];
+    try {
+      final rows = await db.query('routines',
+          columns: ['id', 'name', 'reminder_mode', 'reminder_time'],
+          where: 'enabled = 1');
+      items = [
+        for (final r in rows)
+          if (((r['reminder_mode'] == 'daily' &&
+                      ((r['reminder_time'] as num?)?.toInt() ?? -1) >= 0 &&
+                      ((r['reminder_time'] as num?)?.toInt() ?? 99999) <= 1439) ||
+                  (r['reminder_mode'] == 'once' &&
+                      ((r['reminder_time'] as num?)?.toInt() ?? 0) > 0)))
+            {
+              'id': (r['id'] as num?)?.toInt() ?? 0,
+              'name': '${r['name'] ?? ''}',
+              'mode': '${r['reminder_mode']}',
+              'time': (r['reminder_time'] as num?)?.toInt() ?? 0,
+            }
+      ];
+    } catch (_) {
+      // 读表失败就交空清单，不挡保存；下面仍会返回原生报告。
+    }
+    try {
+      final map = await channel.invokeMapMethod<String, dynamic>('setSchedule', {'items': items});
+      return map == null ? null : Map<String, dynamic>.from(map);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// 3 秒后触发一条测试提醒（响铃 + 通知 + 打开 App），用来验证整条链路。
+  static Future<Map<String, dynamic>?> testReminder() async {
+    try {
+      final map = await channel.invokeMapMethod<String, dynamic>('testReminder');
+      return map == null ? null : Map<String, dynamic>.from(map);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// 同步并拿回诊断：是否成功、读到几条提醒、下次闹钟排在什么时候（毫秒）。
+  static Future<Map<String, dynamic>?> syncInfo() async {
+    try {
+      final map = await channel.invokeMapMethod<String, dynamic>('syncInfo');
+      return map == null ? null : Map<String, dynamic>.from(map);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
     }
   }
 

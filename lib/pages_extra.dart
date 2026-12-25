@@ -292,7 +292,7 @@ class _SearchPageState extends State<SearchPage> {
       }
 
       final newDb = await AppDatabase.instance.database;
-      if (restoredOk) await EventReminders.sync();
+      if (restoredOk) await EventReminders.syncAll(newDb);
       final recCnt = Sqflite.firstIntValue(await newDb.rawQuery('SELECT COUNT(*) FROM status_records')) ?? 0;
       final modCnt = Sqflite.firstIntValue(await newDb.rawQuery('SELECT COUNT(*) FROM modules')) ?? 0;
       final schedCnt = Sqflite.firstIntValue(await newDb.rawQuery('SELECT COUNT(*) FROM schedule_items')) ?? 0;

@@ -771,7 +771,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      unawaited(EventReminders.sync());
+      unawaited(EventReminders.syncAll(widget.db));
       _readOpenedReminder();
       _readOpenedStep();
     });
@@ -979,7 +979,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       }
       _clip?.start();
       _clip?.checkNow();
-      unawaited(EventReminders.sync());
+      unawaited(EventReminders.syncAll(widget.db));
       _readOpenedReminder();
       _readOpenedStep();
       // 从外部 App 回来了：球该收了，改由底部那条工具条接手。

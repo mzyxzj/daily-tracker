@@ -22,6 +22,8 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
 import io.flutter.util.PathUtils
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.util.Calendar
 import java.util.concurrent.Executors
@@ -74,8 +76,8 @@ object AlarmRinger {
         var sound = false
         try {
             val res = app.resources
-            val id = res.getIdentifier("dt_alarm", "raw", app.packageName)
-            val afd = if (id != 0) res.openRawResourceFd(id) else null
+            // 直接引用 R.raw.dt_alarm：按名字 getIdentifier 会被 resource shrinker 当成无用资源删掉。
+            val afd = res.openRawResourceFd(R.raw.dt_alarm)
             if (afd != null) {
                 val p = MediaPlayer()
                 p.setAudioAttributes(AudioAttributes.Builder()
@@ -306,8 +308,8 @@ object EventReminders {
     fun sync(context: Context, done: (Boolean) -> Unit = {}) {
         worker.execute {
             try {
-                reconcile(context)
-                done(true)
+                val outcome = reconcile(context)
+                done(outcome.error.isEmpty())
             } catch (e: Exception) {
                 Log.w("EventReminders", "Could not update alarms", e)
                 done(false)
@@ -315,33 +317,224 @@ object EventReminders {
         }
     }
 
-    private fun load(context: Context): List<Reminder> {
-        val file = File(PathUtils.getDataDirectory(context), "daily_tracker.db")
-        if (!file.isFile) return emptyList()
-        return SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
-            // An upgrade broadcast can run before Flutter migrates an older database.
-            db.rawQuery("PRAGMA table_info(routines)", null).use { columns ->
-                val names = mutableSetOf<String>()
-                while (columns.moveToNext()) names.add(columns.getString(1))
-                if (!names.containsAll(listOf("reminder_mode", "reminder_time"))) return emptyList()
+    /// Dart 侧把「当前所有提醒」直接交过来（省掉原生读 SQLite 的所有不确定因素）。
+    fun savePlan(context: Context, items: List<Map<String, Any?>>, done: (Map<String, Any?>) -> Unit) {
+        try {
+            val arr = JSONArray()
+            for (item in items) {
+                val o = JSONObject()
+                o.put("id", (item["id"] as? Number)?.toLong() ?: 0L)
+                o.put("name", item["name"] as? String ?: "")
+                o.put("mode", item["mode"] as? String ?: "")
+                o.put("time", (item["time"] as? Number)?.toLong() ?: 0L)
+                arr.put(o)
             }
-            db.rawQuery(
-                "SELECT id, name, reminder_mode, reminder_time FROM routines WHERE enabled = 1 " +
-                    "AND ((reminder_mode = 'daily' AND reminder_time BETWEEN 0 AND 1439) " +
-                    "OR (reminder_mode = 'once' AND reminder_time > 0))", null
-            ).use { cursor ->
-                val reminders = mutableListOf<Reminder>()
-                while (cursor.moveToNext()) {
-                    reminders.add(Reminder(cursor.getLong(0), cursor.getString(1),
-                        cursor.getString(2), cursor.getLong(3)))
-                }
-                reminders
+            context.getSharedPreferences("event_reminder_plan", Context.MODE_PRIVATE)
+                .edit().putString("items", arr.toString()).commit()
+        } catch (e: Exception) {
+            Log.w("EventReminders", "Could not save reminder plan", e)
+        }
+        worker.execute {
+            try {
+                val outcome = reconcile(context)
+                done(report(context, outcome))
+            } catch (e: Exception) {
+                Log.w("EventReminders", "Could not update alarms", e)
+                val out = HashMap<String, Any?>()
+                out["ok"] = false
+                out["error"] = e.javaClass.simpleName + ":" + (e.message ?: "")
+                out["count"] = items.size
+                out["scheduled"] = 0L
+                out["now"] = System.currentTimeMillis()
+                done(out)
             }
         }
     }
 
-    private fun reconcile(context: Context) {
-        val reminders = load(context)
+    /// 3 秒后触发一条测试提醒，验证「响铃 + 通知 + 打开 App」整条链路。
+    fun testReminder(context: Context, done: (Map<String, Any?>) -> Unit) {
+        worker.execute {
+            try {
+                val at = System.currentTimeMillis() + 3000L
+                val planPrefs = context.getSharedPreferences("event_reminder_plan", Context.MODE_PRIVATE)
+                val raw = planPrefs.getString("items", "[]") ?: "[]"
+                val old = try {
+                    JSONArray(raw)
+                } catch (_: Exception) {
+                    JSONArray()
+                }
+                val arr = JSONArray()
+                for (i in 0 until old.length()) {
+                    val item = old.optJSONObject(i) ?: continue
+                    if (item.optLong("id") == 880000001L) continue
+                    arr.put(item)
+                }
+                val o = JSONObject()
+                o.put("id", 880000001L)
+                o.put("name", "测试提醒：到点响铃并打开")
+                o.put("mode", "once")
+                o.put("time", at)
+                arr.put(o)
+                planPrefs.edit().putString("items", arr.toString()).commit()
+                val outcome = reconcile(context)
+                done(report(context, outcome))
+            } catch (e: Exception) {
+                val out = HashMap<String, Any?>()
+                out["ok"] = false
+                out["error"] = e.javaClass.simpleName
+                done(out)
+            }
+        }
+    }
+
+    /// 优先用 Dart 交过来的清单；没有时（老数据 / 直接调用 sync）再回退读数据库。
+    private fun loadPlan(context: Context): LoadOutcome {
+        val raw = context.getSharedPreferences("event_reminder_plan", Context.MODE_PRIVATE)
+            .getString("items", null)
+        if (raw != null) {
+            try {
+                val arr = JSONArray(raw)
+                val reminders = mutableListOf<Reminder>()
+                var total = 0
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    total++
+                    val mode = o.optString("mode")
+                    val time = o.optLong("time")
+                    if ((mode == "daily" && time in 0L..1439L) || (mode == "once" && time > 0L)) {
+                        reminders.add(Reminder(o.optLong("id"), o.optString("name"), mode, time))
+                    }
+                }
+                return LoadOutcome(reminders, "plan", true, total, "")
+            } catch (e: Exception) {
+                Log.w("EventReminders", "Bad reminder plan", e)
+            }
+        }
+        return load(context)
+    }
+
+    /// 同步并回传诊断：读到几条提醒、下次闹钟排在何时、数据库是否读得到。
+    fun syncReport(context: Context, done: (Map<String, Any?>) -> Unit) {
+        worker.execute {
+            try {
+                val outcome = reconcile(context)
+                done(report(context, outcome))
+            } catch (e: Exception) {
+                Log.w("EventReminders", "Could not update alarms", e)
+                val out = HashMap<String, Any?>()
+                out["ok"] = false
+                out["error"] = e.javaClass.simpleName + ":" + (e.message ?: "")
+                out["count"] = 0
+                out["routines"] = 0
+                out["scheduled"] = 0L
+                out["now"] = System.currentTimeMillis()
+                done(out)
+            }
+        }
+    }
+
+    private fun report(context: Context, outcome: LoadOutcome): Map<String, Any?> {
+        val prefs = context.getSharedPreferences("event_reminder_delivery", Context.MODE_PRIVATE)
+        val out = HashMap<String, Any?>()
+        out["ok"] = outcome.error.isEmpty()
+        out["error"] = outcome.error
+        out["dbPath"] = outcome.dbPath
+        out["dbExists"] = outcome.dbExists
+        out["routines"] = outcome.routines
+        out["count"] = outcome.reminders.size
+        out["scheduled"] = prefs.getLong("scheduled", 0L)
+        out["now"] = System.currentTimeMillis()
+        out["exact"] = canScheduleExact(context)
+        out["battery"] = batteryIgnored(context)
+        return out
+    }
+
+    fun batteryIgnored(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        return try {
+            context.getSystemService(PowerManager::class.java)
+                .isIgnoringBatteryOptimizations(context.packageName)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private data class LoadOutcome(
+        val reminders: List<Reminder>,
+        val dbPath: String,
+        val dbExists: Boolean,
+        val routines: Int,
+        val error: String
+    )
+
+    private fun load(context: Context): LoadOutcome {
+        val candidates = listOf(
+            File(PathUtils.getDataDirectory(context), "daily_tracker.db"),
+            File(context.getDatabasePath("daily_tracker.db").path),
+            File(File(PathUtils.getDataDirectory(context)).parentFile, "databases/daily_tracker.db"),
+            File(context.filesDir, "daily_tracker.db")
+        )
+        for (f in candidates) {
+            if (f.isFile) return readDb(f.path)
+        }
+        return LoadOutcome(emptyList(), candidates.first().path, false, 0, "db-missing")
+    }
+
+    private fun readDb(path: String): LoadOutcome {
+        var db: SQLiteDatabase? = null
+        var lastError = ""
+        // 先用只读打开；个别 ROM 对 WAL 库的只读连接会失败，退回读写方式。
+        for (flags in intArrayOf(SQLiteDatabase.OPEN_READONLY, SQLiteDatabase.OPEN_READWRITE)) {
+            try {
+                db = SQLiteDatabase.openDatabase(path, null, flags)
+                break
+            } catch (e: Exception) {
+                lastError = e.javaClass.simpleName
+            }
+        }
+        val opened = db
+        if (opened == null) {
+            return LoadOutcome(emptyList(), path, true, 0, "open-failed:" + lastError)
+        }
+        try {
+            // An upgrade broadcast can run before Flutter migrates an older database.
+            val names = mutableSetOf<String>()
+            opened.rawQuery("PRAGMA table_info(routines)", null).use { columns ->
+                while (columns.moveToNext()) names.add(columns.getString(1))
+            }
+            if (!names.containsAll(listOf("reminder_mode", "reminder_time"))) {
+                return LoadOutcome(emptyList(), path, true, 0, "columns-missing")
+            }
+            var total = 0
+            opened.rawQuery("SELECT COUNT(*) FROM routines", null).use { c ->
+                if (c.moveToFirst()) total = c.getInt(0)
+            }
+            val reminders = mutableListOf<Reminder>()
+            opened.rawQuery(
+                "SELECT id, name, reminder_mode, reminder_time FROM routines WHERE enabled = 1", null
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val mode = cursor.getString(2) ?: ""
+                    val time = cursor.getLong(3)
+                    if ((mode == "daily" && time in 0L..1439L) || (mode == "once" && time > 0L)) {
+                        reminders.add(Reminder(cursor.getLong(0), cursor.getString(1) ?: "", mode, time))
+                    }
+                }
+            }
+            return LoadOutcome(reminders, path, true, total, "")
+        } catch (e: Exception) {
+            return LoadOutcome(emptyList(), path, true, 0, "query-failed:" + e.javaClass.simpleName)
+        } finally {
+            try {
+                opened.close()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun reconcile(context: Context): LoadOutcome {
+        val outcome = loadPlan(context)
+        val reminders = outcome.reminders
         val alarm = context.getSystemService(AlarmManager::class.java)
         val manager = context.getSystemService(NotificationManager::class.java)
         val prefs = context.getSharedPreferences("event_reminder_delivery", Context.MODE_PRIVATE)
@@ -352,22 +545,20 @@ object EventReminders {
         }
 
         val now = System.currentTimeMillis()
-        val scheduled = prefs.getLong("scheduled", Long.MAX_VALUE)
-        // 系统闹钟偶尔会提前几百毫秒唤起来；留 1.5 秒的提前量，别因为「还没到点」就空跑一趟。
+        // 到点窗口：允许系统提前 1.5 秒唤醒；错过的话（被系统冻结 / 刚开机）10 分钟内补发一次。
         val slack = 1500L
-        val from = scheduled - slack
+        val late = 10 * 60_000L
         val until = now + slack
+        val floor = now - late
         val edits = prefs.edit()
-        if (from <= now) {
-            for (reminder in reminders) {
-                val due = reminder.latest(until)
-                val tag = "event:${reminder.id}"
-                val key = "$tag:${reminder.mode}:${reminder.time}"
-                // Reopening the app or receiving BOOT_COMPLETED must not deliver the same slot twice.
-                if (due in from..until && prefs.getLong(key, 0) < due) {
-                    deliver(context, manager, reminder)
-                    edits.putLong(key, due)
-                }
+        for (reminder in reminders) {
+            val tag = "event:${reminder.id}"
+            val key = "$tag:${reminder.mode}:${reminder.time}"
+            val due = reminder.latest(until)
+            // Reopening the app or receiving BOOT_COMPLETED must not deliver the same slot twice.
+            if (due in floor..until && prefs.getLong(key, 0) < due) {
+                deliver(context, manager, reminder)
+                edits.putLong(key, due)
             }
         }
         val next = reminders.mapNotNull { it.next(now) }.minOrNull()
@@ -383,6 +574,7 @@ object EventReminders {
             edits.putLong("scheduled", next)
         }
         edits.commit()
+        return outcome
     }
 
     private fun deliver(context: Context, manager: NotificationManager, reminder: Reminder) {
