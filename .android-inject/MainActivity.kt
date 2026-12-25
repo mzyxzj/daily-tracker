@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -47,13 +48,35 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyReminderWindow(intent)
         consumeIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        applyReminderWindow(intent)
         consumeIntent(intent)
+    }
+
+    /// 闹钟提醒从锁屏 / 息屏拉起时，要让屏幕亮起并直接显示提醒。
+    /// 普通打开 App 则恢复默认，避免之后一直盖在锁屏上。
+    private fun applyReminderWindow(intent: Intent?) {
+        val reminder = intent?.action == EventReminders.OPEN ||
+            intent?.action == EventReminders.STEP_OPEN
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(reminder)
+            setTurnScreenOn(reminder)
+        } else {
+            @Suppress("DEPRECATION")
+            if (reminder) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+            }
+        }
     }
 
     override fun onResume() {
@@ -173,8 +196,30 @@ class MainActivity : FlutterActivity() {
                         EventReminders.createChannel(this@MainActivity)
                         result.success(mapOf(
                             "notifications" to EventReminders.notificationsAllowed(this@MainActivity),
-                            "exact" to EventReminders.canScheduleExact(this@MainActivity)
+                            "exact" to EventReminders.canScheduleExact(this@MainActivity),
+                            "fullscreen" to EventReminders.canUseFullScreen(this@MainActivity)
                         ))
+                    }
+                    "startStepTimer" -> {
+                        val endAt = call.argument<Number>("endAt")?.toLong() ?: 0L
+                        val step = call.argument<String>("step") ?: ""
+                        val routine = call.argument<String>("routine") ?: ""
+                        result.success(EventReminders.startStepTimer(
+                            this@MainActivity, endAt, step, routine))
+                    }
+                    "cancelStepTimer" -> {
+                        EventReminders.cancelStepTimer(this@MainActivity)
+                        result.success(true)
+                    }
+                    "fullScreenSettings" -> {
+                        if (Build.VERSION.SDK_INT >= 34) {
+                            try {
+                                startActivity(Intent(
+                                    "android.settings.MANAGE_APP_USE_FULL_SCREEN_INTENT",
+                                    Uri.parse("package:$packageName")))
+                            } catch (_: Exception) {}
+                        }
+                        result.success(null)
                     }
                     "notificationSettings" -> {
                         openReminderNotificationSettings()

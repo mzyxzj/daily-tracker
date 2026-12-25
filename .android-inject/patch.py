@@ -177,6 +177,7 @@ def main():
         # ColorOS 拦「后台弹出界面」时，改为发通知提醒——没这个权限通知会被静默丢弃。
         "android.permission.POST_NOTIFICATIONS",
         "android.permission.SCHEDULE_EXACT_ALARM",
+        "android.permission.USE_FULL_SCREEN_INTENT",
         "android.permission.RECEIVE_BOOT_COMPLETED",
         # App 内检查更新后直接装新包（还要用户在系统里开「安装未知应用」）。
         "android.permission.REQUEST_INSTALL_PACKAGES",

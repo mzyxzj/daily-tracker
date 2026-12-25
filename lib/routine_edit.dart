@@ -503,8 +503,8 @@ class _RoutineEditPageState extends State<RoutineEditPage>
       ),
       Text(
         _reminderMode == 'once'
-            ? '到点通知一次。可从通知或事件列表打开执行。'
-            : '按手机上的本地时间提醒。',
+            ? '到点响铃并弹出提醒；锁屏、其他 App 里也会提醒。可从通知或事件列表打开执行。'
+            : '按手机本地时间响铃提醒；锁屏、其他 App 里也会弹出。',
         style: const TextStyle(color: _kSub, fontSize: 11),
       ),
       if (_reminderMode == 'once' && _reminderTime > 0 &&
@@ -523,6 +523,11 @@ class _RoutineEditPageState extends State<RoutineEditPage>
         TextButton(
           onPressed: () => _reminderSettings('exactSettings'),
           child: const Text('开启闹钟和提醒权限 · 未开启时可能延迟'),
+        ),
+      if (_reminderStatus?['fullscreen'] == false)
+        TextButton(
+          onPressed: () => _reminderSettings('fullScreenSettings'),
+          child: const Text('允许锁屏弹出提醒'),
         ),
     ],
   ]);
@@ -951,7 +956,7 @@ class _RoutineEditPageState extends State<RoutineEditPage>
               const Align(
                 alignment: Alignment.centerLeft,
                 child: Text(
-                  '填了秒数：执行到这一步会出现「开始计时」，到点震动提醒你（不会强制结束）。',
+                  '填了秒数：到这一步点「开始计时」，到点响铃震动；切到别的 App 或锁屏也会提醒（不会强制结束）。',
                   style: TextStyle(fontSize: 10, height: 1.4, color: _kSub),
                 ),
               ),
@@ -1257,7 +1262,7 @@ class _RoutineEditPageState extends State<RoutineEditPage>
                 const Align(
                   alignment: Alignment.centerLeft,
                   child: Text(
-                    '比如「玩 20 分钟」填 1200：回来时到点会震动提醒你（不会强制退出 App）。',
+                    '比如「玩 20 分钟」填 1200：到点系统响铃提醒，人在别的 App 或锁屏也能知道（不会强制退出 App）。',
                     style: TextStyle(fontSize: 10, height: 1.4, color: _kSub),
                   ),
                 ),

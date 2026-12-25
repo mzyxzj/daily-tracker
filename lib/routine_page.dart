@@ -18,6 +18,7 @@ import 'app_update.dart';
 import 'battery.dart';
 import 'event_domain.dart';
 import 'event_icons.dart';
+import 'event_reminders.dart';
 import 'module_pick.dart';
 import 'nav_intent.dart';
 import 'overlay_bubble.dart';
@@ -1164,6 +1165,7 @@ class _RoutineRunPageState extends State<RoutineRunPage>
     bool askAi = false,
     String askContext = '',
   }) async {
+    _stopTimer();
     final id = _runId;
     if (id != null) {
       await RoutineDb.finishRun(widget.db, id,
@@ -1292,6 +1294,8 @@ class _RoutineRunPageState extends State<RoutineRunPage>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _timerTick?.cancel();
+    // 离开执行页就不再替这一步计时（切到后台不会 dispose，系统闹钟照常留着）。
+    unawaited(EventReminders.cancelStepTimer());
     // V6.17：没点过任何按钮就离开（按返回、切出去查东西、被系统收掉、
     // 离开半小时自动回首页）——记录要补上，但**不能算中断**。
     // 只有人点了「这次不做了」才是中断；这里一律记「未结算」，
@@ -1438,9 +1442,9 @@ class _RoutineRunPageState extends State<RoutineRunPage>
 
   // ---- 步骤计时提醒 ----
   //
-  // 步骤设了秒数，执行到这一步会出现「开始计时」。到点：震动 + 提示条，
+  // 步骤设了秒数，执行到这一步会出现「开始计时」。到点：震动 + 系统响铃通知，
   // 不强制结束、不翻页——它只负责喊一声，什么时候停由人决定。
-  // 打开别的 App 时计时照样按真实时间走；回到本 App 会立刻补判。
+  // 人在前台时用页内提示；切到别的 App / 锁屏时交给系统闹钟，回来再撤掉并补判。
 
   String _clock(int totalSecs) {
     final int s = totalSecs < 0 ? 0 : totalSecs;
@@ -1451,12 +1455,60 @@ class _RoutineRunPageState extends State<RoutineRunPage>
 
   void _startTimer(RoutineStep s) {
     _timerTick?.cancel();
+    // 重新计时：先撤掉上一轮可能还挂着的系统闹钟 / 通知。
+    unawaited(EventReminders.cancelStepTimer());
+    unawaited(_warnTimerPermissions());
     setState(() {
       _timerStep = _idx;
       _timerEnd = DateTime.now().add(Duration(seconds: s.secs));
       _timerRung = false;
     });
     _startTickLoop();
+  }
+
+  /// 开始计时先看三项系统权限：通知、精确闹钟、锁屏弹出。
+  /// 缺哪一项只提醒一条（带「去开启」），不挡计时。
+  Future<void> _warnTimerPermissions() async {
+    final status = await EventReminders.status();
+    if (!mounted || status == null) return;
+    String? msg;
+    String? method;
+    if (status['notifications'] == false) {
+      msg = '通知没开：切到别的 App 或锁屏后，计时到点可能收不到提醒';
+      method = 'notificationSettings';
+    } else if (status['exact'] == false) {
+      msg = '闹钟和提醒权限没开：后台响铃可能延迟';
+      method = 'exactSettings';
+    } else if (status['fullscreen'] == false) {
+      msg = '锁屏弹出权限没开：锁屏时可能只响铃、不自动弹出';
+      method = 'fullScreenSettings';
+    }
+    if (msg == null || method == null) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(SnackBar(
+      content: Text(msg, style: const TextStyle(fontSize: 12.5)),
+      backgroundColor: const Color(0xFF92400E),
+      duration: const Duration(seconds: 7),
+      action: SnackBarAction(
+        label: '去开启',
+        textColor: _kAmber,
+        onPressed: () => unawaited(EventReminders.openSettings(method!)),
+      ),
+    ));
+  }
+
+  /// 计时在后台：把到点时间交给系统闹钟（锁屏 / 别的软件也响）。
+  void _armSystemTimer() {
+    final end = _timerEnd;
+    if (end == null || _timerRung || !end.isAfter(DateTime.now())) return;
+    final int at = _steps.isEmpty ? 0 : _timerStep.clamp(0, _steps.length - 1);
+    final String text = _steps.isEmpty ? '' : _steps[at].text;
+    unawaited(EventReminders.startStepTimer(
+      endAt: end,
+      routine: widget.routine.name,
+      step: text,
+    ));
   }
 
   void _startTickLoop() {
@@ -1495,6 +1547,7 @@ class _RoutineRunPageState extends State<RoutineRunPage>
     _timerTick?.cancel();
     _timerTick = null;
     if (_timerEnd == null && _timerStep < 0) return;
+    unawaited(EventReminders.cancelStepTimer());
     setState(() {
       _timerEnd = null;
       _timerStep = -1;
@@ -1504,9 +1557,15 @@ class _RoutineRunPageState extends State<RoutineRunPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    // 人可能正在别的 App 里（「打开一个 App」那一步）：回来时按真实时间补判。
+    // 人可能正在别的 App 里（「打开一个 App」那一步）或锁屏：
+    // 退到后台时把到点交给系统闹钟，回来时撤掉并补判一次。
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      _armSystemTimer();
+      return;
+    }
     if (state != AppLifecycleState.resumed) return;
     if (_timerEnd == null) return;
+    unawaited(EventReminders.cancelStepTimer());
     if (!_timerRung && !DateTime.now().isBefore(_timerEnd!)) {
       _ringTimer();
     } else if (_timerTick == null && !_timerRung) {
@@ -1882,7 +1941,7 @@ class _RoutineRunPageState extends State<RoutineRunPage>
         const SizedBox(width: 6),
         Expanded(
           child: Text(
-            rung ? '该停了，或者再来一遍' : '到点会震一下提醒你',
+            rung ? '该停了，或者再来一遍' : '到点响铃提醒你（切出去也会）',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(fontSize: 10.5, color: _kSub),
