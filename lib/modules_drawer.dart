@@ -1,8 +1,8 @@
-// 九个模块，收进一个抽屉里。
+// 十个模块，收进一个抽屉里。
 //
 // 底部那排 tab 去掉了：主页面只回答一件事——「现在干什么」。其余的
-// 常规执行、聚焦执行、查找、家庭、帝国、规划、文化、医疗不是并排的功能，
-// 是这件事需要时的去处。并排摆着，人就会在九个入口之间来回看，决策压力回来了。
+// 常规执行、聚焦执行、查找、家庭、帝国、规划、反思、文化、医疗不是并排的功能，
+// 是这件事需要时的去处。并排摆着，人就会在十个入口之间来回看，决策压力回来了。
 //
 // 抽屉从左、右边缘都能划出来（同一个内容挂两边）：右手持机的人拇指在右边，
 // 左手持机的人在左边，不该让人先记「往哪边划」。
@@ -38,6 +38,7 @@ const List<ModuleEntry> kModules = [
   ModuleEntry(NavIntent.kFamily, Icons.home_outlined, '家庭', '人和他们的模块'),
   ModuleEntry(NavIntent.kEmpire, Icons.account_balance_outlined, '帝国', '繁荣度怎么长'),
   ModuleEntry(NavIntent.kPlan, Icons.account_tree_outlined, '规划', '科技树与目标'),
+  ModuleEntry(NavIntent.kReflect, Icons.psychology_outlined, '反思', '问一句 / 今日复盘 / 实验'),
   ModuleEntry(NavIntent.kCulture, Icons.event_note_outlined, '文化', '素材库 · 事件管理'),
   ModuleEntry(NavIntent.kMedical, Icons.medical_services_outlined, '医疗', '治疗 · 急救 · 预防'),
 ];

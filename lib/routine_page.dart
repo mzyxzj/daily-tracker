@@ -41,6 +41,72 @@ String _todayKey([DateTime? at]) {
   return '${n.year}-${n.month.toString().padLeft(2, '0')}-${n.day.toString().padLeft(2, '0')}';
 }
 
+/// 「学习」事件今天要用的那条素材：没看完的、收藏的、没怎么打开过的优先。
+Future<Map<String, dynamic>?> _pickMaterial(Database db) async {
+  try {
+    final rows = await db.rawQuery('''
+      SELECT i.* FROM culture_items i
+      JOIN culture_libraries l ON l.id = i.lib_id
+      WHERE COALESCE(i.state, 0) <> 2 AND COALESCE(l.hidden, 0) = 0
+      ORDER BY COALESCE(i.fav, 0) DESC, COALESCE(i.open_count, 0) ASC, i.id DESC
+      LIMIT 1
+    ''');
+    if (rows.isEmpty) return null;
+    return Map<String, dynamic>.from(rows.first);
+  } catch (_) {
+    return null;
+  }
+}
+
+/// 通知和事件列表共用正式执行页。
+Future<void> openScheduledEvent(BuildContext context, Database db, int id,
+    {bool fromNotification = false}) async {
+  final routines = await RoutineDb.load(db);
+  final matches = routines.where((r) =>
+      r.id == id && r.enabled && r.reminderMode.isNotEmpty);
+  if (matches.isEmpty || !context.mounted) return;
+  final routine = matches.first;
+  final version = (await RoutineDb.loadVersions(db, [routine]))[id];
+  if (version == null || !context.mounted) return;
+
+  if (fromNotification) {
+    // 通知被点开就算一次真实曝光；30 分钟内重复打开只记一次。
+    await RoutineDb.recordShown(db, id, now: DateTime.now());
+  }
+  final start = await showDialog<bool>(
+    context: context,
+    builder: (dialog) => AlertDialog(
+      title: Text(routine.name),
+      content: Text(routine.endCondition),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('先不开始')),
+        FilledButton(
+          onPressed: () => Navigator.pop(dialog, true),
+          child: const Text('开始执行'),
+        ),
+      ],
+    ),
+  );
+  if (start != true || !context.mounted) return;
+  final tier = await RoutineDb.energy(db, DateTime.now());
+  final material = routine.material == 'culture' ? await _pickMaterial(db) : null;
+  if (!context.mounted) return;
+  final source = fromNotification ? 'reminder' : 'choose';
+  final done = await Navigator.of(context, rootNavigator: true).push<bool>(
+    MaterialPageRoute(
+      builder: (_) => RoutineRunPage(
+        db: db, routine: routine, version: version, material: material,
+        tier: tier, source: source,
+      ),
+    ),
+  );
+  if (done == true) {
+    await RoutineDb.recordFeedback(db, id, kFbDone, energy: tier,
+        now: DateTime.now(), via: source);
+    await RoutineDb.recordMedicalDone(db, routine, battery: tier);
+  }
+}
+
 class RoutineHomePage extends StatefulWidget {
   final Database db;
   final VoidCallback? onOpenShelf; // 素材库
@@ -173,23 +239,6 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
       });
     } catch (_) {
       if (mounted) setState(() => _loading = false);
-    }
-  }
-
-  /// 「学习」事件今天要用的那条素材：没看完的、收藏的、没怎么打开过的优先。
-  Future<Map<String, dynamic>?> _pickMaterial(Database db) async {
-    try {
-      final rows = await db.rawQuery('''
-        SELECT i.* FROM culture_items i
-        JOIN culture_libraries l ON l.id = i.lib_id
-        WHERE COALESCE(i.state, 0) <> 2 AND COALESCE(l.hidden, 0) = 0
-        ORDER BY COALESCE(i.fav, 0) DESC, COALESCE(i.open_count, 0) ASC, i.id DESC
-        LIMIT 1
-      ''');
-      if (rows.isEmpty) return null;
-      return Map<String, dynamic>.from(rows.first);
-    } catch (_) {
-      return null;
     }
   }
 

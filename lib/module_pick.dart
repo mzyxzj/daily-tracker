@@ -34,6 +34,7 @@ const List<_Mod> _mods = [
   _Mod(NavIntent.kPlan, '规划', '▤', '就到首页'),
   _Mod(NavIntent.kCulture, '文化', '▣', '素材库 / 事件管理'),
   _Mod(NavIntent.kMedical, '医疗', '✚', '急救 / 治疗 / 预防'),
+  _Mod(NavIntent.kReflect, '反思', '↺', '问一句 / 今日复盘 / 实验'),
 ];
 
 _Mod? _modOf(String tab) {
@@ -62,6 +63,12 @@ const Map<String, String> _medicalTabs = {
 const Map<String, String> _cultureParts = {
   'shelf': '素材库',
   'routines': '事件管理',
+};
+
+const Map<String, String> _reflectParts = {
+  'ask': '问一句',
+  'review': '今日复盘',
+  'experiments': '实验',
 };
 
 /// `today:focus` → 「今日 · 焦点」。给工具卡、步骤副标题用。
@@ -96,6 +103,7 @@ String describeGo(String go) {
   if (a.isEmpty) return name;
   if (it.tab == NavIntent.kMedical) return '$name · ${_medicalTabs[a] ?? a}';
   if (it.tab == NavIntent.kCulture) return '$name · ${_cultureParts[a] ?? a}';
+  if (it.tab == NavIntent.kReflect) return '$name · ${_reflectParts[a] ?? a}';
   if (it.tab == NavIntent.kSearch) return '$name · $a';
   return name;
 }
@@ -174,7 +182,9 @@ class _PickSheetState extends State<_PickSheet> {
         }
       } catch (_) {}
     } else if (m.tab == NavIntent.kCulture) {
-      items.addAll(_cultureParts.entries.map((e) => MapEntry(e.key, e.value)));
+      items.addAll(_cultureParts.entries);
+    } else if (m.tab == NavIntent.kReflect) {
+      items.addAll(_reflectParts.entries);
     }
     if (!mounted) return;
     setState(() {

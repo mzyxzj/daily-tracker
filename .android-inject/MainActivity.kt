@@ -1,5 +1,6 @@
 package __PKG__
 
+import android.app.NotificationManager
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -41,6 +42,8 @@ class MainActivity : FlutterActivity() {
     private var toolChannel: MethodChannel? = null
     /// 冷启动时 Flutter 还没起来，先把「要改哪条工具」记着。
     private var pendingToolId: Int = 0
+    private var reminderChannel: MethodChannel? = null
+    private var pendingReminderId: Long = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -74,6 +77,15 @@ class MainActivity : FlutterActivity() {
 
     private fun consumeIntent(intent: Intent?) {
         if (intent == null) return
+        if (intent.action == EventReminders.OPEN) {
+            val id = intent.getLongExtra(EventReminders.EVENT_ID, 0)
+            intent.removeExtra(EventReminders.EVENT_ID)
+            if (id > 0) {
+                pendingReminderId = id
+                reminderChannel?.invokeMethod("opened", null)
+            }
+            return
+        }
         // 工具箱小窗里长按「改这一条」：先看这条，别让它被当成分享文本。
         val toolId = intent.getIntExtra(EXTRA_TOOL_ID, 0)
         if (toolId > 0) {
@@ -145,6 +157,41 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+
+        reminderChannel = MethodChannel(messenger, "daily_tracker/reminders").apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "sync" -> EventReminders.sync(applicationContext) { ok ->
+                        runOnUiThread { result.success(ok) }
+                    }
+                    "takeOpened" -> {
+                        val id = pendingReminderId
+                        pendingReminderId = 0
+                        result.success(id)
+                    }
+                    "status" -> {
+                        EventReminders.createChannel(this@MainActivity)
+                        result.success(mapOf(
+                            "notifications" to EventReminders.notificationsAllowed(this@MainActivity),
+                            "exact" to EventReminders.canScheduleExact(this@MainActivity)
+                        ))
+                    }
+                    "notificationSettings" -> {
+                        openReminderNotificationSettings()
+                        result.success(null)
+                    }
+                    "exactSettings" -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                            !EventReminders.canScheduleExact(this@MainActivity)) {
+                            startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                Uri.parse("package:$packageName")))
+                        }
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
 
         toolChannel = MethodChannel(messenger, "daily_tracker/quick")
         toolChannel?.setMethodCallHandler { call, result ->
@@ -399,6 +446,31 @@ class MainActivity : FlutterActivity() {
         } catch (e: Exception) {
             false
         }
+    }
+
+    private fun openReminderNotificationSettings() {
+        EventReminders.createChannel(this)
+        val permission = android.Manifest.permission.POST_NOTIFICATIONS
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
+            val prefs = getSharedPreferences("event_reminder_permissions", Context.MODE_PRIVATE)
+            if (!prefs.getBoolean("notificationRequested", false) ||
+                shouldShowRequestPermissionRationale(permission)) {
+                prefs.edit().putBoolean("notificationRequested", true).apply()
+                if (requestNotifyPermission()) return
+            }
+        }
+        val settings = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (getSystemService(NotificationManager::class.java).areNotificationsEnabled()) {
+                Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_CHANNEL_ID, EventReminders.CHANNEL)
+            } else {
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            }.putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+        } else {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+        }
+        startActivity(settings)
     }
 
     private fun openOverlaySettings(): Boolean {

@@ -16,6 +16,7 @@ import 'package:sqflite/sqflite.dart';
 import 'battery.dart';
 import 'event_domain.dart';
 import 'event_icons.dart';
+import 'event_reminders.dart';
 import 'routine_tool.dart';
 
 /// 事件类型。用「耗电 / 回电」而不是「学习 / 娱乐」，
@@ -218,6 +219,11 @@ class RoutineDef {
   /// 空 = 没挂目标，复盘里算「规划外」。
   final String planGoal;
 
+  /// '' = 不提醒，daily = 每天本地时间，once = 指定时间只响一次。
+  final String reminderMode;
+  /// daily 存自午夜起的分钟数，once 存 Unix 毫秒。
+  final int reminderTime;
+
   const RoutineDef({
     required this.id,
     required this.name,
@@ -242,6 +248,8 @@ class RoutineDef {
     this.enabled = true,
     this.quickSteps = const [],
     this.planGoal = '',
+    this.reminderMode = '',
+    this.reminderTime = 0,
   });
 
   /// 复制一份、改几个字段。列表里就地改开关时用它，比手写 20 个参数稳。
@@ -276,6 +284,8 @@ class RoutineDef {
         enabled: enabled ?? this.enabled,
         quickSteps: quickSteps,
         planGoal: planGoal ?? this.planGoal,
+        reminderMode: reminderMode,
+        reminderTime: reminderTime,
       );
 
   RoutineKind get k => kindOf(kind);
@@ -639,7 +649,7 @@ RoutinePick? pickRoutine({
   final reasons = <int, String>{};
 
   for (final r in all) {
-    if (!r.enabled) continue;
+    if (!r.enabled || r.reminderMode == 'once') continue;
     if (!r.inWindow(now)) continue;
     if (energy < r.minEnergy) continue;
     final used =
@@ -871,6 +881,7 @@ class RoutineDb {
     await _ensureColumn(db, 'routine_runs', 'end_state', "TEXT DEFAULT ''");
     // v33：事件挂到规划目标（V6.20）。空 = 没挂，复盘算「规划外」。
     await _ensureColumn(db, 'routines', 'plan_goal', "TEXT DEFAULT ''");
+    await ensureReminderColumns(db);
     await _backfillDomain(db);
     try {
       await migrateMedicalTreats(db);
@@ -1140,6 +1151,11 @@ class RoutineDb {
     );
   }
 
+  static Future<void> ensureReminderColumns(Database db) async {
+    await _ensureColumn(db, 'routines', 'reminder_mode', "TEXT NOT NULL DEFAULT ''");
+    await _ensureColumn(db, 'routines', 'reminder_time', 'INTEGER NOT NULL DEFAULT 0');
+  }
+
   static Future<List<RoutineDef>> load(Database db) async {
     final rows = await db.query('routines', orderBy: 'sort_order ASC, id ASC');
     return rows
@@ -1167,6 +1183,8 @@ class RoutineDb {
               enabled: (r['enabled'] as num?)?.toInt() != 0,
               quickSteps: _parseSteps('${r['quick_json'] ?? ''}'),
               planGoal: '${r['plan_goal'] ?? ''}',
+              reminderMode: '${r['reminder_mode'] ?? ''}',
+              reminderTime: (r['reminder_time'] as num?)?.toInt() ?? 0,
             ))
         .toList();
   }
@@ -1272,103 +1290,110 @@ class RoutineDb {
     final stepsJson = jsonEncode(steps.map((e) => e.toJson()).toList());
     final quickJson = jsonEncode(quickSteps.map((e) => e.toJson()).toList());
 
-    var id = def.id;
-    var version = def.activeVersion;
-    if (id <= 0) {
-      final maxRow = await db
-          .rawQuery('SELECT COALESCE(MAX(sort_order), 0) m FROM routines');
-      final sort =
-          ((maxRow.isEmpty ? 0 : maxRow.first['m']) as num?)?.toInt() ?? 0;
-      id = await db.insert('routines', {
-        'name': def.name,
-        'kind': def.kind,
-        'icon': def.icon,
-        'window_start': def.windowStart,
-        'window_end': def.windowEnd,
-        'weekdays': def.weekdays,
-        'end_condition': def.endCondition,
-        'min_energy': def.minEnergy,
-        'quota_per_day': def.quotaPerDay,
-        'mode': def.mode,
-        'open_package': def.openPackage,
-        'open_app_name': def.openAppName,
-        'open_url': def.openUrl,
-        'material': def.material,
-        'domain': def.domain,
-        'gain': def.gain,
-        'minutes': def.minutes,
-        'windows_json': _encodeWindows(def),
-        'sort_order': sort + 1,
-        'active_version': 1,
-        'enabled': def.enabled ? 1 : 0,
-        'quick_json': quickJson,
-        'plan_goal': def.planGoal,
-        'created_at': now,
-      });
-      version = 1;
-      await db.insert('routine_versions', {
-        'routine_id': id,
-        'version': 1,
-        'steps_json': stepsJson,
-        'source': 'manual',
-        'note': note.isEmpty ? '第一版' : note,
-        'created_at': now,
-      });
-    } else {
-      final cur = await db.query('routine_versions',
-          where: 'routine_id = ? AND version = ?',
-          whereArgs: [id, version],
-          limit: 1);
-      final oldJson = cur.isEmpty ? '' : '${cur.first['steps_json'] ?? ''}';
-      final row = await db.query('routines',
-          columns: ['quick_json'], where: 'id = ?', whereArgs: [id], limit: 1);
-      final oldQuick = row.isEmpty ? '' : '${row.first['quick_json'] ?? ''}';
-      if (oldJson != stepsJson || oldQuick != quickJson) {
-        version = version + 1;
-        await db.insert('routine_versions', {
-          'routine_id': id,
-          'version': version,
-          'steps_json': stepsJson,
-          'source': 'manual',
-          'note': note.isEmpty ? '手动改了一版' : note,
+    return db.transaction((txn) async {
+      var id = def.id;
+      var version = def.activeVersion;
+      if (id <= 0) {
+        final maxRow = await txn
+            .rawQuery('SELECT COALESCE(MAX(sort_order), 0) m FROM routines');
+        final sort =
+            ((maxRow.isEmpty ? 0 : maxRow.first['m']) as num?)?.toInt() ?? 0;
+        id = await txn.insert('routines', {
+          'name': def.name,
+          'kind': def.kind,
+          'icon': def.icon,
+          'window_start': def.windowStart,
+          'window_end': def.windowEnd,
+          'weekdays': def.weekdays,
+          'end_condition': def.endCondition,
+          'min_energy': def.minEnergy,
+          'quota_per_day': def.quotaPerDay,
+          'mode': def.mode,
+          'open_package': def.openPackage,
+          'open_app_name': def.openAppName,
+          'open_url': def.openUrl,
+          'material': def.material,
+          'domain': def.domain,
+          'gain': def.gain,
+          'minutes': def.minutes,
+          'windows_json': _encodeWindows(def),
+          'sort_order': sort + 1,
+          'active_version': 1,
+          'enabled': def.enabled ? 1 : 0,
+          'quick_json': quickJson,
+          'plan_goal': def.planGoal,
+          'reminder_mode': def.reminderMode,
+          'reminder_time': def.reminderTime,
           'created_at': now,
         });
+        version = 1;
+        await txn.insert('routine_versions', {
+          'routine_id': id,
+          'version': 1,
+          'steps_json': stepsJson,
+          'source': 'manual',
+          'note': note.isEmpty ? '第一版' : note,
+          'created_at': now,
+        });
+      } else {
+        final cur = await txn.query('routine_versions',
+            where: 'routine_id = ? AND version = ?',
+            whereArgs: [id, version],
+            limit: 1);
+        final oldJson = cur.isEmpty ? '' : '${cur.first['steps_json'] ?? ''}';
+        final row = await txn.query('routines',
+            columns: ['quick_json'], where: 'id = ?', whereArgs: [id], limit: 1);
+        final oldQuick = row.isEmpty ? '' : '${row.first['quick_json'] ?? ''}';
+        if (oldJson != stepsJson || oldQuick != quickJson) {
+          version = version + 1;
+          await txn.insert('routine_versions', {
+            'routine_id': id,
+            'version': version,
+            'steps_json': stepsJson,
+            'source': 'manual',
+            'note': note.isEmpty ? '手动改了一版' : note,
+            'created_at': now,
+          });
+        }
+        await txn.update(
+            'routines',
+            {
+              'name': def.name,
+              'kind': def.kind,
+              'icon': def.icon,
+              'window_start': def.windowStart,
+              'window_end': def.windowEnd,
+              'weekdays': def.weekdays,
+              'end_condition': def.endCondition,
+              'min_energy': def.minEnergy,
+              'quota_per_day': def.quotaPerDay,
+              'mode': def.mode,
+              'open_package': def.openPackage,
+              'open_app_name': def.openAppName,
+              'open_url': def.openUrl,
+              'material': def.material,
+              'domain': def.domain,
+              'gain': def.gain,
+              'minutes': def.minutes,
+              'windows_json': _encodeWindows(def),
+              'active_version': version,
+              'enabled': def.enabled ? 1 : 0,
+              'quick_json': quickJson,
+              'plan_goal': def.planGoal,
+              'reminder_mode': def.reminderMode,
+              'reminder_time': def.reminderTime,
+            },
+            where: 'id = ?',
+            whereArgs: [id]);
       }
-      await db.update(
-          'routines',
-          {
-            'name': def.name,
-            'kind': def.kind,
-            'icon': def.icon,
-            'window_start': def.windowStart,
-            'window_end': def.windowEnd,
-            'weekdays': def.weekdays,
-            'end_condition': def.endCondition,
-            'min_energy': def.minEnergy,
-            'quota_per_day': def.quotaPerDay,
-            'mode': def.mode,
-            'open_package': def.openPackage,
-            'open_app_name': def.openAppName,
-            'open_url': def.openUrl,
-            'material': def.material,
-            'domain': def.domain,
-            'gain': def.gain,
-            'minutes': def.minutes,
-            'windows_json': _encodeWindows(def),
-            'active_version': version,
-            'enabled': def.enabled ? 1 : 0,
-            'quick_json': quickJson,
-            'plan_goal': def.planGoal,
-          },
-          where: 'id = ?',
-          whereArgs: [id]);
-    }
-    return RoutineSaveResult(id: id, version: version);
+      return RoutineSaveResult(id: id, version: version);
+    });
   }
 
   static Future<void> setEnabled(Database db, int id, bool on) async {
     await db.update('routines', {'enabled': on ? 1 : 0},
         where: 'id = ?', whereArgs: [id]);
+    await EventReminders.sync();
   }
 
   /// 医疗类事件做完了，往医疗流水补一条。
@@ -1408,6 +1433,7 @@ class RoutineDb {
         .delete('routine_versions', where: 'routine_id = ?', whereArgs: [id]);
     await db.delete('routine_runs', where: 'routine_id = ?', whereArgs: [id]);
     await db.delete('routines', where: 'id = ?', whereArgs: [id]);
+    await EventReminders.sync();
   }
 
   /// 一件事件的所有版本，新的在前。给「版本记录」用。

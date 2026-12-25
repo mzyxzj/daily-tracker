@@ -29,6 +29,7 @@ class NavIntent {
   static const String kPlan = 'plan';
   static const String kCulture = 'culture';
   static const String kMedical = 'medical';
+  static const String kReflect = 'reflect';
 
   static const List<String> tabs = [
     kNow, kRoutine, kFocusExec, kSearch, kFamily, kEmpire, kPlan, kCulture,
@@ -57,6 +58,8 @@ class NavIntent {
         return '文化';
       case kMedical:
         return '医疗';
+      case kReflect:
+        return '反思';
     }
     return tab;
   }

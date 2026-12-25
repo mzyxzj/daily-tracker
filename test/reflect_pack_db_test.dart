@@ -777,4 +777,22 @@ void main() {
     expect(t, contains('规划外（没挂目标）：听音乐（共 1 件）'));
     await db.close();
   });
+
+  test('V6.24.1 到点提醒完成：来源显示「到点提醒」而不是「来源不详」', () async {
+    final db = await _memDb();
+    const date = '2026-12-23';
+    final a = await db.insert('routines', {
+      'name': '接水喝',
+      'created_at': '2026-12-01T00:00:00.000',
+    });
+    await BatteryDb.set(db, 1, source: 'home', at: DateTime(2026, 12, 23, 9, 50));
+    await RoutineDb.recordFeedback(db, a, kFbDone,
+        energy: 1, now: DateTime(2026, 12, 23, 10, 0), via: 'reminder');
+
+    final pack =
+        await buildReviewPack(db, date: date, now: DateTime(2026, 12, 23, 16));
+    expect(pack.text, contains('接水喝｜完 1（到点提醒 1）'));
+    expect(pack.text, isNot(contains('来源不详')));
+    await db.close();
+  });
 }

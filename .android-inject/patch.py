@@ -52,7 +52,7 @@ def main():
 
     for name in ("MainActivity.kt", "ClipWatchService.kt",
                  "ClipPromptActivity.kt", "ApkProvider.kt",
-                 "OverlayBubble.kt"):
+                 "OverlayBubble.kt", "EventReminderReceiver.kt"):
         body = read(os.path.join(HERE, name)).replace("__PKG__", pkg)
         write(os.path.join(pkg_dir, name), body)
         print("wrote " + name)
@@ -176,6 +176,8 @@ def main():
         "android.permission.VIBRATE",
         # ColorOS 拦「后台弹出界面」时，改为发通知提醒——没这个权限通知会被静默丢弃。
         "android.permission.POST_NOTIFICATIONS",
+        "android.permission.SCHEDULE_EXACT_ALARM",
+        "android.permission.RECEIVE_BOOT_COMPLETED",
         # App 内检查更新后直接装新包（还要用户在系统里开「安装未知应用」）。
         "android.permission.REQUEST_INSTALL_PACKAGES",
     ]
@@ -278,6 +280,23 @@ def main():
         changed = True
         print("added ACTION_SEND filter")
 
+    if 'android:name=".EventReminderReceiver"' not in mf:
+        receiver = """        <receiver
+            android:name=".EventReminderReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
+"""
+        idx = mf.index("</application>")
+        mf = mf[:idx].rstrip() + "\n" + receiver + "    " + mf[idx:]
+        changed = True
+
     if changed:
         write(manifest, mf)
     else:
@@ -285,7 +304,7 @@ def main():
 
     # 编译前自查：这几行缺一个就会在 build 时才炸。
     check = read(manifest)
-    for needle in (".ClipWatchService", "@xml/clip_service"):
+    for needle in (".ClipWatchService", "@xml/clip_service", ".EventReminderReceiver"):
         if needle not in check:
             fail("manifest 缺少 " + needle)
     if not os.path.exists(res_xml):

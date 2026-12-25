@@ -76,6 +76,9 @@ jobs:
       - name: Get dependencies
         run: flutter pub get
 
+      - name: Run tests
+        run: flutter test
+
       - name: Force all plugins and app to compileSdk 36
         run: |
           # 1. 修改 App 自身的 build.gradle / build.gradle.kts

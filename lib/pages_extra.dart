@@ -12,6 +12,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:sqflite/sqflite.dart';
 
 import 'main.dart';
+import 'event_reminders.dart';
 
 // ==================== 1. 查找与备份页面 (零尖括号防吞版) ====================
 class SearchPage extends StatefulWidget {
@@ -70,6 +71,7 @@ class _SearchPageState extends State<SearchPage> {
     'mindmaps',
     'ui_states',
     'focus_items',
+    'focus_dimensions',
   ];
 
   @override
@@ -290,6 +292,7 @@ class _SearchPageState extends State<SearchPage> {
       }
 
       final newDb = await AppDatabase.instance.database;
+      if (restoredOk) await EventReminders.sync();
       final recCnt = Sqflite.firstIntValue(await newDb.rawQuery('SELECT COUNT(*) FROM status_records')) ?? 0;
       final modCnt = Sqflite.firstIntValue(await newDb.rawQuery('SELECT COUNT(*) FROM modules')) ?? 0;
       final schedCnt = Sqflite.firstIntValue(await newDb.rawQuery('SELECT COUNT(*) FROM schedule_items')) ?? 0;

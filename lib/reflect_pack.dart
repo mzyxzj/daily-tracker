@@ -386,6 +386,8 @@ String _winnerLabel(String source) {
       return '拒绝后轮到的';
     case 'choose':
       return '自己挑的';
+    case 'reminder':
+      return '到点提醒';
     case 'quick':
       return '点 2 分钟版';
     default:
@@ -666,6 +668,8 @@ Future<ReflectPack> buildReviewPack(
             return '拒后轮到';
           case 'choose':
             return '自己挑';
+          case 'reminder':
+            return '到点提醒';
           case 'quick':
             return '点2分钟版';
           default:

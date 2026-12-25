@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:archive/archive_io.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import 'package:path/path.dart' as p;
@@ -23,6 +24,10 @@ import 'routine_tool.dart';
 import 'culture_techtree.dart';
 import 'medical_page.dart';
 import 'event_domain.dart';
+import 'event_reminders.dart';
+import 'routine_page.dart' show openScheduledEvent;
+import 'focus_board.dart';
+import 'focus_editor.dart';
 import 'modules_drawer.dart';
 import 'module_peek.dart';
 import 'module_pick.dart';
@@ -82,7 +87,7 @@ class AppDatabase {
     final dir = await getApplicationDocumentsDirectory();
     return openDatabase(
       p.join(dir.path, 'daily_tracker.db'),
-      version: 34,
+      version: 35,
       onCreate: (db, v) async {
         await db.execute('CREATE TABLE status_items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, type TEXT NOT NULL, allow_inherit INTEGER DEFAULT 1, sort_order INTEGER DEFAULT 0)');
         await db.execute('CREATE TABLE status_records (id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, date TEXT NOT NULL, value TEXT DEFAULT "", UNIQUE(item_id, date))');
@@ -103,6 +108,7 @@ class AppDatabase {
         await BatteryDb.ensureTables(db);
         await RoutineDb.seed(db);
         await ReflectDb.ensureTables(db);
+        await FocusBoardDb.migrate(db);
       },
       onUpgrade: (db, oldV, newV) async {
         if (oldV.compareTo(23) == -1) {
@@ -252,6 +258,10 @@ class AppDatabase {
           // 「顺延」，几条并发同时判断「不存在」就各插一条）。这里先按
           // (日期, 维度, 下一步) 去重，再加唯一索引，从库层面堵死重复。
           try { await dedupeFocusItems(db); } catch (_) {}
+        }
+        if (oldV < 35) {
+          await RoutineDb.ensureReminderColumns(db);
+          await FocusBoardDb.migrate(db);
         }
       },
     );
@@ -633,6 +643,10 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   }
 
   void _go(String tab) {
+    if (tab == NavIntent.kReflect) {
+      unawaited(_openReflectTarget(const NavIntent(NavIntent.kReflect)));
+      return;
+    }
     final i = NavIntent.tabs.indexOf(tab);
     if (i < 0) return;
     setState(() {
@@ -726,6 +740,12 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
         return CultureHubPage(db: db);
       case NavIntent.kMedical:
         return MedicalPage(db: db, initialTab: it.arg, intentTick: tick);
+      case NavIntent.kReflect:
+        return ReflectPage(db: db, initialTab: switch (it.arg) {
+          'ask' => 0,
+          'experiments' => 2,
+          _ => 1,
+        });
     }
     return const SizedBox.shrink();
   }
@@ -745,11 +765,46 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     _clip!.start();
     _wireNative();
     _wireQuick();
+    EventReminders.channel.setMethodCallHandler((call) async {
+      if (call.method == 'opened') _readOpenedReminder();
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(EventReminders.sync());
+      _readOpenedReminder();
+    });
     navIntent.addListener(_onNavIntent);
     // 执行页的「去」要用它推子页。各模块页在这个文件里，只能反过来挂。
     openModulePeek = _openPeek;
     // 全局手势层识别到滑动，调这里盖侧页（家庭/工具箱/聚焦执行）。
     openSidePage = _openSidePage;
+  }
+
+  bool _openingReminder = false;
+
+  Future<void> _readOpenedReminder() async {
+    if (!mounted || _openingReminder ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+    _openingReminder = true;
+    try {
+      while (mounted) {
+        final id = await EventReminders.channel.invokeMethod<int>('takeOpened') ?? 0;
+        if (id <= 0 || !mounted) break;
+        final Database db = await AppDatabase.instance.database;
+        if (!mounted) break;
+        await openScheduledEvent(context, db, id, fromNotification: true);
+      }
+    } on MissingPluginException {
+      // Desktop and widget tests have no Android reminder channel.
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('无法打开这条事件')),
+        );
+      }
+    } finally {
+      _openingReminder = false;
+    }
   }
 
   /// 工具箱小窗里长按「改这一条」：带着 id 回来，直接进那一条的编辑页。
@@ -795,6 +850,10 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     final it = navIntent.value;
     if (it == null || !mounted) return;
     navIntent.value = null;
+    if (it.tab == NavIntent.kReflect) {
+      unawaited(_openReflectTarget(it));
+      return;
+    }
     final i = NavIntent.tabs.indexOf(it.tab);
     if (i < 0) return;
     setState(() {
@@ -804,6 +863,14 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       if (it.tab == NavIntent.kEmpire) _empireTick++;
       if (it.tab == NavIntent.kCulture) _cultureTick++;
     });
+  }
+
+  Future<void> _openReflectTarget(NavIntent intent) async {
+    final Database db = await AppDatabase.instance.database;
+    if (!mounted) return;
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => _peekPage(intent, db, ++_peekTick),
+    ));
   }
 
   /// 两条路一起用：
@@ -840,6 +907,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   @override
   void dispose() {
     navIntent.removeListener(_onNavIntent);
+    EventReminders.channel.setMethodCallHandler(null);
     if (openModulePeek == _openPeek) openModulePeek = null;
     if (openSidePage == _openSidePage) openSidePage = null;
     sidePageOpen = false;
@@ -875,6 +943,8 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       }
       _clip?.start();
       _clip?.checkNow();
+      unawaited(EventReminders.sync());
+      _readOpenedReminder();
       // 从外部 App 回来了：球该收了，改由底部那条工具条接手。
       OverlayBubble.hide();
     } else if (state == AppLifecycleState.paused ||
@@ -1195,6 +1265,7 @@ class _TodayPageState extends State<TodayPage> {
   }
 
   Future _loadInner() async {
+    final date = _date;
     if (!_uiLoaded) await _restoreTodayUiState();
     final Database db = await AppDatabase.instance.database;
     final items = List.from(
@@ -1208,7 +1279,7 @@ class _TodayPageState extends State<TodayPage> {
       final id = it['id'] as int, type = it['type'] as String;
       final allowInherit = (it['allow_inherit'] as int? ?? 1) == 1;
 
-      final todayRecs = await db.query('status_records', where: 'item_id = ? AND date = ?', whereArgs: [id, _date]);
+      final todayRecs = await db.query('status_records', where: 'item_id = ? AND date = ?', whereArgs: [id, date]);
       if (todayRecs.isNotEmpty) {
         final r = todayRecs.first;
         final imgs = await db.query('status_images', where: 'record_id = ?', whereArgs: [r['id']], orderBy: 'sort_order ASC');
@@ -1223,7 +1294,7 @@ class _TodayPageState extends State<TodayPage> {
         final prev = await db.query(
           'status_records',
           where: 'item_id = ? AND date \x3c ? AND value != ""',
-          whereArgs: [id, _date],
+          whereArgs: [id, date],
           orderBy: 'date DESC',
           limit: 1,
         );
@@ -1245,54 +1316,19 @@ class _TodayPageState extends State<TodayPage> {
     for (final rawS in scheds) {
       final s = rawS as Map;
       final sid = s['id'] as int;
-      final r = await db.query('schedule_records', where: 'item_id = ? AND date = ?', whereArgs: [sid, _date]);
+      final r = await db.query('schedule_records', where: 'item_id = ? AND date = ?', whereArgs: [sid, date]);
       doneMap[sid] = r.isNotEmpty && (r.first['done'] as int) == 1;
     }
     // 未完成的战略聚焦顺延到今天：复制今日副本，历史原记录保留并标记已顺延，
     // 这样查看前一天仍能看到并修改，且不会每天重复复制。
-    if (_date == _today) {
-      final pending = await db.query('focus_items',
-          where: 'date < ? AND done = 0 AND rolled = 0', whereArgs: [_date],
-          orderBy: 'date ASC, sort_order ASC, id ASC');
-      for (final r in pending) {
-        final int id = r['id'] as int;
-        final String title = '${r['title'] ?? ''}';
-        final String step = '${r['next_step'] ?? ''}';
-        // 去重键改成「维度 + 下一步」：同一维度下可能有多个不同下一步，旧逻辑只看
-        // 标题会把它们误判成同一条而丢掉。同时插入用 ignore，配合唯一索引，
-        // 多路 _load 并发时最多只会落一条。
-        final same = await db.query('focus_items',
-            where: 'date = ? AND title = ? AND next_step = ?',
-            whereArgs: [_date, title, step]);
-        if (same.isEmpty) {
-          final cnt = await db.query('focus_items', where: 'date = ?', whereArgs: [_date]);
-          await db.insert(
-            'focus_items',
-            {
-              'date': _date,
-              'title': title,
-              'next_step': step,
-              'done_criteria': r['done_criteria'],
-              'multiplier': r['multiplier'],
-              'done': 0,
-              'note': '',
-              'rolled': 0,
-              'sort_order': cnt.length,
-              'created_at': DateTime.now().toIso8601String(),
-            },
-            conflictAlgorithm: ConflictAlgorithm.ignore,
-          );
-        }
-        // 处理完一条立刻标记，缩小并发窗口
-        await db.update('focus_items', {'rolled': 1},
-            where: 'id = ?', whereArgs: [id]);
-      }
+    if (date == _today) {
+      await FocusBoardDb.carryOver(db, date);
     }
-    final focusRows = List.from(await db.query('focus_items',
-        where: 'date = ?', whereArgs: [_date], orderBy: 'sort_order ASC, id ASC'));
-    final focusSignal = await AppDatabase.refreshFocusSignals(db, _date);
+    final focusRows = await FocusBoardDb.tasks(db, date);
+    final dimensions = await FocusBoardDb.catalog(db);
+    final focusSignal = await AppDatabase.refreshFocusSignals(db, date);
     return {'items': items, 'disp': disp, 'scheds': scheds, 'done': doneMap,
-            'focus': focusRows, 'signal': focusSignal};
+            'focus': focusRows, 'dimensions': dimensions, 'signal': focusSignal};
   }
 
   List _splitColumns(String raw) {
@@ -1747,10 +1783,11 @@ class _TodayPageState extends State<TodayPage> {
           final dataMap = snap.data as Map;
           final scheds = dataMap['scheds'] as List;
           final doneMap = dataMap['done'] as Map;
-          final focusRows = dataMap['focus'] as List;
+          final focusRows = dataMap['focus'] as List<FocusRow>;
+          final dimensions = dataMap['dimensions'] as List<FocusRow>;
           final focusSignal = dataMap['signal'] as Map;
           final focusDoneCount =
-              focusRows.where((f) => ((f as Map)['done'] as int?) == 1).length;
+              focusRows.where((f) => f['done'] == 1).length;
 
           for (final rawS in scheds) {
             final s = rawS as Map;
@@ -1766,7 +1803,7 @@ class _TodayPageState extends State<TodayPage> {
           if (isRoutine) {
             return _buildScheduleModule(scheds, doneMap, doneCount);
           }
-          return _buildFocusModule(focusRows, focusSignal, focusDoneCount);
+          return _buildFocusModule(focusRows, dimensions, focusSignal, focusDoneCount);
         },
       ),
     );
@@ -1812,64 +1849,149 @@ class _TodayPageState extends State<TodayPage> {
     );
   }
 
-  Widget _buildFocusModule(List focusRows, Map focusSignal, int focusDoneCount) {
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 24),
-      children: [
-        _buildMajorSectionCard(
-          showDragHandle: false,
-          accentColor: const Color(0xFFBE185D),
-          headerBgColor: const Color(0xFFFDF2F8),
-          icon: '🎯',
-          title: '今日聚焦 ($focusDoneCount/${focusRows.length})',
-          isFolded: false,
-          onToggleFold: () {},
-          actionLabel: '新聚焦',
-          onAction: () => _addOrEditFocusDialog(null),
-          child: _buildFocusBody(focusRows, focusSignal),
-        ),
-      ],
-    );
-  }
+  Color _dimensionColor(int id) =>
+      HSLColor.fromAHSL(1, (id * 137.508 + 192) % 360, .58, .36).toColor();
 
-  Widget _buildFocusBody(List rows, Map signal) {
-    final double dayMul = (signal['day'] as num?)?.toDouble() ?? 1.0;
-    final double totalMul = (signal['total'] as num?)?.toDouble() ?? 1.0;
-    final int doneCount = (signal['count'] as int?) ?? 0;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 8, 8, 10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+  Widget _buildFocusModule(List<FocusRow> rows, List<FocusRow> dimensions,
+      Map signal, int doneCount) {
+    final groups = <String, List<FocusRow>>{};
+    for (final row in rows) {
+      final name = FocusBoardDb.dimension(row['title']);
+      (groups[name] ??= []).add(row);
+    }
+    final entries = <FocusBoardEntry>[];
+    final byName = {for (final dim in dimensions) dim['name'] as String: dim['id'] as int};
+    final names = [...byName.keys.where(groups.containsKey),
+      ...groups.keys.where((name) => !byName.containsKey(name))];
+    for (final name in names) {
+      entries.add(FocusBoardEntry(name));
+      entries.addAll(groups[name]!.map((row) => FocusBoardEntry(name, row)));
+    }
+
+    final dayMul = (signal['day'] as num?)?.toDouble() ?? 1.0;
+    final totalMul = (signal['total'] as num?)?.toDouble() ?? 1.0;
+    return ReorderableListView(
+      key: ValueKey(_date),
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
+      buildDefaultDragHandles: false,
+      onReorder: (from, to) => _reorderFocus(entries, groups, from, to),
+      header: Column(
         children: [
+          Row(
+            children: [
+              Expanded(child: Text(
+                _date == _today ? '今日聚焦' : '当日聚焦',
+                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+              )),
+              TextButton.icon(
+                onPressed: () => _addOrEditFocusDialog(),
+                icon: const Icon(Icons.add, size: 18),
+                label: const Text('新聚焦'),
+              ),
+            ],
+          ),
           Container(
-            width: double.infinity,
-            margin: const EdgeInsets.only(bottom: 9),
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+            margin: const EdgeInsets.only(bottom: 12),
+            padding: const EdgeInsets.symmetric(vertical: 10),
             decoration: BoxDecoration(
               color: const Color(0xFFFCE7F3),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: const Color(0xFFF9A8D4), width: 1),
+              borderRadius: BorderRadius.circular(10),
             ),
-            child: Row(
-              children: [
-                _focusKv('今日', '×${dayMul.toStringAsFixed(3)}'),
-                _focusKv('累计', '×${totalMul.toStringAsFixed(3)}'),
-                _focusKv('已突破', '$doneCount/${rows.length}'),
-              ],
-            ),
+            child: Row(children: [
+              _focusKv('当日', '×${dayMul.toStringAsFixed(3)}'),
+              _focusKv('累计', '×${totalMul.toStringAsFixed(3)}'),
+              _focusKv('已突破', '$doneCount/${rows.length}'),
+            ]),
           ),
           if (rows.isEmpty)
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 18),
-              child: Center(
-                child: Text('暂无战略聚焦，点击右上角「+ 新聚焦」添加',
-                    style: TextStyle(color: Colors.grey, fontSize: 13)),
-              ),
+              child: Text('点击「新聚焦」添加第一条任务'),
             ),
-          ...rows.map((raw) => _buildFocusRow(raw as Map)),
         ],
       ),
+      children: [
+        for (var index = 0; index < entries.length; index++)
+          _focusEntry(entries[index], _dimensionColor(byName[entries[index].dimension] ?? 0),
+              index, groups[entries[index].dimension]!),
+      ],
     );
+  }
+
+  Widget _focusEntry(FocusBoardEntry entry, Color color, int index, List<FocusRow> group) {
+    final row = entry.task;
+    final handle = ReorderableDragStartListener(
+      enabled: !_sortingFocus && (row == null || group.length > 1),
+      index: index,
+      child: Tooltip(
+        message: row == null ? '拖动维度' : '拖动组内任务',
+        child: Padding(
+          padding: const EdgeInsets.all(8),
+          child: Icon(Icons.drag_indicator, color: color, size: 19),
+        ),
+      ),
+    );
+    if (row != null) {
+      return KeyedSubtree(
+        key: ValueKey(row['id']),
+        child: _buildFocusRow(row, color, group.length > 1 ? handle : null),
+      );
+    }
+    final done = group.where((task) => task['done'] == 1).length;
+    return Container(
+      key: ValueKey(entry.dimension),
+      margin: const EdgeInsets.only(top: 7, bottom: 6),
+      padding: const EdgeInsets.only(left: 11, right: 3),
+      decoration: BoxDecoration(
+        color: Color.alphaBlend(color.withOpacity(.11), Colors.white),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: color.withOpacity(.28)),
+      ),
+      child: Row(children: [
+        Icon(Icons.category_outlined, size: 17, color: color),
+        const SizedBox(width: 8),
+        Expanded(child: Text(entry.dimension,
+          style: TextStyle(color: color, fontSize: 14, fontWeight: FontWeight.w700))),
+        Text('$done/${group.length}', style: TextStyle(color: color, fontSize: 12)),
+        handle,
+      ]),
+    );
+  }
+
+  bool _sortingFocus = false;
+
+  Future<void> _reorderFocus(List<FocusBoardEntry> entries,
+      Map<String, List<FocusRow>> groups, int from, int to) async {
+    if (_sortingFocus) return;
+    if (to > from) to--;
+    if (to == from) return;
+    final source = entries[from];
+    final target = entries[to];
+    final date = _date;
+    setState(() => _sortingFocus = true);
+    try {
+      final Database db = await AppDatabase.instance.database;
+      if (source.task == null) {
+        if (source.dimension != target.dimension) {
+          await FocusBoardDb.moveDimension(db, source.dimension, target.dimension);
+        }
+      } else {
+        final group = groups[source.dimension]!;
+        final first = entries.indexWhere((e) => e.dimension == source.dimension) + 1;
+        final ids = group.map((row) => row['id'] as int).toList();
+        final id = ids.removeAt(from - first);
+        // A task dropped outside its group stays at the nearest edge of that group.
+        ids.insert((to - first).clamp(0, ids.length).toInt(), id);
+        await FocusBoardDb.sortTasks(db, date, ids);
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('排序未保存，请再试一次')));
+      }
+    } finally {
+      if (mounted) setState(() => _sortingFocus = false);
+    }
   }
 
   Widget _focusKv(String label, String value) {
@@ -1889,20 +2011,27 @@ class _TodayPageState extends State<TodayPage> {
     );
   }
 
-  Widget _buildFocusRow(Map f) {
+  Widget _buildFocusRow(FocusRow f, Color color, Widget? handle) {
     final bool done = ((f['done'] as int?) ?? 0) == 1;
     final double mul = (f['multiplier'] as num?)?.toDouble() ?? 1.0;
-    final String dim = '${f['title'] ?? ''}'.trim();
-    final String step = '${f['next_step'] ?? ''}'.trim();
-    final String primary = step.isEmpty ? (dim.isEmpty ? '未命名' : dim) : step;
-    final bool showDim = dim.isNotEmpty && dim != primary;
+    final primary = FocusBoardDb.taskName(f);
+    final predecessor = f['prerequisite_id'];
+    final previousDimension = f['predecessor_dimension'];
+    final previousTask = FocusBoardDb.taskName({
+      'title': previousDimension,
+      'next_step': f['predecessor_step'],
+    });
+    final previousStatus = f['predecessor_done'] == 1 ? '已突破' : '待完成';
+    final predecessorLabel = previousDimension == null
+        ? '已删除的任务'
+        : '${FocusBoardDb.dimension(previousDimension)} · $previousTask · $previousStatus';
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
       decoration: BoxDecoration(
-        color: done ? const Color(0xFFFDF2F8) : Colors.white,
+        color: Color.alphaBlend(color.withOpacity(done ? .08 : .025), Colors.white),
         borderRadius: BorderRadius.circular(10),
         border: Border.all(
-          color: done ? const Color(0xFFF9A8D4) : const Color(0xFFFBCFE8),
+          color: color.withOpacity(done ? .45 : .26),
           width: 1.1,
         ),
       ),
@@ -1919,7 +2048,7 @@ class _TodayPageState extends State<TodayPage> {
                   height: 32,
                   child: Checkbox(
                     value: done,
-                    activeColor: const Color(0xFFBE185D),
+                    activeColor: color,
                     materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     onChanged: (_) { _toggleFocusDone(f); },
                   ),
@@ -1931,10 +2060,10 @@ class _TodayPageState extends State<TodayPage> {
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Padding(
-                          padding: EdgeInsets.only(top: 2),
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
                           child: Icon(Icons.subdirectory_arrow_right,
-                              size: 13, color: Color(0xFFBE185D)),
+                              size: 13, color: color),
                         ),
                         const SizedBox(width: 4),
                         Expanded(
@@ -1944,7 +2073,7 @@ class _TodayPageState extends State<TodayPage> {
                               fontSize: 13.5,
                               height: 1.35,
                               fontWeight: FontWeight.bold,
-                              color: done ? const Color(0xFF9D174D) : const Color(0xFF0F172A),
+                              color: done ? color : const Color(0xFF0F172A),
                               decoration: done ? TextDecoration.lineThrough : null,
                             ),
                           ),
@@ -1958,15 +2087,15 @@ class _TodayPageState extends State<TodayPage> {
                     margin: const EdgeInsets.only(top: 4, left: 4),
                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     decoration: BoxDecoration(
-                      color: const Color(0xFFFBCFE8),
+                      color: color.withOpacity(.13),
                       borderRadius: BorderRadius.circular(5),
                     ),
-                    child: const Text('已突破',
+                    child: Text('已突破',
                         style: TextStyle(
-                            fontSize: 9.5, fontWeight: FontWeight.bold, color: Color(0xFF831843))),
+                            fontSize: 9.5, fontWeight: FontWeight.bold, color: color)),
                   ),
                 IconButton(
-                  icon: const Icon(Icons.edit_outlined, size: 16, color: Color(0xFFBE185D)),
+                  icon: Icon(Icons.edit_outlined, size: 16, color: color),
                   padding: EdgeInsets.zero,
                   visualDensity: VisualDensity.compact,
                   constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
@@ -1979,34 +2108,16 @@ class _TodayPageState extends State<TodayPage> {
                   constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
                   onPressed: () { _deleteFocus(f); },
                 ),
+                if (handle != null) handle,
               ],
             ),
-            if (showDim)
-              Padding(
-                padding: const EdgeInsets.only(left: 34, top: 4, bottom: 2),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFCE7F3),
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(Icons.category_outlined, size: 9, color: Color(0xFF9D174D)),
-                      const SizedBox(width: 3),
-                      Text(dim,
-                          style: const TextStyle(
-                              fontSize: 10, fontWeight: FontWeight.w600, color: Color(0xFF9D174D))),
-                    ],
-                  ),
-                ),
-              ),
+            if (predecessor != null)
+              _focusField('前置任务', predecessorLabel, Icons.account_tree_outlined),
             _focusField('完成标准', '${f['done_criteria'] ?? ''}', Icons.rule),
             _focusField('乘数效应', '×${mul.toStringAsFixed(3)}', Icons.trending_up),
             const SizedBox(height: 6),
-            TextField(
-              controller: TextEditingController(text: '${f['note'] ?? ''}'),
+            TextFormField(
+              initialValue: '${f['note'] ?? ''}',
               minLines: 1,
               maxLines: 3,
               style: const TextStyle(fontSize: 12),
@@ -2090,157 +2201,27 @@ class _TodayPageState extends State<TodayPage> {
     return null;
   }
 
-  InputDecoration _focusDec(String label, [String? hint]) {
-    return InputDecoration(
-      labelText: label,
-      hintText: hint,
-      hintStyle: const TextStyle(fontSize: 11.5, color: Color(0xFF94A3B8)),
-      labelStyle: const TextStyle(fontSize: 12, color: Color(0xFF9D174D)),
-      isDense: true,
-      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(8),
-        borderSide: const BorderSide(color: Color(0xFFF9A8D4)),
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(8),
-        borderSide: const BorderSide(color: Color(0xFFBE185D), width: 1.3),
-      ),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-    );
-  }
-
-  Future _addOrEditFocusDialog([Map? existing]) async {
-    // 老数据只有「名称」没有「下一步」：按新语义把名称当作具体要做的事
-    final bool legacy = existing != null && '${existing['next_step'] ?? ''}'.trim().isEmpty;
-    final dimCtrl = TextEditingController(
-        text: (existing == null || legacy) ? '' : '${existing['title'] ?? ''}');
-    final nextCtrl = TextEditingController(
-        text: existing == null ? '' : (legacy ? '${existing['title'] ?? ''}' : '${existing['next_step'] ?? ''}'));
-    final critCtrl = TextEditingController(text: existing == null ? '' : '${existing['done_criteria'] ?? ''}');
-    final mulCtrl = TextEditingController(
-        text: existing == null ? '1.05' : '${existing['multiplier'] ?? 1.05}');
-    final ok = await showDialog<bool>(
+  Future<void> _addOrEditFocusDialog([FocusRow? existing]) async {
+    final date = _date;
+    final Database db = await AppDatabase.instance.database;
+    final dimensions = await FocusBoardDb.catalog(db);
+    final tasks = await FocusBoardDb.tasks(db, date);
+    if (!mounted) return;
+    final merged = await showDialog<bool>(
       context: context,
-      builder: (dctx) => AlertDialog(
-        titlePadding: const EdgeInsets.fromLTRB(20, 18, 20, 6),
-        contentPadding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-        title: Text(existing == null ? '新增战略聚焦' : '编辑战略聚焦',
-            style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.bold)),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              TextField(
-                controller: nextCtrl,
-                minLines: 1,
-                maxLines: 3,
-                autofocus: existing == null,
-                style: const TextStyle(fontSize: 13.5, height: 1.4),
-                decoration: _focusDec('下一步 · 具体要做的事', '例：定义帝国系统的规则和架构'),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: dimCtrl,
-                style: const TextStyle(fontSize: 13),
-                decoration: _focusDec('聚焦维度 · 归属类别', '例：帝国系统 / 体能 / 关系'),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: critCtrl,
-                minLines: 1,
-                maxLines: 3,
-                style: const TextStyle(fontSize: 13, height: 1.4),
-                decoration: _focusDec('完成标准 · 怎样算突破', '例：三状态推演都不崩，且过程不枯燥'),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: mulCtrl,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                style: const TextStyle(fontSize: 13),
-                decoration: _focusDec('乘数效应', '如 1.05，突破后连乘进帝国'),
-              ),
-              const SizedBox(height: 8),
-              const Text('突破只作用于这条「下一步」，不会影响整个聚焦维度。',
-                  style: TextStyle(fontSize: 10.5, height: 1.4, color: Color(0xFF9D174D))),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dctx, false), child: const Text('取消')),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: const Color(0xFFBE185D)),
-            onPressed: () => Navigator.pop(dctx, true),
-            child: const Text('保存'),
-          ),
-        ],
+      builder: (_) => FocusEditor(
+        db: db, date: date, existing: existing, dimensions: dimensions, tasks: tasks,
       ),
     );
-    if (ok != true) return null;
-    final String step = nextCtrl.text.trim();
-    final String dim = dimCtrl.text.trim();
-    if (step.isEmpty) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('请填写「下一步」——它才是要突破的那件事')),
-        );
-      }
-      return null;
+    if (merged == null) return;
+    await AppDatabase.refreshFocusSignals(db, date);
+    if (!mounted) return;
+    if (merged) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('这条「下一步」已经存在，已更新原任务')),
+      );
     }
-    final parsed = double.tryParse(mulCtrl.text.trim()) ?? 1.0;
-    final double mul = parsed > 0 ? parsed : 1.0;
-    final String title = dim.isEmpty ? '未分类' : dim;
-    final db = await AppDatabase.instance.database;
-    if (existing == null) {
-      final same = await db.query('focus_items',
-          where: 'date = ? AND title = ? AND next_step = ?',
-          whereArgs: [_date, title, step]);
-      if (same.isNotEmpty) {
-        // 同一天、同维度、同一步已经存在：合并到原条目，不再落第二条
-        await db.update(
-            'focus_items',
-            {
-              'done_criteria': critCtrl.text.trim(),
-              'multiplier': mul,
-            },
-            where: 'id = ?',
-            whereArgs: [same.first['id'] as int]);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('这条「下一步」已经存在，已合并为一条')),
-          );
-        }
-      } else {
-        final cnt = await db.query('focus_items', where: 'date = ?', whereArgs: [_date]);
-        await db.insert(
-          'focus_items',
-          {
-            'date': _date,
-            'title': title,
-            'next_step': step,
-            'done_criteria': critCtrl.text.trim(),
-            'multiplier': mul,
-            'done': 0,
-            'note': '',
-            'rolled': 0,
-            'sort_order': cnt.length,
-            'created_at': DateTime.now().toIso8601String(),
-          },
-          conflictAlgorithm: ConflictAlgorithm.ignore,
-        );
-      }
-    } else {
-      await db.update('focus_items', {
-        'title': title,
-        'next_step': step,
-        'done_criteria': critCtrl.text.trim(),
-        'multiplier': mul,
-      }, where: 'id = ?', whereArgs: [existing['id'] as int]);
-    }
-    await AppDatabase.refreshFocusSignals(db, _date);
-    if (mounted) setState(() {});
-    return null;
+    setState(() {});
   }
 
   Widget _buildMajorSectionCard({
