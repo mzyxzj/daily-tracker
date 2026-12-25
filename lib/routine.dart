@@ -121,13 +121,13 @@ class RoutineStep {
       this.goLabel = '',
       this.url = ''});
 
-  /// 造一步「打开某个 App」。
+  /// 造一步「打开某个 App」。secs>0 表示这一步带了计时提醒（到点喊回来）。
   factory RoutineStep.openApp(String pkg,
-      {String name = '', String url = ''}) {
+      {String name = '', String url = '', int secs = 0}) {
     final p = pkg.trim();
     final n = name.trim().isEmpty ? p : name.trim();
     return RoutineStep('打开 $n',
-        go: '$appPrefix$p', goLabel: n, url: url.trim());
+        go: '$appPrefix$p', goLabel: n, url: url.trim(), secs: secs);
   }
 
   Map<String, dynamic> toJson() => {

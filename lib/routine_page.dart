@@ -5,10 +5,12 @@
 //
 // 长按卡片可以换一条（会计数），因为「换」这个动作本身就是推荐准不准的成绩单。
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:sqflite/sqflite.dart';
 
 import 'active_routine.dart';
@@ -959,7 +961,8 @@ class RoutineRunPage extends StatefulWidget {
   State<RoutineRunPage> createState() => _RoutineRunPageState();
 }
 
-class _RoutineRunPageState extends State<RoutineRunPage> {
+class _RoutineRunPageState extends State<RoutineRunPage>
+    with WidgetsBindingObserver {
   int _idx = 0;
   int _done = 0;
   int _skipped = 0;
@@ -975,6 +978,12 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
   /// 每一步做完/跳过的时间戳，复盘用来看是哪一步开始变慢。
   final List<Map<String, dynamic>> _stepLog = [];
 
+  /// 步骤计时提醒：哪一步在计时、什么时候到点、响没响过。
+  Timer? _timerTick;
+  DateTime? _timerEnd;
+  int _timerStep = -1;
+  bool _timerRung = false;
+
   /// 这一页是什么时候开的。用来判断「点开几秒就退出」是不是误触。
   DateTime _startedAt = DateTime.now();
 
@@ -986,6 +995,7 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _startedAt = DateTime.now();
     _tier = widget.tier;
     _begin();
@@ -1231,6 +1241,8 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _timerTick?.cancel();
     // V6.17：没点过任何按钮就离开（按返回、切出去查东西、被系统收掉、
     // 离开半小时自动回首页）——记录要补上，但**不能算中断**。
     // 只有人点了「这次不做了」才是中断；这里一律记「未结算」，
@@ -1375,7 +1387,86 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
     });
   }
 
+  // ---- 步骤计时提醒 ----
+  //
+  // 步骤设了秒数，执行到这一步会出现「开始计时」。到点：震动 + 提示条，
+  // 不强制结束、不翻页——它只负责喊一声，什么时候停由人决定。
+  // 打开别的 App 时计时照样按真实时间走；回到本 App 会立刻补判。
+
+  String _clock(int totalSecs) {
+    final int s = totalSecs < 0 ? 0 : totalSecs;
+    final int m = s ~/ 60;
+    final int r = s % 60;
+    return m > 0 ? '$m:${r.toString().padLeft(2, '0')}' : '$s 秒';
+  }
+
+  void _startTimer(RoutineStep s) {
+    _timerTick?.cancel();
+    setState(() {
+      _timerStep = _idx;
+      _timerEnd = DateTime.now().add(Duration(seconds: s.secs));
+      _timerRung = false;
+    });
+    _startTickLoop();
+  }
+
+  void _startTickLoop() {
+    _timerTick?.cancel();
+    _timerTick = Timer.periodic(const Duration(milliseconds: 250), (_) {
+      if (!mounted || _timerEnd == null) return;
+      if (!_timerRung && !DateTime.now().isBefore(_timerEnd!)) {
+        _ringTimer();
+      } else {
+        setState(() {});
+      }
+    });
+  }
+
+  void _ringTimer() {
+    _timerTick?.cancel();
+    _timerTick = null;
+    if (_timerRung) return;
+    _timerRung = true;
+    if (mounted) setState(() {});
+    HapticFeedback.vibrate();
+    SystemSound.play(SystemSoundType.alert);
+    if (!mounted) return;
+    final int at = _steps.isEmpty
+        ? 0
+        : _timerStep.clamp(0, _steps.length - 1);
+    final String text = _steps.isEmpty ? '' : _steps[at].text;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text('⏰ 时间到：$text'),
+      backgroundColor: const Color(0xFF92400E),
+      duration: const Duration(seconds: 6),
+    ));
+  }
+
+  void _stopTimer() {
+    _timerTick?.cancel();
+    _timerTick = null;
+    if (_timerEnd == null && _timerStep < 0) return;
+    setState(() {
+      _timerEnd = null;
+      _timerStep = -1;
+      _timerRung = false;
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 人可能正在别的 App 里（「打开一个 App」那一步）：回来时按真实时间补判。
+    if (state != AppLifecycleState.resumed) return;
+    if (_timerEnd == null) return;
+    if (!_timerRung && !DateTime.now().isBefore(_timerEnd!)) {
+      _ringTimer();
+    } else if (_timerTick == null && !_timerRung) {
+      _startTickLoop();
+    }
+  }
+
   void _stepDone() {
+    _stopTimer();
     _logStep(false);
     _done++;
     _openStarted = false;
@@ -1387,6 +1478,7 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
   }
 
   void _stepSkip() {
+    _stopTimer();
     _logStep(true);
     _skipped++;
     _openStarted = false;
@@ -1508,6 +1600,10 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
                   const SizedBox(height: 12),
                   Text(s.detail,
                       style: const TextStyle(fontSize: 15, color: _kBlue)),
+                ],
+                if (s.secs > 0) ...[
+                  const SizedBox(height: 14),
+                  _timerBar(s),
                 ],
                 if (isCultureStep && widget.material != null) ...[
                   const SizedBox(height: 18),
@@ -1689,6 +1785,91 @@ class _RoutineRunPageState extends State<RoutineRunPage> {
           ]),
         ),
       ],
+    );
+  }
+
+  /// 这一步的计时条：未开始是「开始计时」按钮，跑起来是倒计时，到点变「时间到」。
+  Widget _timerBar(RoutineStep s) {
+    final bool mine = _timerStep == _idx && _timerEnd != null;
+    if (!mine) {
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: OutlinedButton.icon(
+          onPressed: () => _startTimer(s),
+          icon: const Icon(Icons.timer_outlined, size: 16),
+          label: Text('开始计时 · ${_clock(s.secs)}'),
+          style: OutlinedButton.styleFrom(
+            foregroundColor: _kBlue,
+            side: const BorderSide(color: _kLine),
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            minimumSize: const Size(0, 34),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            textStyle:
+                const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+          ),
+        ),
+      );
+    }
+    final int left = _timerEnd!.difference(DateTime.now()).inSeconds;
+    final int show = left < 0 ? 0 : left;
+    final bool rung = _timerRung;
+    final Color accent = rung ? _kAmber : _kBlue;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
+      decoration: BoxDecoration(
+        color: _kCard,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: accent.withOpacity(0.45)),
+      ),
+      child: Row(children: [
+        Icon(rung ? Icons.alarm_on : Icons.timer_outlined,
+            size: 16, color: accent),
+        const SizedBox(width: 8),
+        Text(
+          rung ? '时间到' : _clock(show),
+          style: TextStyle(
+              fontSize: 16, fontWeight: FontWeight.w700, color: accent),
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text(
+            rung ? '该停了，或者再来一遍' : '到点会震一下提醒你',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 10.5, color: _kSub),
+          ),
+        ),
+        if (rung) ...[
+          TextButton(
+            onPressed: () => _startTimer(s),
+            style: TextButton.styleFrom(
+              minimumSize: const Size(0, 30),
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: const Text('再来一次', style: TextStyle(fontSize: 11.5)),
+          ),
+          TextButton(
+            onPressed: _stopTimer,
+            style: TextButton.styleFrom(
+              minimumSize: const Size(0, 30),
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: const Text('知道了',
+                style: TextStyle(fontSize: 11.5, color: _kSub)),
+          ),
+        ] else
+          TextButton(
+            onPressed: _stopTimer,
+            style: TextButton.styleFrom(
+              minimumSize: const Size(0, 30),
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: const Text('停', style: TextStyle(fontSize: 11.5, color: _kSub)),
+          ),
+      ]),
     );
   }
 

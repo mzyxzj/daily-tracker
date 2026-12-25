@@ -776,7 +776,7 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
                     controller: secs,
                     keyboardType: TextInputType.number,
                     style: const TextStyle(fontSize: 13, color: _kInk),
-                    decoration: _dec('时长（秒）'),
+                    decoration: _dec('计时提醒（秒）'),
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -789,6 +789,14 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
                   ),
                 ),
               ]),
+              const SizedBox(height: 4),
+              const Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  '填了秒数：执行到这一步会出现「开始计时」，到点震动提醒你（不会强制结束）。',
+                  style: TextStyle(fontSize: 10, height: 1.4, color: _kSub),
+                ),
+              ),
               const SizedBox(height: 6),
               // 去处：只在这一小块里编辑。选了模块才出现「换 / 去掉」，
               // 没选就只是一句邀请——不把七八个下拉框一起摊在对话框里。
@@ -998,6 +1006,8 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
     var pkg = init?.appPackage ?? '';
     var name = init?.opensApp == true ? init!.appName : '';
     final url = TextEditingController(text: init?.url ?? '');
+    final secs = TextEditingController(
+        text: (init != null && init.secs > 0) ? '${init.secs}' : '');
     final out = await showDialog<RoutineStep>(
       context: context,
       builder: (c) => StatefulBuilder(
@@ -1079,6 +1089,21 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
                   decoration: _dec('打不开 App 时退到的网页（可选）'),
                 ),
                 const SizedBox(height: 8),
+                TextField(
+                  controller: secs,
+                  keyboardType: TextInputType.number,
+                  style: const TextStyle(fontSize: 12.5, color: _kInk),
+                  decoration: _dec('计时提醒（秒，可选）'),
+                ),
+                const SizedBox(height: 4),
+                const Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    '比如「玩 20 分钟」填 1200：回来时到点会震动提醒你（不会强制退出 App）。',
+                    style: TextStyle(fontSize: 10, height: 1.4, color: _kSub),
+                  ),
+                ),
+                const SizedBox(height: 8),
                 const Align(
                   alignment: Alignment.centerLeft,
                   child: Text(
@@ -1102,7 +1127,9 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
                   Navigator.pop(
                       c,
                       RoutineStep.openApp(pkg,
-                          name: name, url: url.text.trim()));
+                          name: name,
+                          url: url.text.trim(),
+                          secs: int.tryParse(secs.text.trim()) ?? 0));
                 },
                 child: const Text('定了', style: TextStyle(color: _kBlue)),
               ),
@@ -1112,6 +1139,7 @@ class _RoutineEditPageState extends State<RoutineEditPage> {
       ),
     );
     url.dispose();
+    secs.dispose();
     return out;
   }
 

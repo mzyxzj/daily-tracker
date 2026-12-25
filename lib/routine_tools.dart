@@ -363,7 +363,7 @@ class _RoutineToolsPageState extends State<RoutineToolsPage> {
         title: const Text('跳转挪到步骤里了', style: TextStyle(fontSize: 15)),
         content: const Text(
           '现在录事件时，「加一步 → 去某个模块做」就能选到家庭某个人、'
-          '今日的焦点、医疗的急救、文化的素材库。\n\n'
+          '常规执行的今日事项、聚焦执行的今日聚焦、医疗的急救、文化的素材库。\n\n'
           '好处是这一步做完了会自己往下走，回来还停在原来的位置。\n\n'
           '以前挂在这儿的跳转还能点，不影响。',
           style: TextStyle(fontSize: 12.5, height: 1.7, color: _kSub),
@@ -393,19 +393,17 @@ class _RoutineToolsPageState extends State<RoutineToolsPage> {
         });
       }
     } catch (_) {}
-    // 今日：四个板块
-    for (final s in const [
-      ['summary', '今日小结'],
-      ['status', '每日状态'],
-      ['focus', '战略聚焦'],
-      ['schedule', '日程打卡'],
-    ]) {
-      rows.add({
-        'label': '今日 · ${s[1]}',
-        'target': 'today:${s[0]}',
-        'icon': '📅',
-      });
-    }
+    // 常规执行 / 聚焦执行（原「今日」拆成两个模块）
+    rows.add({
+      'label': '常规执行 · 今日事项',
+      'target': 'routine',
+      'icon': '✅',
+    });
+    rows.add({
+      'label': '聚焦执行 · 今日聚焦',
+      'target': 'focus_exec',
+      'icon': '🎯',
+    });
     // 医疗：三个 tab
     for (final s in const [
       ['emergency', '急救'],
