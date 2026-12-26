@@ -43,6 +43,7 @@ class _FocusEditorState extends State<FocusEditor> {
   List<FocusRow> _presets = [];
   bool _saving = false;
   bool _addingDimension = false;
+  bool _orderExpanded = false;
   String? _error;
 
   @override
@@ -194,11 +195,13 @@ class _FocusEditorState extends State<FocusEditor> {
           _error = error.message;
         });
       }
-    } catch (_) {
+    } catch (error) {
       if (mounted) {
+        var msg = error.toString();
+        if (msg.length > 140) msg = '${msg.substring(0, 140)}…';
         setState(() {
           _saving = false;
-          _error = '保存失败，请重试';
+          _error = '保存失败：$msg';
         });
       }
     }
@@ -234,14 +237,14 @@ class _FocusEditorState extends State<FocusEditor> {
                         _taskCard(accent),
                         const SizedBox(height: 10),
                         _dimensionCard(accent),
-                        if (_dimension.isNotEmpty) ...[
-                          const SizedBox(height: 10),
-                          _orderCard(accent),
-                        ],
                         const SizedBox(height: 10),
                         _criteriaCard(),
                         const SizedBox(height: 10),
                         _multiplierCard(accent),
+                        if (_dimension.isNotEmpty) ...[
+                          const SizedBox(height: 10),
+                          _orderCard(accent),
+                        ],
                         if (_error != null) ...[
                           const SizedBox(height: 10),
                           _errorBanner(),
@@ -517,7 +520,7 @@ class _FocusEditorState extends State<FocusEditor> {
 
   Widget _dimensionChip(String name, {required bool selected}) {
     final color = _dimColor(name);
-    final locked = widget.existing != null && selected;
+    final locked = _saving;
     return Material(
       color: selected
           ? Color.alphaBlend(color.withOpacity(.10), Colors.white)
@@ -625,81 +628,109 @@ class _FocusEditorState extends State<FocusEditor> {
     final total = rows.length + (appendTail ? 1 : 0);
     return _card(
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+        padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                Container(
-                  width: 3,
-                  height: 14,
-                  decoration: BoxDecoration(
-                    color: accent,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    '「$_dimension」执行顺序',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: _ink,
+            InkWell(
+              borderRadius: BorderRadius.circular(8),
+              onTap: () =>
+                  setState(() => _orderExpanded = !_orderExpanded),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 3,
+                      height: 14,
+                      decoration: BoxDecoration(
+                        color: accent,
+                        borderRadius: BorderRadius.circular(2),
+                      ),
                     ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        '「$_dimension」执行顺序',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: _ink,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      '$total 条',
+                      style: const TextStyle(fontSize: 11, color: _faint),
+                    ),
+                    const SizedBox(width: 2),
+                    Icon(
+                      _orderExpanded
+                          ? Icons.expand_less
+                          : Icons.expand_more,
+                      size: 18,
+                      color: _faint,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (!_orderExpanded)
+              const Padding(
+                padding: EdgeInsets.only(top: 6),
+                child: Text(
+                  '点开查看同维度顺序：上面没突破，下面的会显示「等待」。',
+                  style: TextStyle(fontSize: 11, color: _faint, height: 1.4),
+                ),
+              ),
+            if (_orderExpanded) ...[
+              const SizedBox(height: 6),
+              if (rows.isEmpty && !appendTail)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 8),
+                  child: Text(
+                    '这个维度还没有任务。',
+                    style: TextStyle(fontSize: 12, color: _faint),
                   ),
                 ),
-                Text(
-                  '$total 条',
-                  style: const TextStyle(fontSize: 11, color: _faint),
+              for (var i = 0; i < rows.length; i++) ...[
+                if (i > 0)
+                  const Divider(
+                      height: 1, thickness: 1, color: Color(0xFFF1F5F9)),
+                _orderRow(
+                  index: i + 1,
+                  title: rows[i]['id'] == editingId
+                      ? (_step.text.trim().isEmpty
+                          ? '（当前任务）'
+                          : _step.text.trim())
+                      : FocusBoardDb.taskName(rows[i]),
+                  status: statuses[rows[i]['id']] ?? '',
+                  done: doneMap[rows[i]['id']] ?? false,
+                  editing: rows[i]['id'] == editingId,
+                  accent: accent,
                 ),
               ],
-            ),
-            const SizedBox(height: 6),
-            if (rows.isEmpty && !appendTail)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 8),
-                child: Text(
-                  '这个维度还没有任务。',
-                  style: TextStyle(fontSize: 12, color: _faint),
+              if (appendTail) ...[
+                if (rows.isNotEmpty)
+                  const Divider(
+                      height: 1, thickness: 1, color: Color(0xFFF1F5F9)),
+                _orderRow(
+                  index: rows.length + 1,
+                  title: tailTitle,
+                  status: tailStatus,
+                  editing: true,
+                  placeholder: true,
+                  accent: accent,
                 ),
-              ),
-            for (var i = 0; i < rows.length; i++) ...[
-              if (i > 0)
-                const Divider(
-                    height: 1, thickness: 1, color: Color(0xFFF1F5F9)),
-              _orderRow(
-                index: i + 1,
-                title: rows[i]['id'] == editingId
-                    ? (_step.text.trim().isEmpty ? '（当前任务）' : _step.text.trim())
-                    : FocusBoardDb.taskName(rows[i]),
-                status: statuses[rows[i]['id']] ?? '',
-                done: doneMap[rows[i]['id']] ?? false,
-                editing: rows[i]['id'] == editingId,
-                accent: accent,
+              ],
+              const SizedBox(height: 8),
+              const Text(
+                '顺序即前置关系：上面没突破，下面的会显示「等待」。保存后可回到聚焦页拖动调整顺序。',
+                style: TextStyle(fontSize: 11, color: _faint, height: 1.4),
               ),
             ],
-            if (appendTail) ...[
-              if (rows.isNotEmpty)
-                const Divider(
-                    height: 1, thickness: 1, color: Color(0xFFF1F5F9)),
-              _orderRow(
-                index: rows.length + 1,
-                title: tailTitle,
-                status: tailStatus,
-                editing: true,
-                placeholder: true,
-                accent: accent,
-              ),
-            ],
-            const SizedBox(height: 8),
-            const Text(
-              '顺序即前置关系：上面没突破，下面的会显示「等待」。保存后可回到聚焦页拖动调整顺序。',
-              style: TextStyle(fontSize: 11, color: _faint, height: 1.4),
-            ),
           ],
         ),
       ),

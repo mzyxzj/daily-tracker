@@ -1593,6 +1593,14 @@ class _FamilyPageState extends State<FamilyPage> {
                           },
                           itemBuilder: (ctx, i) {
                             final e = entries[i] as Map;
+                            void editEntry() => _editEntryContentDialog(e, () async {
+                              final updated = await loadEntries();
+                              entries
+                                ..clear()
+                                ..addAll(updated);
+                              setS(() {});
+                              setState(() {});
+                            });
                             return Padding(
                               key: ValueKey('entry_${e['id']}'),
                               padding: const EdgeInsets.symmetric(vertical: 8),
@@ -1615,14 +1623,8 @@ class _FamilyPageState extends State<FamilyPage> {
                                   ),
                                   Expanded(
                                     child: GestureDetector(
-                                      onTap: () => _editEntryContentDialog(e, () async {
-                                        final updated = await loadEntries();
-                                        entries
-                                          ..clear()
-                                          ..addAll(updated);
-                                        setS(() {});
-                                        setState(() {});
-                                      }),
+                                      onTap: editEntry,
+                                      onLongPress: editEntry,
                                       child: Column(
                                         crossAxisAlignment: CrossAxisAlignment.start,
                                         children: [

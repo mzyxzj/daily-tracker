@@ -87,7 +87,7 @@ class AppDatabase {
     final dir = await getApplicationDocumentsDirectory();
     return openDatabase(
       p.join(dir.path, 'daily_tracker.db'),
-      version: 35,
+      version: 36,
       onCreate: (db, v) async {
         await db.execute('CREATE TABLE status_items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, type TEXT NOT NULL, allow_inherit INTEGER DEFAULT 1, sort_order INTEGER DEFAULT 0)');
         await db.execute('CREATE TABLE status_records (id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, date TEXT NOT NULL, value TEXT DEFAULT "", UNIQUE(item_id, date))');
@@ -261,6 +261,10 @@ class AppDatabase {
         }
         if (oldV < 35) {
           await RoutineDb.ensureReminderColumns(db);
+        }
+        if (oldV < 36) {
+          // V6.24.14 给 focus_dimensions 加了 hidden 列，但当时没升库版本，
+          // 老库（version 35）升级后缺列，导致保存聚焦 / 删维度报「no column named hidden」。
           await FocusBoardDb.migrate(db);
         }
       },

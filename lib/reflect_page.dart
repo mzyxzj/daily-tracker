@@ -103,6 +103,7 @@ class _ReflectPageState extends State<ReflectPage> {
   String _quickAnswer = '';
   String _quickError = '';
   List<Map<String, dynamic>> _quickHistory = [];
+  bool _templatesExpanded = false;
 
   // 复盘
   bool _packLoading = false;
@@ -140,12 +141,52 @@ class _ReflectPageState extends State<ReflectPage> {
     super.dispose();
   }
 
+  /// 在「今日 / 昨日」之间切换复盘日期，并重置与日期绑定的所有结果。
+  void _switchDate({required bool yesterday}) {
+    final target = yesterday ? _yesterday() : _today();
+    if (target == _date) return;
+    setState(() {
+      _date = target;
+      _pack = null;
+      _packLoading = false;
+      _review = null;
+      _reviewRaw = '';
+      _reviewEvidence = {};
+      _reviewError = '';
+      _liveReview = '';
+      _quickAnswer = '';
+      _quickError = '';
+      _adopted = false;
+    });
+    _loadQuickHistory();
+    _loadLatestReview();
+    if (_tab == 1) _ensurePack();
+  }
+
   static String _today() {
     final d = DateTime.now();
     return '${d.year.toString().padLeft(4, '0')}-'
         '${d.month.toString().padLeft(2, '0')}-'
         '${d.day.toString().padLeft(2, '0')}';
   }
+
+  static String _yesterday() {
+    final d = DateTime.now().subtract(const Duration(days: 1));
+    return '${d.year.toString().padLeft(4, '0')}-'
+        '${d.month.toString().padLeft(2, '0')}-'
+        '${d.day.toString().padLeft(2, '0')}';
+  }
+
+  /// 复盘提问模板：从「事件对不对 → 怎么改 → 执行好不好 → 到没到上限 → 下一步」逐条套用。
+  static const List<Map<String, String>> _reviewTemplates = [
+    {'label': '哪些事件不符合规划？', 'question': '客观分析：哪些事件本身不符合规划要求？为什么不符合？'},
+    {'label': '这些事件该怎么改？', 'question': '不符合要求的事件该怎么改？是删除、保留，还是换频率/时间？'},
+    {'label': '哪些事件没执行好？', 'question': '哪些事件没执行好？'},
+    {'label': '为什么没执行好？', 'question': '这些事件为什么没执行好？是事件设计问题，还是执行力/精力问题？'},
+    {'label': '是否到执行力上限？', 'question': '我现在是不是已经达到执行力上限了？'},
+    {'label': '该不该先消化再开新？', 'question': '是不是应该先消化一段时间，再开始新的事件？'},
+    {'label': '哪些要聚焦优化？', 'question': '哪些事件值得我聚焦学习去优化？优化时间还是优化效果？'},
+  ];
 
   Future<String?> _getState(String key) async {
     try {
@@ -482,7 +523,7 @@ class _ReflectPageState extends State<ReflectPage> {
         widget.db,
         date: _date,
         kind: 'review',
-        question: '今日复盘 $_date',
+        question: _date == _yesterday() ? '昨日复盘 $_date' : '今日复盘 $_date',
         answer: raw,
         meta: {
           'evidence': pack.evidence,
@@ -568,6 +609,7 @@ class _ReflectPageState extends State<ReflectPage> {
       ),
       body: SafeArea(
         child: Column(children: [
+          _dateSwitch(),
           _tabBar(),
           Expanded(
             child: _tab == 0
@@ -576,6 +618,49 @@ class _ReflectPageState extends State<ReflectPage> {
           ),
         ]),
       ),
+    );
+  }
+
+  Widget _dateSwitch() {
+    final isYesterday = _date == _yesterday();
+    Widget chip(String label, bool on, VoidCallback onTap) {
+      return Expanded(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(vertical: 7),
+            decoration: BoxDecoration(
+              color: on ? _accent : _card,
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(color: on ? _accent : _line),
+            ),
+            alignment: Alignment.center,
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: on ? FontWeight.w700 : FontWeight.w500,
+                color: on ? Colors.white : _sub,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(14, 2, 14, 4),
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: _line.withOpacity(0.4),
+        borderRadius: BorderRadius.circular(11),
+      ),
+      child: Row(children: [
+        chip('今日', !isYesterday, () => _switchDate(yesterday: false)),
+        const SizedBox(width: 4),
+        chip('昨日', isYesterday, () => _switchDate(yesterday: true)),
+      ]),
     );
   }
 
@@ -702,6 +787,45 @@ class _ReflectPageState extends State<ReflectPage> {
             ]),
           ]),
         ),
+        const SizedBox(height: 10),
+        Container(
+          decoration: BoxDecoration(
+            color: _card,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: _line),
+          ),
+          child: Column(children: [
+            InkWell(
+              onTap: () => setState(() => _templatesExpanded = !_templatesExpanded),
+              child: Padding(
+                padding: const EdgeInsets.all(11),
+                child: Row(children: [
+                  const Icon(Icons.help_outline, size: 16, color: _accent),
+                  const SizedBox(width: 6),
+                  const Expanded(
+                    child: Text('复盘提问模板',
+                        style: TextStyle(fontSize: 12.5, color: _ink, fontWeight: FontWeight.w600)),
+                  ),
+                  Text(_templatesExpanded ? '收起' : '展开',
+                      style: const TextStyle(fontSize: 11.5, color: _accent)),
+                  Icon(_templatesExpanded ? Icons.expand_less : Icons.expand_more,
+                      size: 18, color: _sub),
+                ]),
+              ),
+            ),
+            if (_templatesExpanded)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(11, 0, 11, 11),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final t in _reviewTemplates) _templateChip(t),
+                  ],
+                ),
+              ),
+          ]),
+        ),
         if (_quickError.isNotEmpty) ...[
           const SizedBox(height: 10),
           Container(
@@ -743,6 +867,34 @@ class _ReflectPageState extends State<ReflectPage> {
               ),
         ],
       ],
+    );
+  }
+
+  Widget _templateChip(Map<String, String> t) {
+    return Material(
+      color: const Color(0xFFF1F5F9),
+      borderRadius: BorderRadius.circular(9),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(9),
+        onTap: () {
+          _askCtrl.text = t['question'] ?? '';
+          setState(() {
+            _quickAnswer = '';
+            _quickError = '';
+          });
+        },
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          child: Text(
+            t['label'] ?? '',
+            style: const TextStyle(
+              fontSize: 12,
+              color: Color(0xFF334155),
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -851,7 +1003,9 @@ class _ReflectPageState extends State<ReflectPage> {
             label: Text(
               _reviewRunning
                   ? '正在对照事实清单…'
-                  : (_review == null ? '生成今日复盘' : '重新生成'),
+                  : (_review == null
+                      ? (_date == _yesterday() ? '生成昨日复盘' : '生成今日复盘')
+                      : '重新生成'),
               style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
             ),
           ),

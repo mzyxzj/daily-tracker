@@ -161,4 +161,27 @@ void main() {
       contains('写作'),
     );
   });
+
+  test('老库缺 hidden 列时 migrate 补齐，保存与删预设不再报错', () async {
+    // 模拟 V6.24.13 老库：focus_dimensions 已存在但没有 hidden 列。
+    await db.execute('DROP TABLE IF EXISTS focus_dimensions');
+    await db.execute('''
+      CREATE TABLE focus_dimensions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE,
+        sort_order INTEGER NOT NULL
+      )
+    ''');
+    await db.insert('focus_dimensions', {'name': '写作', 'sort_order': 0});
+    await db.insert('focus_items',
+        {'date': first, 'title': '写作', 'created_at': first});
+
+    await FocusBoardDb.migrate(db);
+    final cols = await db.rawQuery('PRAGMA table_info(focus_dimensions)');
+    expect(cols.any((c) => c['name'] == 'hidden'), isTrue);
+
+    await add('写作', '写开头');
+    await FocusBoardDb.removePreset(db, '写作');
+    expect((await FocusBoardDb.presets(db)).isEmpty, isTrue);
+  });
 }
