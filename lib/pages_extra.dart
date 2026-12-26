@@ -1656,14 +1656,22 @@ class _FamilyPageState extends State<FamilyPage> {
                           },
                           itemBuilder: (ctx, i) {
                             final e = entries[i] as Map;
-                            void editEntry() => _editEntryContentDialog(e, () async {
-                              final updated = await loadEntries();
-                              entries
-                                ..clear()
-                                ..addAll(updated);
-                              setS(() {});
-                              setState(() {});
-                            });
+                            void editEntry() {
+                              _editEntryContentDialog(e, () async {
+                                final updated = await loadEntries();
+                                entries
+                                  ..clear()
+                                  ..addAll(updated);
+                                setS(() {});
+                                setState(() {});
+                              }).catchError((Object err) {
+                                if (mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text('编辑失败：$err')),
+                                  );
+                                }
+                              });
+                            }
                             return Padding(
                               key: ValueKey('entry_${e['id']}'),
                               padding: const EdgeInsets.symmetric(vertical: 8),
@@ -1685,15 +1693,15 @@ class _FamilyPageState extends State<FamilyPage> {
                                     ),
                                   ),
                                   Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        GestureDetector(
-                                          onTap: editEntry,
-                                          onLongPress: editEntry,
-                                          child: Text('${e['content']}', style: const TextStyle(fontSize: 14.5, height: 1.45, color: Color(0xFF1E293B))),
-                                        ),
-                                        const SizedBox(height: 6),
+                                    child: GestureDetector(
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: editEntry,
+                                      onLongPress: editEntry,
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text('${e['content']}', style: const TextStyle(fontSize: 14.5, height: 1.45, color: Color(0xFF1E293B))),
+                                          const SizedBox(height: 6),
                                         Wrap(
                                           spacing: 6,
                                           runSpacing: 6,
@@ -1764,8 +1772,15 @@ class _FamilyPageState extends State<FamilyPage> {
                                             ),
                                           ],
                                         ),
-                                      ],
+                                        ],
+                                      ),
                                     ),
+                                  ),
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    tooltip: '编辑',
+                                    icon: const Icon(Icons.edit_outlined, size: 18, color: Color(0xFF4F46E5)),
+                                    onPressed: editEntry,
                                   ),
                                   IconButton(
                                     visualDensity: VisualDensity.compact,
