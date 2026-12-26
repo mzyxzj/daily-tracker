@@ -1450,7 +1450,70 @@ class _FamilyPageState extends State<FamilyPage> {
       context: context,
       isScrollControlled: true,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setS) => DraggableScrollableSheet(
+        builder: (ctx, setS) {
+          Future<void> refresh() async {
+            final updated = await loadEntries();
+            entries
+              ..clear()
+              ..addAll(updated);
+            setS(() {});
+            setState(() {});
+          }
+
+          Future<void> pickDate(Map e) async {
+            final d = await showDatePicker(
+              context: ctx,
+              initialDate: DateTime.now(),
+              firstDate: DateTime(2000),
+              lastDate: DateTime(2100),
+            );
+            if (d == null) return;
+            final db = await AppDatabase.instance.database;
+            await db.update(
+              'module_entries',
+              {'entry_date': DateFormat('yyyy-MM-dd').format(d)},
+              where: 'id = ?',
+              whereArgs: [e['id']],
+            );
+            await refresh();
+          }
+
+          Future<void> addImages(Map e) async {
+            final res = await FilePicker.platform.pickFiles(
+              type: FileType.image,
+              allowMultiple: true,
+            );
+            if (res == null || res.files.isEmpty) return;
+            final db = await AppDatabase.instance.database;
+            for (final f in res.files) {
+              final src = f.path;
+              if (src == null) continue;
+              final rel = await _copyFamilyImage(src);
+              await db.insert('module_entry_images', {
+                'entry_id': e['id'],
+                'file_path': rel,
+                'sort_order': 0,
+              });
+            }
+            await refresh();
+          }
+
+          Future<void> removeImage(Map e, String img) async {
+            final db = await AppDatabase.instance.database;
+            final appDir = await getApplicationDocumentsDirectory();
+            final rel = p.relative(img, from: appDir.path).replaceAll('\\', '/');
+            await db.delete(
+              'module_entry_images',
+              where: 'entry_id = ? AND file_path = ?',
+              whereArgs: [e['id'], rel],
+            );
+            try {
+              await File(img).delete();
+            } catch (_) {}
+            await refresh();
+          }
+
+          return DraggableScrollableSheet(
           expand: false,
           initialChildSize: 0.86,
           maxChildSize: 0.96,
@@ -1622,25 +1685,86 @@ class _FamilyPageState extends State<FamilyPage> {
                                     ),
                                   ),
                                   Expanded(
-                                    child: GestureDetector(
-                                      onTap: editEntry,
-                                      onLongPress: editEntry,
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          Text('${e['content']}', style: const TextStyle(fontSize: 14.5, height: 1.45, color: Color(0xFF1E293B))),
-                                          if ('${e['entry_date'] ?? ''}'.isNotEmpty)
-                                            Padding(
-                                              padding: const EdgeInsets.only(top: 4),
-                                              child: _entryDateBadge('${e['entry_date']}'),
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        GestureDetector(
+                                          onTap: editEntry,
+                                          onLongPress: editEntry,
+                                          child: Text('${e['content']}', style: const TextStyle(fontSize: 14.5, height: 1.45, color: Color(0xFF1E293B))),
+                                        ),
+                                        const SizedBox(height: 6),
+                                        Wrap(
+                                          spacing: 6,
+                                          runSpacing: 6,
+                                          crossAxisAlignment: WrapCrossAlignment.center,
+                                          children: [
+                                            InkWell(
+                                              borderRadius: BorderRadius.circular(6),
+                                              onTap: () => pickDate(e),
+                                              child: ('${e['entry_date'] ?? ''}'.isNotEmpty)
+                                                  ? _entryDateBadge('${e['entry_date']}')
+                                                  : Container(
+                                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                                      decoration: BoxDecoration(
+                                                        color: const Color(0xFFF1F5F9),
+                                                        borderRadius: BorderRadius.circular(6),
+                                                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                                                      ),
+                                                      child: const Row(
+                                                        mainAxisSize: MainAxisSize.min,
+                                                        children: [
+                                                          Icon(Icons.event, size: 12, color: Color(0xFF94A3B8)),
+                                                          SizedBox(width: 4),
+                                                          Text('设日期', style: TextStyle(fontSize: 11.5, color: Color(0xFF64748B))),
+                                                        ],
+                                                      ),
+                                                    ),
                                             ),
-                                          if ((e['images'] as List? ?? const []).isNotEmpty)
-                                            Padding(
-                                              padding: const EdgeInsets.only(top: 6),
-                                              child: _entryImageThumbs(e['images'] as List),
+                                            for (final img in (e['images'] as List? ?? const []))
+                                              Stack(
+                                                children: [
+                                                  ClipRRect(
+                                                    borderRadius: BorderRadius.circular(6),
+                                                    child: Image.file(File('$img'), width: 40, height: 40, fit: BoxFit.cover),
+                                                  ),
+                                                  Positioned(
+                                                    right: 0,
+                                                    top: 0,
+                                                    child: GestureDetector(
+                                                      onTap: () => removeImage(e, '$img'),
+                                                      child: Container(
+                                                        decoration: const BoxDecoration(color: Colors.black54, shape: BoxShape.circle),
+                                                        padding: const EdgeInsets.all(1),
+                                                        child: const Icon(Icons.close, size: 12, color: Colors.white),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            InkWell(
+                                              borderRadius: BorderRadius.circular(6),
+                                              onTap: () => addImages(e),
+                                              child: Container(
+                                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                                decoration: BoxDecoration(
+                                                  color: const Color(0xFFF1F5F9),
+                                                  borderRadius: BorderRadius.circular(6),
+                                                  border: Border.all(color: const Color(0xFFE2E8F0)),
+                                                ),
+                                                child: const Row(
+                                                  mainAxisSize: MainAxisSize.min,
+                                                  children: [
+                                                    Icon(Icons.add_a_photo_outlined, size: 12, color: Color(0xFF94A3B8)),
+                                                    SizedBox(width: 4),
+                                                    Text('加图', style: TextStyle(fontSize: 11.5, color: Color(0xFF64748B))),
+                                                  ],
+                                                ),
+                                              ),
                                             ),
-                                        ],
-                                      ),
+                                          ],
+                                        ),
+                                      ],
                                     ),
                                   ),
                                   IconButton(
@@ -1683,7 +1807,8 @@ class _FamilyPageState extends State<FamilyPage> {
               ],
             ),
           ),
-        ),
+          );
+        },
       ),
     );
   }
@@ -1859,20 +1984,6 @@ class _FamilyPageState extends State<FamilyPage> {
           Text(date, style: const TextStyle(fontSize: 11.5, color: Color(0xFF475569))),
         ],
       ),
-    );
-  }
-
-  Widget _entryImageThumbs(List images) {
-    return Wrap(
-      spacing: 6,
-      runSpacing: 6,
-      children: [
-        for (final img in images)
-          ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: Image.file(File('$img'), width: 56, height: 56, fit: BoxFit.cover),
-          ),
-      ],
     );
   }
 
