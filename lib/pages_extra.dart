@@ -1453,6 +1453,12 @@ class _FamilyPageState extends State<FamilyPage> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      backgroundColor: Colors.white,
+      barrierColor: const Color(0x660F172A),
+      clipBehavior: Clip.antiAlias,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setS) {
           Future<void> refresh() async {
@@ -1549,8 +1555,8 @@ class _FamilyPageState extends State<FamilyPage> {
                       height: 44,
                       child: Row(
                         children: [
-                          const Icon(Icons.folder_open,
-                              color: Color(0xFFF59E0B), size: 20),
+                          const Icon(Icons.folder_outlined,
+                              color: Color(0xFF64748B), size: 20),
                           const SizedBox(width: 6),
                           Expanded(
                             child: Text(
@@ -1559,17 +1565,20 @@ class _FamilyPageState extends State<FamilyPage> {
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
                                   fontSize: 15.5,
-                                  fontWeight: FontWeight.bold,
+                                  fontWeight: FontWeight.w700,
                                   height: 1.3,
-                                  color: Color(0xFF1E293B)),
+                                  color: Color(0xFF111827)),
                             ),
                           ),
                           TextButton.icon(
                             style: TextButton.styleFrom(
+                              foregroundColor: const Color(0xFF4F46E5),
                               padding:
                                   const EdgeInsets.symmetric(horizontal: 8),
                               minimumSize: const Size(0, 44),
                               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              textStyle: const TextStyle(
+                                  fontSize: 12.5, fontWeight: FontWeight.w500),
                             ),
                             onPressed: () {
                               Navigator.pop(ctx);
@@ -1585,7 +1594,8 @@ class _FamilyPageState extends State<FamilyPage> {
                             constraints: const BoxConstraints(
                                 minWidth: 44, minHeight: 44),
                             padding: EdgeInsets.zero,
-                            icon: const Icon(Icons.close, size: 22),
+                            icon: const Icon(Icons.close,
+                                size: 22, color: Color(0xFF64748B)),
                             onPressed: () => Navigator.pop(ctx),
                           ),
                         ],
@@ -1602,12 +1612,28 @@ class _FamilyPageState extends State<FamilyPage> {
                             controller: ctrl,
                             minLines: 2,
                             maxLines: 5,
+                            cursorColor: const Color(0xFF4F46E5),
+                            style: const TextStyle(
+                                fontSize: 14, color: Color(0xFF111827)),
                             decoration: InputDecoration(
                               hintText: '输入内容，按 1. / ① 自动拆分',
                               hintStyle: const TextStyle(
-                                  fontSize: 13, color: Colors.grey),
+                                  fontSize: 12.5, color: Color(0xFF64748B)),
                               border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(10)),
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide: const BorderSide(
+                                    color: Color(0xFFE2E8F0)),
+                              ),
+                              enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide: const BorderSide(
+                                    color: Color(0xFFE2E8F0)),
+                              ),
+                              focusedBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                                borderSide: const BorderSide(
+                                    color: Color(0xFF4F46E5), width: 1.5),
+                              ),
                               contentPadding: const EdgeInsets.symmetric(
                                   horizontal: 12, vertical: 8),
                             ),
@@ -1618,11 +1644,16 @@ class _FamilyPageState extends State<FamilyPage> {
                           height: 44,
                           child: FilledButton(
                             style: FilledButton.styleFrom(
+                              backgroundColor: const Color(0xFF4F46E5),
+                              foregroundColor: Colors.white,
+                              elevation: 0,
                               padding:
                                   const EdgeInsets.symmetric(horizontal: 16),
                               minimumSize: const Size(56, 44),
                               shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(22)),
+                                  borderRadius: BorderRadius.circular(12)),
+                              textStyle: const TextStyle(
+                                  fontSize: 14, fontWeight: FontWeight.w600),
                             ),
                             onPressed: () async {
                               final raw = ctrl.text.trim();
@@ -1685,15 +1716,16 @@ class _FamilyPageState extends State<FamilyPage> {
                     padding:
                         EdgeInsets.only(left: 2, top: 6, bottom: 2, right: 12),
                     child: Text(
-                      '点标题编辑 · 左滑删除 · 拖动右侧排序',
-                      style: TextStyle(fontSize: 11, color: Colors.grey),
+                      '点标题或长按编辑 · 图标设日期/加图 · 左滑删除',
+                      style: TextStyle(fontSize: 11, color: Color(0xFF64748B)),
                     ),
                   ),
                   Expanded(
                     child: entries.isEmpty
                         ? const Center(
                             child: Text('暂无内容条目，请在上方输入框添加',
-                                style: TextStyle(color: Colors.grey)))
+                                style: TextStyle(
+                                    fontSize: 13, color: Color(0xFF64748B))))
                         : ReorderableListView.builder(
                             buildDefaultDragHandles: false,
                             itemCount: entries.length,
@@ -1759,7 +1791,7 @@ class _FamilyPageState extends State<FamilyPage> {
                                         child: Center(
                                           child: Icon(Icons.drag_indicator,
                                               size: 20,
-                                              color: Color(0xFF94A3B8)),
+                                              color: Color(0xFF64748B)),
                                         ),
                                       ),
                                     ),
@@ -1768,7 +1800,7 @@ class _FamilyPageState extends State<FamilyPage> {
                                     const Divider(
                                         height: 1,
                                         thickness: 1,
-                                        color: Color(0xFFE2E8F0)),
+                                        color: Color(0xFFF1F5F9)),
                                 ],
                               );
                             },
@@ -2352,29 +2384,46 @@ class _FamilyPageState extends State<FamilyPage> {
     );
   }
 
+  static final ButtonStyle _familyToolbarButtonStyle = TextButton.styleFrom(
+    foregroundColor: const Color(0xFF475569),
+    padding: const EdgeInsets.symmetric(horizontal: 6),
+    minimumSize: const Size(0, 44),
+    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
+  );
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        toolbarHeight: 48,
+        toolbarHeight: 44,
         backgroundColor: Colors.white,
         surfaceTintColor: Colors.white,
-        title: const Text('家庭', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        title: const Text(
+          '家庭',
+          style: TextStyle(
+              fontSize: 16, fontWeight: FontWeight.w700, color: Color(0xFF111827)),
+        ),
         actions: [
           TextButton.icon(
+            style: _familyToolbarButtonStyle,
             onPressed: _importFamilyDocx,
             icon: const Icon(Icons.description_outlined, size: 17),
-            label: const Text('导入Word', style: TextStyle(fontSize: 13)),
+            label: const Text('导入Word'),
           ),
           TextButton.icon(
+            style: _familyToolbarButtonStyle,
             onPressed: () => _createOrEditMod(parentId: null, forceMember: true),
-            icon: const Icon(Icons.person_add_alt_1, size: 17),
-            label: const Text('添加成员', style: TextStyle(fontSize: 13)),
+            icon: const Icon(Icons.person_add_alt_1_outlined, size: 17),
+            label: const Text('添加成员'),
           ),
           TextButton.icon(
+            style: _familyToolbarButtonStyle,
             onPressed: () => _createOrEditMod(parentId: null, forceMember: false),
             icon: const Icon(Icons.add, size: 18),
-            label: const Text('新标题', style: TextStyle(fontSize: 13)),
+            label: const Text('新标题'),
           ),
         ],
       ),

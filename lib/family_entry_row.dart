@@ -41,11 +41,11 @@ class FamilyEntryTile extends StatefulWidget {
 }
 
 class _FamilyEntryTileState extends State<FamilyEntryTile> {
-  static const Color _ink = Color(0xFF1E293B);
+  static const Color _ink = Color(0xFF111827);
   static const Color _accent = Color(0xFF4F46E5);
-  static const Color _icon = Color(0xFF94A3B8);
+  static const Color _icon = Color(0xFF64748B);
   static const Color _badgeBg = Color(0xFFEEF2FF);
-  static const Color _delete = Colors.redAccent;
+  static const Color _delete = Color(0xFFDC2626);
   static const double _actionWidth = 72;
 
   double _offset = 0;
@@ -246,39 +246,40 @@ class _FamilyEntryTileState extends State<FamilyEntryTile> {
         onHorizontalDragCancel: _busy ? null : _close,
         child: Stack(
           children: [
-            Positioned.fill(
-              child: ColoredBox(
-                color: _delete,
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: SizedBox(
-                    width: _actionWidth,
-                    height: double.infinity,
-                    child: Material(
-                      color: Colors.transparent,
-                      child: InkWell(
-                        onTap: _busy ? null : _handleDelete,
-                        child: const Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(Icons.delete_outline,
-                                size: 20, color: Colors.white),
-                            SizedBox(height: 1),
-                            Text(
-                              '删除',
-                              style: TextStyle(
-                                  fontSize: 10.5,
-                                  fontWeight: FontWeight.w500,
-                                  color: Colors.white),
-                            ),
-                          ],
+            if (_offset != 0)
+              Positioned.fill(
+                child: ColoredBox(
+                  color: _delete,
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: SizedBox(
+                      width: _actionWidth,
+                      height: double.infinity,
+                      child: Material(
+                        color: Colors.transparent,
+                        child: InkWell(
+                          onTap: _busy ? null : _handleDelete,
+                          child: const Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(Icons.delete_outline,
+                                  size: 20, color: Colors.white),
+                              SizedBox(height: 1),
+                              Text(
+                                '删除',
+                                style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w500,
+                                    color: Colors.white),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
                   ),
                 ),
               ),
-            ),
             Transform.translate(
               offset: Offset(_offset, 0),
               child: ColoredBox(color: Colors.white, child: _row()),
