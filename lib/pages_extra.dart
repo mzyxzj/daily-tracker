@@ -12,6 +12,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:sqflite/sqflite.dart';
 
 import 'main.dart';
+import 'family_entry_row.dart';
 
 // ==================== 1. 查找与备份页面 (零尖括号防吞版) ====================
 class SearchPage extends StatefulWidget {
@@ -1428,7 +1429,10 @@ class _FamilyPageState extends State<FamilyPage> {
     Future<List<Map>> loadEntries() async {
       final db = await AppDatabase.instance.database;
       final appDir = await getApplicationDocumentsDirectory();
-      final raw = await db.query('module_entries', where: 'module_id = ?', whereArgs: [modId], orderBy: 'sort_order ASC, seq ASC, id ASC');
+      final raw = await db.query('module_entries',
+          where: 'module_id = ?',
+          whereArgs: [modId],
+          orderBy: 'sort_order ASC, seq ASC, id ASC');
       final imgRows = await db.query('module_entry_images');
       final imgByEntry = <int, List<String>>{};
       for (final ir in imgRows) {
@@ -1498,330 +1502,281 @@ class _FamilyPageState extends State<FamilyPage> {
             await refresh();
           }
 
-          Future<void> removeImage(Map e, String img) async {
+          Future<void> deleteEntry(Map e) async {
             final db = await AppDatabase.instance.database;
             final appDir = await getApplicationDocumentsDirectory();
-            final rel = p.relative(img, from: appDir.path).replaceAll('\\', '/');
-            await db.delete(
-              'module_entry_images',
-              where: 'entry_id = ? AND file_path = ?',
-              whereArgs: [e['id'], rel],
-            );
-            try {
-              await File(img).delete();
-            } catch (_) {}
-            await refresh();
+            final eimgs = await db.query('module_entry_images',
+                where: 'entry_id = ?', whereArgs: [e['id']]);
+            for (final im in eimgs) {
+              try {
+                await File(p.join(appDir.path, '${im['file_path']}')).delete();
+              } catch (_) {}
+            }
+            await db.delete('module_entry_images',
+                where: 'entry_id = ?', whereArgs: [e['id']]);
+            await db.delete('module_entries',
+                where: 'id = ?', whereArgs: [e['id']]);
+            final rem = await db.query('module_entries',
+                where: 'module_id = ?',
+                whereArgs: [modId],
+                orderBy: 'sort_order ASC, seq ASC, id ASC');
+            for (int idx = 0; idx != rem.length; idx++) {
+              await db.update(
+                  'module_entries', {'seq': idx + 1, 'sort_order': idx},
+                  where: 'id = ?', whereArgs: [rem[idx]['id']]);
+            }
+            final updated = await loadEntries();
+            entries
+              ..clear()
+              ..addAll(updated);
+            setS(() {});
+            setState(() {});
           }
 
           return DraggableScrollableSheet(
-          expand: false,
-          initialChildSize: 0.86,
-          maxChildSize: 0.96,
-          builder: (_, sc) => Padding(
-            padding: EdgeInsets.fromLTRB(16, 14, 16, MediaQuery.of(ctx).viewInsets.bottom + 14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Padding(
-                      padding: EdgeInsets.only(top: 2, right: 6),
-                      child: Icon(Icons.folder_open, color: Color(0xFFF59E0B), size: 22),
-                    ),
-                    Expanded(
-                      child: Text(
-                        fullPath,
-                        style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.bold, height: 1.3),
+            expand: false,
+            initialChildSize: 0.86,
+            maxChildSize: 0.96,
+            builder: (_, sc) => Padding(
+              padding: EdgeInsets.fromLTRB(
+                  12, 12, 0, MediaQuery.of(ctx).viewInsets.bottom + 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(right: 12),
+                    child: SizedBox(
+                      height: 44,
+                      child: Row(
+                        children: [
+                          const Icon(Icons.folder_open,
+                              color: Color(0xFFF59E0B), size: 20),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              fullPath,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  fontSize: 15.5,
+                                  fontWeight: FontWeight.bold,
+                                  height: 1.3,
+                                  color: Color(0xFF1E293B)),
+                            ),
+                          ),
+                          TextButton.icon(
+                            style: TextButton.styleFrom(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 8),
+                              minimumSize: const Size(0, 44),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            onPressed: () {
+                              Navigator.pop(ctx);
+                              _createOrEditMod(
+                                  parentId: modId, forceMember: false);
+                            },
+                            icon: const Icon(Icons.create_new_folder_outlined,
+                                size: 16),
+                            label: const Text('加小标题',
+                                style: TextStyle(fontSize: 12.5)),
+                          ),
+                          IconButton(
+                            constraints: const BoxConstraints(
+                                minWidth: 44, minHeight: 44),
+                            padding: EdgeInsets.zero,
+                            icon: const Icon(Icons.close, size: 22),
+                            onPressed: () => Navigator.pop(ctx),
+                          ),
+                        ],
                       ),
                     ),
-                    TextButton.icon(
-                      style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                        minimumSize: Size.zero,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      ),
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        _createOrEditMod(parentId: modId, forceMember: false);
-                      },
-                      icon: const Icon(Icons.create_new_folder_outlined, size: 16),
-                      label: const Text('加小标题', style: TextStyle(fontSize: 13)),
-                    ),
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      icon: const Icon(Icons.close, size: 22),
-                      onPressed: () => Navigator.pop(ctx),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: ctrl,
-                        minLines: 2,
-                        maxLines: 5,
-                        decoration: InputDecoration(
-                          hintText: '输入内容(仅按 1. / ① 序号自动拆分，普通换行保持一体)，点下方文字可编辑',
-                          hintStyle: const TextStyle(fontSize: 12.5, color: Colors.grey),
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  ),
+                  const SizedBox(height: 8),
+                  Padding(
+                    padding: const EdgeInsets.only(right: 12),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: ctrl,
+                            minLines: 2,
+                            maxLines: 5,
+                            decoration: InputDecoration(
+                              hintText: '输入内容，按 1. / ① 自动拆分',
+                              hintStyle: const TextStyle(
+                                  fontSize: 13, color: Colors.grey),
+                              border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(10)),
+                              contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 12, vertical: 8),
+                            ),
+                          ),
                         ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    FilledButton(
-                      style: FilledButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-                      ),
-                      onPressed: () async {
-                        final raw = ctrl.text.trim();
-                        if (raw.isEmpty) return;
-                        final db = await AppDatabase.instance.database;
+                        const SizedBox(width: 8),
+                        SizedBox(
+                          height: 44,
+                          child: FilledButton(
+                            style: FilledButton.styleFrom(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 16),
+                              minimumSize: const Size(56, 44),
+                              shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(22)),
+                            ),
+                            onPressed: () async {
+                              final raw = ctrl.text.trim();
+                              if (raw.isEmpty) return;
+                              final db = await AppDatabase.instance.database;
 
-                        final List itemsToInsert = [];
-                        final seqRegex = RegExp(
-                          r'(?:^|\n)\s*(?:\d+[\.、]|[①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳]|[一二三四五六七八九十]+[、\.])\s*',
-                        );
-                        final matches = seqRegex.allMatches(raw).toList();
-
-                        if (matches.isEmpty) {
-                          itemsToInsert.add(raw);
-                        } else {
-                          if (matches.first.start >= 1) {
-                            final pre = raw.substring(0, matches.first.start).trim();
-                            if (pre.isNotEmpty) itemsToInsert.add(pre);
-                          }
-                          for (int i = 0; i != matches.length; i++) {
-                            final start = matches[i].end;
-                            final end = ((i + 1) != matches.length) ? matches[i + 1].start : raw.length;
-                            final seg = raw.substring(start, end).trim();
-                            if (seg.isNotEmpty) itemsToInsert.add(seg);
-                          }
-                        }
-
-                        for (final content in itemsToInsert) {
-                          final curAll = await db.query('module_entries', where: 'module_id = ?', whereArgs: [modId]);
-                          await db.insert('module_entries', {
-                            'module_id': modId,
-                            'seq': curAll.length + 1,
-                            'content': '$content',
-                            'sort_order': curAll.length,
-                            'created_at': DateTime.now().toIso8601String(),
-                          });
-                        }
-
-                        ctrl.clear();
-                        final updated = await loadEntries();
-                        entries
-                          ..clear()
-                          ..addAll(updated);
-                        setS(() {});
-                        setState(() {});
-                      },
-                      child: const Text('添加'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Expanded(
-                  child: entries.isEmpty
-                      ? const Center(child: Text('暂无内容条目，请在上方输入框添加', style: TextStyle(color: Colors.grey)))
-                      : ReorderableListView.builder(
-                          buildDefaultDragHandles: false,
-                          itemCount: entries.length,
-                          onReorder: (oldIdx, newIdx) async {
-                            if (newIdx.compareTo(oldIdx) == 1) newIdx -= 1;
-                            final db = await AppDatabase.instance.database;
-                            final moved = entries.removeAt(oldIdx) as Map;
-                            entries.insert(newIdx, moved);
-                            for (int i = 0; i != entries.length; i++) {
-                              final rowMap = Map.from(entries[i] as Map);
-                              rowMap['seq'] = i + 1;
-                              rowMap['sort_order'] = i;
-                              entries[i] = rowMap;
-                              await db.update(
-                                'module_entries',
-                                {'seq': i + 1, 'sort_order': i},
-                                where: 'id = ?',
-                                whereArgs: [rowMap['id']],
+                              final List itemsToInsert = [];
+                              final seqRegex = RegExp(
+                                r'(?:^|\n)\s*(?:\d+[\.、]|[①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳]|[一二三四五六七八九十]+[、\.])\s*',
                               );
-                            }
-                            setS(() {});
-                            setState(() {});
-                          },
-                          itemBuilder: (ctx, i) {
-                            final e = entries[i] as Map;
-                            void editEntry() {
-                              _editEntryContentDialog(e, () async {
-                                final updated = await loadEntries();
-                                entries
-                                  ..clear()
-                                  ..addAll(updated);
-                                setS(() {});
-                                setState(() {});
-                              }).catchError((Object err) {
-                                if (mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(content: Text('编辑失败：$err')),
-                                  );
+                              final matches = seqRegex.allMatches(raw).toList();
+
+                              if (matches.isEmpty) {
+                                itemsToInsert.add(raw);
+                              } else {
+                                if (matches.first.start >= 1) {
+                                  final pre = raw
+                                      .substring(0, matches.first.start)
+                                      .trim();
+                                  if (pre.isNotEmpty) itemsToInsert.add(pre);
                                 }
-                              });
-                            }
-                            return Padding(
-                              key: ValueKey('entry_${e['id']}'),
-                              padding: const EdgeInsets.symmetric(vertical: 8),
-                              child: Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
+                                for (int i = 0; i != matches.length; i++) {
+                                  final start = matches[i].end;
+                                  final end = ((i + 1) != matches.length)
+                                      ? matches[i + 1].start
+                                      : raw.length;
+                                  final seg = raw.substring(start, end).trim();
+                                  if (seg.isNotEmpty) itemsToInsert.add(seg);
+                                }
+                              }
+
+                              for (final content in itemsToInsert) {
+                                final curAll = await db.query('module_entries',
+                                    where: 'module_id = ?', whereArgs: [modId]);
+                                await db.insert('module_entries', {
+                                  'module_id': modId,
+                                  'seq': curAll.length + 1,
+                                  'content': '$content',
+                                  'sort_order': curAll.length,
+                                  'created_at':
+                                      DateTime.now().toIso8601String(),
+                                });
+                              }
+
+                              ctrl.clear();
+                              final updated = await loadEntries();
+                              entries
+                                ..clear()
+                                ..addAll(updated);
+                              setS(() {});
+                              setState(() {});
+                            },
+                            child: const Text('添加'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Padding(
+                    padding:
+                        EdgeInsets.only(left: 2, top: 6, bottom: 2, right: 12),
+                    child: Text(
+                      '点标题编辑 · 左滑删除 · 拖动右侧排序',
+                      style: TextStyle(fontSize: 11, color: Colors.grey),
+                    ),
+                  ),
+                  Expanded(
+                    child: entries.isEmpty
+                        ? const Center(
+                            child: Text('暂无内容条目，请在上方输入框添加',
+                                style: TextStyle(color: Colors.grey)))
+                        : ReorderableListView.builder(
+                            buildDefaultDragHandles: false,
+                            itemCount: entries.length,
+                            onReorder: (oldIdx, newIdx) async {
+                              if (newIdx.compareTo(oldIdx) == 1) newIdx -= 1;
+                              final db = await AppDatabase.instance.database;
+                              final moved = entries.removeAt(oldIdx) as Map;
+                              entries.insert(newIdx, moved);
+                              for (int i = 0; i != entries.length; i++) {
+                                final rowMap = Map.from(entries[i] as Map);
+                                rowMap['seq'] = i + 1;
+                                rowMap['sort_order'] = i;
+                                entries[i] = rowMap;
+                                await db.update(
+                                  'module_entries',
+                                  {'seq': i + 1, 'sort_order': i},
+                                  where: 'id = ?',
+                                  whereArgs: [rowMap['id']],
+                                );
+                              }
+                              setS(() {});
+                              setState(() {});
+                            },
+                            itemBuilder: (ctx, i) {
+                              final e = entries[i] as Map;
+                              void editEntry() {
+                                _editEntryContentDialog(e, () async {
+                                  final updated = await loadEntries();
+                                  entries
+                                    ..clear()
+                                    ..addAll(updated);
+                                  setS(() {});
+                                  setState(() {});
+                                }).catchError((Object err) {
+                                  if (mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(content: Text('编辑失败：$err')),
+                                    );
+                                  }
+                                });
+                              }
+
+                              return Column(
+                                key: ValueKey('entry_${e['id']}'),
+                                mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Container(
-                                    width: 24,
-                                    height: 24,
-                                    margin: const EdgeInsets.only(right: 10, top: 1),
-                                    alignment: Alignment.center,
-                                    decoration: BoxDecoration(
-                                      color: const Color(0xFFEEF2FF),
-                                      borderRadius: BorderRadius.circular(6),
-                                    ),
-                                    child: Text(
-                                      '${i + 1}',
-                                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5, color: Color(0xFF4F46E5)),
-                                    ),
-                                  ),
-                                  Expanded(
-                                    child: GestureDetector(
-                                      behavior: HitTestBehavior.opaque,
-                                      onTap: editEntry,
-                                      onLongPress: editEntry,
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          Text('${e['content']}', style: const TextStyle(fontSize: 14.5, height: 1.45, color: Color(0xFF1E293B))),
-                                          const SizedBox(height: 6),
-                                        Wrap(
-                                          spacing: 6,
-                                          runSpacing: 6,
-                                          crossAxisAlignment: WrapCrossAlignment.center,
-                                          children: [
-                                            InkWell(
-                                              borderRadius: BorderRadius.circular(6),
-                                              onTap: () => pickDate(e),
-                                              child: ('${e['entry_date'] ?? ''}'.isNotEmpty)
-                                                  ? _entryDateBadge('${e['entry_date']}')
-                                                  : Container(
-                                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                                      decoration: BoxDecoration(
-                                                        color: const Color(0xFFF1F5F9),
-                                                        borderRadius: BorderRadius.circular(6),
-                                                        border: Border.all(color: const Color(0xFFE2E8F0)),
-                                                      ),
-                                                      child: const Row(
-                                                        mainAxisSize: MainAxisSize.min,
-                                                        children: [
-                                                          Icon(Icons.event, size: 12, color: Color(0xFF94A3B8)),
-                                                          SizedBox(width: 4),
-                                                          Text('设日期', style: TextStyle(fontSize: 11.5, color: Color(0xFF64748B))),
-                                                        ],
-                                                      ),
-                                                    ),
-                                            ),
-                                            for (final img in (e['images'] as List? ?? const []))
-                                              Stack(
-                                                children: [
-                                                  ClipRRect(
-                                                    borderRadius: BorderRadius.circular(6),
-                                                    child: Image.file(File('$img'), width: 40, height: 40, fit: BoxFit.cover),
-                                                  ),
-                                                  Positioned(
-                                                    right: 0,
-                                                    top: 0,
-                                                    child: GestureDetector(
-                                                      onTap: () => removeImage(e, '$img'),
-                                                      child: Container(
-                                                        decoration: const BoxDecoration(color: Colors.black54, shape: BoxShape.circle),
-                                                        padding: const EdgeInsets.all(1),
-                                                        child: const Icon(Icons.close, size: 12, color: Colors.white),
-                                                      ),
-                                                    ),
-                                                  ),
-                                                ],
-                                              ),
-                                            InkWell(
-                                              borderRadius: BorderRadius.circular(6),
-                                              onTap: () => addImages(e),
-                                              child: Container(
-                                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                                decoration: BoxDecoration(
-                                                  color: const Color(0xFFF1F5F9),
-                                                  borderRadius: BorderRadius.circular(6),
-                                                  border: Border.all(color: const Color(0xFFE2E8F0)),
-                                                ),
-                                                child: const Row(
-                                                  mainAxisSize: MainAxisSize.min,
-                                                  children: [
-                                                    Icon(Icons.add_a_photo_outlined, size: 12, color: Color(0xFF94A3B8)),
-                                                    SizedBox(width: 4),
-                                                    Text('加图', style: TextStyle(fontSize: 11.5, color: Color(0xFF64748B))),
-                                                  ],
-                                                ),
-                                              ),
-                                            ),
-                                          ],
+                                  FamilyEntryTile(
+                                    index: i + 1,
+                                    content: '${e['content']}',
+                                    date: '${e['entry_date'] ?? ''}',
+                                    images: (e['images'] as List? ?? const [])
+                                        .map((x) => '$x')
+                                        .toList(),
+                                    onEdit: editEntry,
+                                    onPickDate: () => pickDate(e),
+                                    onAddImages: () => addImages(e),
+                                    onDelete: () => deleteEntry(e),
+                                    dragHandle: ReorderableDragStartListener(
+                                      index: i,
+                                      child: const SizedBox(
+                                        width: 44,
+                                        height: 44,
+                                        child: Center(
+                                          child: Icon(Icons.drag_indicator,
+                                              size: 20,
+                                              color: Color(0xFF94A3B8)),
                                         ),
-                                        ],
                                       ),
                                     ),
                                   ),
-                                  IconButton(
-                                    visualDensity: VisualDensity.compact,
-                                    tooltip: '编辑',
-                                    icon: const Icon(Icons.edit_outlined, size: 18, color: Color(0xFF4F46E5)),
-                                    onPressed: editEntry,
-                                  ),
-                                  IconButton(
-                                    visualDensity: VisualDensity.compact,
-                                    icon: const Icon(Icons.close, size: 18, color: Colors.redAccent),
-                                    onPressed: () async {
-                                      final db = await AppDatabase.instance.database;
-                                      final appDir = await getApplicationDocumentsDirectory();
-                                      final eimgs = await db.query('module_entry_images', where: 'entry_id = ?', whereArgs: [e['id']]);
-                                      for (final im in eimgs) {
-                                        try { await File(p.join(appDir.path, '${im['file_path']}')).delete(); } catch (_) {}
-                                      }
-                                      await db.delete('module_entry_images', where: 'entry_id = ?', whereArgs: [e['id']]);
-                                      await db.delete('module_entries', where: 'id = ?', whereArgs: [e['id']]);
-                                      final rem = await db.query('module_entries', where: 'module_id = ?', whereArgs: [modId], orderBy: 'sort_order ASC, seq ASC, id ASC');
-                                      for (int idx = 0; idx != rem.length; idx++) {
-                                        await db.update('module_entries', {'seq': idx + 1, 'sort_order': idx}, where: 'id = ?', whereArgs: [rem[idx]['id']]);
-                                      }
-                                      final updated = await loadEntries();
-                                      entries
-                                        ..clear()
-                                        ..addAll(updated);
-                                      setS(() {});
-                                      setState(() {});
-                                    },
-                                  ),
-                                  ReorderableDragStartListener(
-                                    index: i,
-                                    child: const Padding(
-                                      padding: EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-                                      child: Icon(Icons.drag_handle, size: 20, color: Colors.grey),
-                                    ),
-                                  ),
+                                  if (i != entries.length - 1)
+                                    const Divider(
+                                        height: 1,
+                                        thickness: 1,
+                                        color: Color(0xFFE2E8F0)),
                                 ],
-                              ),
-                            );
-                          },
-                        ),
-                ),
-              ],
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
             ),
-          ),
           );
         },
       ),
@@ -1982,24 +1937,6 @@ class _FamilyPageState extends State<FamilyPage> {
     final dst = File(p.join(dir.path, name));
     await File(srcPath).copy(dst.path);
     return p.join('images', 'family', name);
-  }
-
-  Widget _entryDateBadge(String date) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: const Color(0xFFF1F5F9),
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Icon(Icons.event, size: 12, color: Color(0xFF64748B)),
-          const SizedBox(width: 4),
-          Text(date, style: const TextStyle(fontSize: 11.5, color: Color(0xFF475569))),
-        ],
-      ),
-    );
   }
 
   Future _createOrEditMod({Map? editMod, int? parentId, bool forceMember = false}) async {
