@@ -1821,9 +1821,17 @@ class _FamilyPageState extends State<FamilyPage> {
     var date = '${entry['entry_date'] ?? ''}';
     final db = await AppDatabase.instance.database;
     final appDir = await getApplicationDocumentsDirectory();
-    final imgRows = await db.query('module_entry_images', where: 'entry_id = ?', whereArgs: [entryId], orderBy: 'sort_order ASC, id ASC');
-    final List<String> images = imgRows.map((r) => p.join(appDir.path, '${r['file_path']}')).toList();
-    final Set<String> removed = {};
+    final imgRows = await db.query(
+        'module_entry_images',
+        where: 'entry_id = ?',
+        whereArgs: [entryId],
+        orderBy: 'sort_order ASC, id ASC');
+    // 显式指定元素类型：避免 db/查询结果的静态类型若为 dynamic 时，
+    // `.map(...).toList()` 被推断成 `List<dynamic>` 而赋值报错。
+    final List<String> images = <String>[
+      for (final r in imgRows) p.join(appDir.path, '${r['file_path']}'),
+    ];
+    final Set<String> removed = <String>{};
 
     Future<void> addImages() async {
       final res = await FilePicker.platform.pickFiles(type: FileType.image, allowMultiple: true);

@@ -54,7 +54,11 @@ class AppDatabase {
   static Database? _db;
   AppDatabase._();
 
-  Future get database async {
+  /// 明确返回 `Database`：之前是 `Future`（实为 `Future<dynamic>`），
+  /// 导致 `final db = await AppDatabase.instance.database` 的 `db` 是 dynamic，
+  /// 后续 `db.query(...).map(...).toList()` 被按 dynamic 泛型调用推断成
+  /// `List<dynamic>`，赋给 `List<String>` 时抛出类型错误。
+  Future<Database> get database async {
     if (_db != null && _db!.isOpen) return _db!;
     _db = await _init();
     return _db!;
@@ -83,7 +87,7 @@ class AppDatabase {
     return null;
   }
 
-  Future _init() async {
+  Future<Database> _init() async {
     final dir = await getApplicationDocumentsDirectory();
     return openDatabase(
       p.join(dir.path, 'daily_tracker.db'),
