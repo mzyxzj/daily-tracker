@@ -3,8 +3,7 @@
 // 分工：这里只做「取数 + 聚合 + 分享」，不做判断。
 // 判断交给 DSH（deepseek），它拿到 JSON 后按七模板的 prompt 输出复盘。
 //
-// 只有 T1 / T3 / T5 是「纯取数」模板，App 能一键推数据；
-// T2 / T4 / T6 / T7 依赖上一步的结论或需要交互，发生在和 DSH 的对话里。
+// T1–T7 都能一键推数据；T2/T6/T7 依赖的上一层的结论由 DSH 自己先跑一遍。
 //
 // 取数口径对齐「App取数输出规范.md」：给聚合后的中文语义，不给原始行。
 
@@ -13,18 +12,35 @@ import 'dart:convert';
 import 'package:share_plus/share_plus.dart';
 import 'package:sqflite/sqflite.dart';
 
+import 'battery.dart';
 import 'routine.dart';
 
-/// 可以一键推送的模板（其余在对话里继续）。
+/// 七个模板入口。
 const List<Map<String, String>> kPushTemplates = [
-  {'id': 'T1', 'label': '审事', 'desc': '事件设计合不合理'},
-  {'id': 'T3', 'label': '审做', 'desc': '哪些没执行好'},
-  {'id': 'T5', 'label': '判我', 'desc': '到没到上限'},
+  {'id': 'T1', 'label': '审事', 'desc': '事件设计合理吗'},
+  {'id': 'T2', 'label': '处置', 'desc': '可疑事件怎么改'},
+  {'id': 'T3', 'label': '审做', 'desc': '哪些没做好'},
+  {'id': 'T4', 'label': '归因', 'desc': '为什么没做好'},
+  {'id': 'T5', 'label': '判我', 'desc': '到上限了吗'},
+  {'id': 'T6', 'label': '节奏', 'desc': '收口还是加码'},
+  {'id': 'T7', 'label': '定方向', 'desc': '唯一聚焦点'},
 ];
 
 /// 分钟 → HH:mm。
 String _hm(int m) => '${(m ~/ 60).toString().padLeft(2, '0')}:'
     '${(m % 60).toString().padLeft(2, '0')}';
+
+String _ymd(DateTime d) => '${d.year.toString().padLeft(4, '0')}-'
+    '${d.month.toString().padLeft(2, '0')}-'
+    '${d.day.toString().padLeft(2, '0')}';
+
+String _nextDay(String date) {
+  final d = DateTime.tryParse(date);
+  if (d == null) return date;
+  return _ymd(d.add(const Duration(days: 1)));
+}
+
+String _hhmm(String iso) => iso.length >= 16 ? iso.substring(11, 16) : '';
 
 /// 频率转中文：`quota_per_day` + `weekdays`。
 String frequencyText(RoutineDef d) {
@@ -82,6 +98,51 @@ int windowDaysIn(RoutineDef d, DateTime now, int days) {
   return open;
 }
 
+/// 执行来源 → 中文（与复盘证据包一致）。
+String sourceLabel(String s) {
+  switch (s) {
+    case 'pick':
+      return '系统推的';
+    case 'swap':
+      return '自己换的';
+    case 'reject':
+      return '拒绝后轮到的';
+    case 'choose':
+      return '自己挑的';
+    case 'reminder':
+      return '到点提醒';
+    case 'timer':
+      return '步骤计时';
+    case 'quick':
+      return '点 2 分钟版';
+    case 'manual':
+      return '手动开始';
+    default:
+      return s;
+  }
+}
+
+String _feelLabel(int feel) {
+  switch (feel) {
+    case 0:
+      return '太简单';
+    case 1:
+      return '刚好';
+    case 2:
+      return '太难';
+    default:
+      return '';
+  }
+}
+
+int _durMin(Map<String, dynamic> r) {
+  final a = DateTime.tryParse('${r['started_at'] ?? ''}');
+  final b = DateTime.tryParse('${r['ended_at'] ?? ''}');
+  if (a == null || b == null) return 0;
+  final s = b.difference(a).inSeconds;
+  return s <= 0 ? 0 : (s / 60).round();
+}
+
 /// 跑一次取数 + 聚合，返回要分享的 JSON。
 class ReflectBridge {
   static Future<Map<String, dynamic>> build(
@@ -92,6 +153,7 @@ class ReflectBridge {
     String to = '',
   }) async {
     final defs = await RoutineDb.load(db);
+    final enabled = defs.where((d) => d.enabled).toList();
     final now = DateTime.now();
     final start = from.isEmpty
         ? _ymd(now.subtract(const Duration(days: 6)))
@@ -121,22 +183,65 @@ class ReflectBridge {
       return n;
     }
 
+    Map<String, dynamic> digest(RoutineDef d) => {
+          'id': d.id,
+          'name': d.name,
+          'frequency': frequencyText(d),
+          'window': windowText(d),
+          'goal': d.planGoal.isEmpty ? '规划外' : d.planGoal,
+          'goal_level': goalLevelOf(d.planGoal),
+          'rate_7d': {
+            'expected': windowDaysIn(d, now, 7) * d.quotaPerDay,
+            'done': doneCount(d.id),
+          },
+        };
+
     List<Map<String, dynamic>> digestList() => [
-          for (final d in defs)
-            if (d.enabled)
-              {
-                'id': d.id,
-                'name': d.name,
-                'frequency': frequencyText(d),
-                'window': windowText(d),
-                'goal': d.planGoal.isEmpty ? '规划外' : d.planGoal,
-                'goal_level': goalLevelOf(d.planGoal),
-                'rate_7d': {
-                  'expected': windowDaysIn(d, now, 7) * d.quotaPerDay,
-                  'done': doneCount(d.id),
-                },
-              },
+          for (final d in enabled) digest(d),
         ];
+
+    List<Map<String, dynamic>> runsOnDate() {
+      final out = <Map<String, dynamic>>[];
+      for (final r in runs) {
+        if ('${r['date']}' != date) continue;
+        out.add(_runMap(r, nameOf));
+      }
+      return out;
+    }
+
+    List<Map<String, dynamic>> trendList() => [
+          for (final d in enabled)
+            {
+              'name': d.name,
+              'weekly': _weekly(d, runs, now),
+            },
+        ];
+
+    Future<List<Map<String, dynamic>>> problems() async {
+      final out = <Map<String, dynamic>>[];
+      for (final r in runs) {
+        if ('${r['date']}' != date) continue;
+        if (RoutineDb.endStateOf(r) == kEndDone) continue;
+        final m = _runMap(r, nameOf);
+        final rid = (r['routine_id'] as num?)?.toInt() ?? 0;
+        try {
+          final fb = await db.query(
+            'routine_feedback',
+            columns: ['energy'],
+            where: 'routine_id = ? AND at >= ? AND at < ?',
+            whereArgs: [rid, date, _nextDay(date)],
+            orderBy: 'id DESC',
+            limit: 1,
+          );
+          if (fb.isNotEmpty) {
+            final e = (fb.first['energy'] as num?)?.toInt();
+            if (e != null) m['energy'] = batteryName(e);
+          }
+        } catch (_) {}
+        out.add(m);
+      }
+      return out;
+    }
 
     switch (template) {
       case 'T1':
@@ -147,24 +252,29 @@ class ReflectBridge {
           'data': {'routines': digestList()},
         };
 
+      case 'T2':
+        return {
+          'v': 1,
+          'template': 'T2',
+          'date': date,
+          'hint': '先按 T1 判出可疑事件，再只对可疑的给处置',
+          'data': {'routines': digestList()},
+        };
+
       case 'T3':
         return {
           'v': 1,
           'template': 'T3',
           'date': date,
-          'data': {
-            'runs': [
-              for (final r in runs)
-                if ('${r['date']}' == date)
-                  {
-                    'name': nameOf[(r['routine_id'] as num?)?.toInt()] ?? '事件',
-                    'done': '${(r['done_steps'] as num?)?.toInt() ?? 0}/'
-                        '${(r['total_steps'] as num?)?.toInt() ?? 0}',
-                    'duration_min': _durMin(r),
-                    'abort_reason': '${r['abort_reason'] ?? ''}',
-                  },
-            ],
-          },
+          'data': {'runs': runsOnDate()},
+        };
+
+      case 'T4':
+        return {
+          'v': 1,
+          'template': 'T4',
+          'date': date,
+          'data': {'problems': await problems()},
         };
 
       case 'T5':
@@ -172,15 +282,40 @@ class ReflectBridge {
           'v': 1,
           'template': 'T5',
           'range': {'from': start, 'to': end},
+          'data': {'trends': trendList()},
+        };
+
+      case 'T6':
+        {
+          var newCount = 0;
+          try {
+            final rows = await db.query('routines',
+                columns: ['id'], where: 'created_at >= ?', whereArgs: [start]);
+            newCount = rows.length;
+          } catch (_) {}
+          return {
+            'v': 1,
+            'template': 'T6',
+            'date': date,
+            'hint': '先看趋势判断到没到上限，再给节奏决策',
+            'data': {
+              'total_events': enabled.length,
+              'new_this_period': newCount,
+              'routines': digestList(),
+              'trends': trendList(),
+            },
+          };
+        }
+
+      case 'T7':
+        return {
+          'v': 1,
+          'template': 'T7',
+          'date': date,
+          'hint': '只挑一个高价值但完成率不高的事件，定一个方向',
           'data': {
-            'trends': [
-              for (final d in defs)
-                if (d.enabled)
-                  {
-                    'name': d.name,
-                    'weekly': _weekly(d, runs, now),
-                  },
-            ],
+            'routines': digestList(),
+            'trends': trendList(),
           },
         };
 
@@ -196,16 +331,20 @@ class ReflectBridge {
   }
 }
 
-String _ymd(DateTime d) => '${d.year.toString().padLeft(4, '0')}-'
-    '${d.month.toString().padLeft(2, '0')}-'
-    '${d.day.toString().padLeft(2, '0')}';
-
-int _durMin(Map<String, dynamic> r) {
-  final a = DateTime.tryParse('${r['started_at'] ?? ''}');
-  final b = DateTime.tryParse('${r['ended_at'] ?? ''}');
-  if (a == null || b == null) return 0;
-  final s = b.difference(a).inSeconds;
-  return s <= 0 ? 0 : (s / 60).round();
+Map<String, dynamic> _runMap(Map<String, dynamic> r, Map<int, String> nameOf) {
+  final rid = (r['routine_id'] as num?)?.toInt() ?? 0;
+  return {
+    'name': nameOf[rid] ?? '事件',
+    'date': '${r['date'] ?? ''}',
+    'done': '${(r['done_steps'] as num?)?.toInt() ?? 0}/'
+        '${(r['total_steps'] as num?)?.toInt() ?? 0}',
+    'duration_min': _durMin(r),
+    'started_at': _hhmm('${r['started_at'] ?? ''}'),
+    'source': sourceLabel('${r['source'] ?? ''}'),
+    'abort_reason': '${r['abort_reason'] ?? ''}',
+    'completed': RoutineDb.endStateOf(r) == kEndDone,
+    'feel': _feelLabel((r['feel'] as num?)?.toInt() ?? -1),
+  };
 }
 
 /// 近 3 周，每周的「做成 / 尝试」次数（settled = done 或 aborted）。

@@ -31,6 +31,11 @@ RoutineDef _def({
     );
 
 void main() {
+  test('七个模板都在入口里', () {
+    expect(kPushTemplates.map((e) => e['id']).toList(),
+        ['T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7']);
+  });
+
   test('frequencyText：每天 / 指定星期', () {
     expect(frequencyText(_def()), '每天1次');
     expect(frequencyText(_def(quota: 2)), '每天2次');
