@@ -16,6 +16,7 @@ class EventReminders {
     int routineId = 0,
     int stepIndex = 0,
     bool quick = false,
+    int runId = 0,
   }) async {
     try {
       return await channel.invokeMethod<bool>('startStepTimer', {
@@ -25,6 +26,8 @@ class EventReminders {
         'routineId': routineId,
         'stepIndex': stepIndex,
         'quick': quick,
+        // 到点回到执行页时必须恢复同一条 run，不能新建。
+        'runId': runId,
       }) ?? false;
     } on MissingPluginException {
       return false;

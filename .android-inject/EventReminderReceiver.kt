@@ -158,6 +158,7 @@ object AlarmRinger {
 
 object EventReminders {
     const val ROUTINE_ID = "dt_reminder_routine_id"
+    const val RUN_ID = "dt_reminder_run_id"
     const val STEP_INDEX = "dt_reminder_step_index"
     const val STEP_QUICK = "dt_reminder_step_quick"
     const val CHANNEL = "event_alarms_v3"
@@ -285,7 +286,8 @@ object EventReminders {
 
     /// 步骤计时到点：前台服务 + 系统闹钟双保险，App 退到后台、锁屏、进程被杀也照响。
     fun startStepTimer(context: Context, endAt: Long, step: String, routine: String,
-                       routineId: Long, stepIndex: Int, quick: Boolean): Boolean {
+                       routineId: Long, stepIndex: Int, quick: Boolean,
+                       runId: Long = 0L): Boolean {
         if (endAt <= 0) {
             noteStepTimerError(context, "无效的结束时间")
             return false
@@ -298,6 +300,7 @@ object EventReminders {
                 .putString("step", step)
                 .putString("routine", routine)
                 .putLong("routine_id", routineId)
+                .putLong("run_id", runId)
                 .putInt("step_index", stepIndex)
                 .putBoolean("quick", quick)
                 .commit()
@@ -347,6 +350,7 @@ object EventReminders {
             val step = prefs.getString("step", "") ?: ""
             val routine = prefs.getString("routine", "") ?: ""
             val routineId = prefs.getLong("routine_id", 0)
+            val runId = prefs.getLong("run_id", 0)
             val stepIndex = prefs.getInt("step_index", 0)
             val quick = prefs.getBoolean("quick", false)
             prefs.edit().clear().apply()
@@ -358,7 +362,7 @@ object EventReminders {
                     AlarmRinger.start(context)
                 } else {
                     showStepTimer(context, context.getSystemService(NotificationManager::class.java),
-                        step, routine, routineId, stepIndex, quick)
+                        step, routine, routineId, runId, stepIndex, quick)
                 }
             }
         } catch (e: Exception) {
@@ -387,7 +391,8 @@ object EventReminders {
     }
 
     private fun showStepTimer(context: Context, manager: NotificationManager, step: String,
-                              routine: String, routineId: Long, stepIndex: Int, quick: Boolean) {
+                              routine: String, routineId: Long, runId: Long,
+                              stepIndex: Int, quick: Boolean) {
         createChannel(context)
         val open = Intent(context, MainActivity::class.java)
             .setAction(STEP_OPEN)
@@ -395,6 +400,7 @@ object EventReminders {
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(ROUTINE_ID, routineId)
+            .putExtra(RUN_ID, runId)
             .putExtra(STEP_INDEX, stepIndex)
             .putExtra(STEP_QUICK, quick)
         val content = PendingIntent.getActivity(

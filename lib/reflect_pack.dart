@@ -571,6 +571,9 @@ Future<ReflectPack> buildReviewPack(
           tail.add('完成 $doneSteps/$totalSteps 步');
         } else if (state == kEndAborted) {
           tail.add('中途停下（点了「这次不做了」，做到 $doneSteps/$totalSteps）');
+        } else if (state == kEndPaused) {
+          // 暂停只是保留现场，不是完成也不是中断——按未结算统一处理。
+          tail.add('未结算（暂停中，没点按钮结束，不代表没做）');
         } else {
           tail.add('未结算（没点按钮就离开，不代表没做）');
         }
@@ -1163,7 +1166,10 @@ Future<List<String>> _loadAttentionLines(
         settled.where((r) => states[r['id']] == kEndDone).length;
     final abortedCount =
         settled.where((r) => states[r['id']] == kEndAborted).length;
-    final unsetCount = states.values.where((v) => v == kEndUnset).length;
+    // paused 只是保留现场：复盘里按未结算统一处理，不算完成也不算中断。
+    final unsetCount = states.values
+        .where((v) => v == kEndUnset || v == kEndPaused)
+        .length;
     // 旧版「中途退出」信号，和同一条执行的中断记录是同一件事，取大者不重复计。
     final quit = mine
         .where((e) => ((e['signal'] as num?)?.toInt() ?? -1) == kFbQuit)
@@ -1400,7 +1406,7 @@ Future<ReflectPack> buildQuickPack(
           done.add(nm);
         } else if (st == kEndAborted) {
           quit.add('$nm${ab > 0 ? '（第 $ab 步${reason.isEmpty ? '' : '，$reason'}）' : ''}');
-        } else if (st == kEndUnset) {
+        } else if (st == kEndUnset || st == kEndPaused) {
           unset++;
         }
       }

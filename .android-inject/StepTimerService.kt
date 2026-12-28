@@ -158,6 +158,7 @@ class StepTimerService : Service() {
     private fun build(left: Long): Notification {
         val p = prefs
         val routineId = p?.getLong("routine_id", 0L) ?: 0L
+        val runId = p?.getLong("run_id", 0L) ?: 0L
         val stepIndex = p?.getInt("step_index", 0) ?: 0
         val quick = p?.getBoolean("quick", false) ?: false
         val step = (p?.getString("step", "") ?: "").trim()
@@ -167,6 +168,7 @@ class StepTimerService : Service() {
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(EventReminders.ROUTINE_ID, routineId)
+            .putExtra(EventReminders.RUN_ID, runId)
             .putExtra(EventReminders.STEP_INDEX, stepIndex)
             .putExtra(EventReminders.STEP_QUICK, quick)
         val content = PendingIntent.getActivity(

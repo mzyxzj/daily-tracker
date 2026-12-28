@@ -1743,6 +1743,9 @@ class _MedicalPageState extends State<MedicalPage> {
   /// 治疗也是事件：点开始走的是事件执行页（步骤、计时、工具包都跟着走），
   /// 不是原来那个「一个倒计时」的简化版。做完才问一句管不管用。
   Future<void> _startTreat(RoutineDef p) async {
+    // 守卫：今天已有未结束 run 时先处理/结束它，不允许两条未结束 run。
+    final allowed = await guardUnfinishedBeforeStart(context, widget.db, p);
+    if (!allowed || !mounted) return;
     final v = _versions[p.id] ??
         RoutineVersion(routineId: p.id, version: 1, steps: const []);
     final done = await Navigator.of(context).push<bool>(MaterialPageRoute(

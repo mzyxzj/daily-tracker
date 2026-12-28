@@ -392,8 +392,30 @@ class RoutineRun {
   final int feel; // -1 没打分 / 0 太简单 / 1 刚好 / 2 太难
   final bool completed;
 
-  /// 结局：done / aborted / unset / discard，见 RoutineDb.endStateOf。
+  /// 结局：done / aborted / unset / discard / paused，见 RoutineDb.endStateOf。
   final String endState;
+
+  /// 是否 2 分钟版（恢复现场要沿用原来的脚本）。
+  final bool quick;
+
+  /// 开始来源（pick / swap / reject / choose / reminder ……）。
+  final String source;
+
+  /// 下一步下标（0 基）；等于步骤数表示已走完、停在收尾面板。
+  final int curStep;
+
+  /// 步骤计时：到点时间（Unix 毫秒，0 = 没在计时）与对应步骤下标（-1 = 无）。
+  final int timerEnd;
+  final int timerStep;
+
+  /// 步骤日志原始 JSON（每步完成/跳过的时间戳）。
+  final String stepLogRaw;
+
+  /// 开始那一刻的电量档（0 / 1 / 2，-1 = 没记到）。
+  final int startTier;
+
+  /// 中断原因（只有 aborted 时会有）。
+  final String abortReason;
 
   const RoutineRun({
     required this.id,
@@ -408,7 +430,43 @@ class RoutineRun {
     this.feel = -1,
     this.completed = false,
     this.endState = '',
+    this.quick = false,
+    this.source = '',
+    this.curStep = 0,
+    this.timerEnd = 0,
+    this.timerStep = -1,
+    this.stepLogRaw = '',
+    this.startTier = -1,
+    this.abortReason = '',
   });
+
+  /// 解析出来的步骤日志。
+  List<Map<String, dynamic>> get stepLog {
+    final raw = stepLogRaw.trim();
+    if (raw.isEmpty) return const [];
+    try {
+      final d = jsonDecode(raw);
+      if (d is List) {
+        return d
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+      }
+    } catch (_) {}
+    return const [];
+  }
+
+  /// 跳过了几步：从日志里数，避免再加一列。
+  int get skippedSteps {
+    var n = 0;
+    for (final e in stepLog) {
+      if (e['skip'] == true) n++;
+    }
+    return n;
+  }
+
+  /// 今天还没结束（进行中 / 暂停）。
+  bool get isUnfinished => endState.isEmpty || endState == kEndPaused;
 
   static RoutineRun fromRow(Map row) => RoutineRun(
         id: (row['id'] as num?)?.toInt() ?? 0,
@@ -423,6 +481,14 @@ class RoutineRun {
         feel: (row['feel'] as num?)?.toInt() ?? -1,
         completed: (row['completed'] as num?)?.toInt() == 1,
         endState: '${row['end_state'] ?? ''}',
+        quick: (row['quick'] as num?)?.toInt() == 1,
+        source: '${row['source'] ?? ''}',
+        curStep: (row['cur_step'] as num?)?.toInt() ?? 0,
+        timerEnd: (row['timer_end'] as num?)?.toInt() ?? 0,
+        timerStep: (row['timer_step'] as num?)?.toInt() ?? -1,
+        stepLogRaw: '${row['step_log'] ?? ''}',
+        startTier: (row['start_tier'] as num?)?.toInt() ?? -1,
+        abortReason: '${row['abort_reason'] ?? ''}',
       );
 }
 
@@ -644,6 +710,7 @@ RoutinePick? pickRoutine({
   required int energy,
   required DateTime now,
   Map<int, LearnScore> learn = const {},
+  int avoidId = 0,
 }) {
   final candidates = <RoutineDef>[];
   final scores = <int, double>{};
@@ -697,13 +764,25 @@ RoutinePick? pickRoutine({
 
   if (candidates.isEmpty) return null;
   candidates.sort((a, b) => (scores[b.id] ?? 0).compareTo(scores[a.id] ?? 0));
-  final top = candidates.first;
+  // 去重：上一条刚展示过的事件，这一轮只要还有别的候选就先让开。
+  // 只剩它一个时才放行（不然「这个点只有这一件」会变成永远不推）。
+  var topIndex = 0;
+  if (avoidId > 0 &&
+      candidates.length > 1 &&
+      candidates.first.id == avoidId) {
+    topIndex = 1;
+  }
+  final top = candidates[topIndex];
+  final others = <RoutineDef>[
+    for (var i = 0; i < candidates.length; i++)
+      if (i != topIndex) candidates[i],
+  ];
   return RoutinePick(
     routine: top,
     version: versions[top.id] ??
         RoutineVersion(routineId: top.id, version: 1, steps: const []),
     reason: reasons[top.id] ?? '',
-    others: candidates.skip(1).toList(),
+    others: others,
   );
 }
 
@@ -720,8 +799,21 @@ const String kEndAborted = 'aborted';
 const String kEndUnset = 'unset';
 const String kEndDiscard = 'discard';
 
+/// 执行中途离开 / 切后台：保留现场，首页首屏给「继续」入口。
+/// 和其它结局一样占「今天未结束 run」的那个唯一位置，但不算完成、也不算中断。
+const String kEndPaused = 'paused';
+
 /// 旧版本（V6.15 ～ V6.16）在 dispose 里补记时写死的原因。
 const String kAutoCloseReason = '离开太久自动收掉';
+
+/// 今天已经有一条没结束的 run（进行中 / 暂停），不允许再开第二条。
+class UnfinishedRunException implements Exception {
+  final RoutineRun existing;
+  const UnfinishedRunException(this.existing);
+
+  @override
+  String toString() => 'UnfinishedRunException(run=${existing.id})';
+}
 
 class RoutineDb {
   /// 一行执行记录的结局。规则只有一条：看有没有人明确按过按钮。
@@ -880,6 +972,8 @@ class RoutineDb {
     // v31：结局四态。只有明确点了按钮才算「完成 / 中断」；系统自己收掉、
     // 按返回、切出去没回来的，一律「未结算」；0 步秒退的「误触」。
     await _ensureColumn(db, 'routine_runs', 'end_state', "TEXT DEFAULT ''");
+    // v37：执行中断 → 暂停/继续。记下一步下标与本步计时，离开时 checkpoint。
+    await ensureRunColumns(db);
     // v33：事件挂到规划目标（V6.20）。空 = 没挂，复盘算「规划外」。
     await _ensureColumn(db, 'routines', 'plan_goal', "TEXT DEFAULT ''");
     await ensureReminderColumns(db);
@@ -912,6 +1006,13 @@ class RoutineDb {
       if (info.any((r) => '${r['name']}' == column)) return;
       await db.execute('ALTER TABLE $table ADD COLUMN $column $def');
     } catch (_) {}
+  }
+
+  /// V6.24.22（DB 37）：暂停/继续需要的三列。幂等，重复调用不会报错。
+  static Future<void> ensureRunColumns(Database db) async {
+    await _ensureColumn(db, 'routine_runs', 'cur_step', 'INTEGER DEFAULT 0');
+    await _ensureColumn(db, 'routine_runs', 'timer_end', 'INTEGER DEFAULT 0');
+    await _ensureColumn(db, 'routine_runs', 'timer_step', 'INTEGER DEFAULT -1');
   }
 
   /// V6.1：医疗的「治疗」并进事件表。
@@ -1465,8 +1566,166 @@ class RoutineDb {
     return rows.map(RoutineRun.fromRow).toList();
   }
 
+  /// 今天还没结束的执行（end_state 为 '' 或 'paused'），最多一条。
+  static Future<RoutineRun?> unfinishedRun(Database db,
+      {DateTime? now}) async {
+    final t = now ?? DateTime.now();
+    try {
+      await ensureRunColumns(db);
+      final rows = await db.query(
+          'routine_runs',
+          where: "date = ? AND (end_state IS NULL OR end_state = '' OR end_state = ?)",
+          whereArgs: [_dateKey(t), kEndPaused],
+          orderBy: 'id DESC',
+          limit: 1);
+      if (rows.isEmpty) return null;
+      return RoutineRun.fromRow(rows.first);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 取某条 run（暂停恢复 / 系统闹钟按 runId 找回同一条）。
+  static Future<RoutineRun?> loadRun(Database db, int id) async {
+    if (id <= 0) return null;
+    try {
+      await ensureRunColumns(db);
+      final rows = await db.query('routine_runs',
+          where: 'id = ?', whereArgs: [id], limit: 1);
+      if (rows.isEmpty) return null;
+      return RoutineRun.fromRow(rows.first);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 取某个事件的**指定版本**步骤。版本不存在返回 null（用来区分「空脚本」和「原版本丢了」）。
+  static Future<RoutineVersion?> loadVersion(
+      Database db, int routineId, int version) async {
+    try {
+      final rows = await db.query('routine_versions',
+          where: 'routine_id = ? AND version = ?',
+          whereArgs: [routineId, version],
+          limit: 1);
+      if (rows.isEmpty) return null;
+      final r = rows.first;
+      return RoutineVersion(
+        routineId: routineId,
+        version: (r['version'] as num?)?.toInt() ?? version,
+        steps: _parseSteps('${r['steps_json'] ?? ''}'),
+        source: '${r['source'] ?? ''}',
+        note: '${r['note'] ?? ''}',
+        createdAt: '${r['created_at'] ?? ''}',
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 跨天还没结束的 run：下次进来转 unset（走首页原「未结算」补记）。
+  /// 只处理 date 早于今天的；今天正在进行的/暂停的不动。
+  static Future<int> expireUnfinishedRuns(Database db, {DateTime? now}) async {
+    final today = _dateKey(now ?? DateTime.now());
+    try {
+      await ensureRunColumns(db);
+      final rows = await db.query(
+          'routine_runs',
+          columns: ['id'],
+          where:
+              "date < ? AND (end_state IS NULL OR end_state = '' OR end_state = ?)",
+          whereArgs: [today, kEndPaused]);
+      for (final r in rows) {
+        await db.update('routine_runs', {'end_state': kEndUnset},
+            where: 'id = ?', whereArgs: [r['id']]);
+      }
+      return rows.length;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  /// 把今天还没结束的 run 都标成 paused（30 分钟自动回首页前调用）。
+  /// 只改 end_state，不写 ended_at、不动进度与计时。
+  static Future<int> pauseUnfinishedRuns(Database db, {DateTime? now}) async {
+    final today = _dateKey(now ?? DateTime.now());
+    try {
+      await ensureRunColumns(db);
+      final rows = await db.query(
+          'routine_runs',
+          columns: ['id'],
+          where:
+              "date = ? AND (end_state IS NULL OR end_state = '' OR end_state = ?)",
+          whereArgs: [today, kEndPaused]);
+      for (final r in rows) {
+        await db.update('routine_runs', {'end_state': kEndPaused},
+            where: 'id = ?', whereArgs: [r['id']]);
+      }
+      return rows.length;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  /// 把某条未结束的 run 过期成 unset（跨天 / 原版本丢失）。
+  static Future<void> expireRun(Database db, int id,
+      {String state = kEndUnset}) async {
+    try {
+      await ensureRunColumns(db);
+      await db.update('routine_runs', {'end_state': state},
+          where: 'id = ?', whereArgs: [id]);
+    } catch (_) {}
+  }
+
+  /// 离开页面算不算误触：0 步、无日志、还在第 0 步、进页不到 10 秒（且不是续做）。
+  static bool isMistouch({
+    required int doneSteps,
+    required int curStep,
+    required String stepLog,
+    required Duration elapsed,
+    bool resumed = false,
+  }) {
+    if (resumed) return false;
+    if (doneSteps != 0 || curStep != 0) return false;
+    if (stepLog.trim().isNotEmpty) return false;
+    return !elapsed.isNegative && elapsed.inSeconds < 10;
+  }
+
+  /// 暂停 checkpoint：把当前现场立刻落库，end_state='paused'。
+  /// **不写 ended_at，不转 unset**——人回来还是同一条 run。
+  static Future<void> checkpointRun(
+    Database db,
+    int id, {
+    required int doneSteps,
+    required int totalSteps,
+    required int curStep,
+    required int timerEnd,
+    required int timerStep,
+    required String stepLog,
+  }) async {
+    try {
+      await ensureRunColumns(db);
+      await db.update(
+          'routine_runs',
+          {
+            'done_steps': doneSteps,
+            'total_steps': totalSteps,
+            'cur_step': curStep,
+            'timer_end': timerEnd,
+            'timer_step': timerStep,
+            'step_log': stepLog,
+            'end_state': kEndPaused,
+          },
+          where: 'id = ?',
+          whereArgs: [id]);
+    } catch (_) {}
+  }
+
   static Future<int> startRun(Database db, RoutineDef r, int totalSteps,
-      {bool quick = false, String source = '', int startTier = -1}) async {
+      {bool quick = false,
+      String source = '',
+      int startTier = -1,
+      DateTime? now}) async {
+    final t = now ?? DateTime.now();
     try {
       // 老库可能还没跑到 V6.15 / V6.16 的补列（测试里直接建库时）：补一下，
       // 不能因为一条新字段让「开始」写不进去。
@@ -1476,18 +1735,27 @@ class RoutineDb {
       await _ensureColumn(db, 'routine_runs', 'step_log', "TEXT DEFAULT ''");
       await _ensureColumn(db, 'routine_runs', 'start_tier', 'INTEGER DEFAULT -1');
       await _ensureColumn(db, 'routine_runs', 'end_state', "TEXT DEFAULT ''");
+      await ensureRunColumns(db);
     } catch (_) {}
+    // 跨天未结束的先过期；然后今天只允许一条未结束 run（暂停也占位）。
+    await expireUnfinishedRuns(db, now: t);
+    final existing = await unfinishedRun(db, now: t);
+    if (existing != null) throw UnfinishedRunException(existing);
     return db.insert('routine_runs', {
       'routine_id': r.id,
       'version': r.activeVersion,
-      'date': _dateKey(DateTime.now()),
-      'started_at': DateTime.now().toIso8601String(),
+      'date': _dateKey(t),
+      'started_at': t.toIso8601String(),
       'total_steps': totalSteps,
       'feel': -1,
       'completed': 0,
       'quick': quick ? 1 : 0,
       'source': source,
       'start_tier': startTier,
+      'cur_step': 0,
+      'timer_end': 0,
+      'timer_step': -1,
+      'end_state': '',
     });
   }
 
@@ -1502,31 +1770,35 @@ class RoutineDb {
     String abortReason = '',
     String stepLog = '',
     String endState = '',
+    int? curStep,
   }) async {
     try {
       await _ensureColumn(db, 'routine_runs', 'abort_reason', "TEXT DEFAULT ''");
       await _ensureColumn(db, 'routine_runs', 'step_log', "TEXT DEFAULT ''");
       await _ensureColumn(db, 'routine_runs', 'end_state', "TEXT DEFAULT ''");
+      await ensureRunColumns(db);
     } catch (_) {}
     // 没显式给结局时按最保守的算：完成了才算完成，其余都是「未结算」。
     final st = endState.isNotEmpty
         ? endState
         : (completed ? kEndDone : kEndUnset);
-    await db.update(
-        'routine_runs',
-        {
-          'ended_at': DateTime.now().toIso8601String(),
-          'done_steps': doneSteps,
-          'total_steps': totalSteps,
-          'aborted_at': abortedAt,
-          'feel': feel,
-          'completed': completed ? 1 : 0,
-          'abort_reason': abortReason,
-          'step_log': stepLog,
-          'end_state': st,
-        },
-        where: 'id = ?',
-        whereArgs: [id]);
+    final patch = <String, Object?>{
+      'ended_at': DateTime.now().toIso8601String(),
+      'done_steps': doneSteps,
+      'total_steps': totalSteps,
+      'aborted_at': abortedAt,
+      'feel': feel,
+      'completed': completed ? 1 : 0,
+      'abort_reason': abortReason,
+      'step_log': stepLog,
+      'end_state': st,
+      // 完成 / 跳过 / 不做了才清计时；系统闹钟也由页面同步撤掉。
+      'timer_end': 0,
+      'timer_step': -1,
+    };
+    if (curStep != null) patch['cur_step'] = curStep;
+    await db.update('routine_runs', patch,
+        where: 'id = ?', whereArgs: [id]);
   }
 
   /// 最近两天还没结算的执行（没点过任何按钮就离开了）。首页拿来补一句。

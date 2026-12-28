@@ -91,7 +91,7 @@ class AppDatabase {
     final dir = await getApplicationDocumentsDirectory();
     return openDatabase(
       p.join(dir.path, 'daily_tracker.db'),
-      version: 36,
+      version: 37,
       onCreate: (db, v) async {
         await db.execute('CREATE TABLE status_items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, type TEXT NOT NULL, allow_inherit INTEGER DEFAULT 1, sort_order INTEGER DEFAULT 0)');
         await db.execute('CREATE TABLE status_records (id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, date TEXT NOT NULL, value TEXT DEFAULT "", UNIQUE(item_id, date))');
@@ -270,6 +270,11 @@ class AppDatabase {
           // V6.24.14 给 focus_dimensions 加了 hidden 列，但当时没升库版本，
           // 老库（version 35）升级后缺列，导致保存聚焦 / 删维度报「no column named hidden」。
           await FocusBoardDb.migrate(db);
+        }
+        if (oldV < 37) {
+          // V6.24.22：执行中断 → 暂停/继续。routine_runs 补 cur_step / timer_end / timer_step。
+          // 幂等：已有列就跳过。
+          try { await RoutineDb.ensureRunColumns(db); } catch (_) {}
         }
       },
     );
@@ -800,12 +805,13 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
         if (target == null || !mounted) break;
         final rid = (target['routineId'] as num?)?.toInt() ?? 0;
         if (rid <= 0) break;
+        final runId = (target['runId'] as num?)?.toInt() ?? 0;
         final stepIndex = (target['stepIndex'] as num?)?.toInt() ?? 0;
         final quick = target['quick'] == true;
         final Database db = await AppDatabase.instance.database;
         if (!mounted) break;
         await openStepTimerTarget(context, db, rid,
-            stepIndex: stepIndex, quick: quick);
+            stepIndex: stepIndex, quick: quick, runId: runId);
       }
     } on MissingPluginException {
       // Desktop and widget tests have no Android reminder channel.
@@ -950,9 +956,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
           DateTime.now().difference(left).inMinutes >= 30 &&
           mounted &&
           Navigator.of(context, rootNavigator: true).canPop()) {
-        Navigator.of(context, rootNavigator: true)
-            .popUntil((r) => r.isFirst);
-        if (mounted) setState(() => _idx = 0);
+        unawaited(_pauseAndReturnHome());
       }
       _clip?.start();
       _clip?.checkNow();
@@ -966,6 +970,18 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       _leftAt ??= DateTime.now();
       _clip?.stop();
     }
+  }
+
+  /// 离开 30 分钟自动回「现在」：回之前先把正在执行的 run 记为 paused，
+  /// 这样首页首屏给的是「继续」，而不是把现场丢掉。
+  Future<void> _pauseAndReturnHome() async {
+    try {
+      final db = await AppDatabase.instance.database;
+      await RoutineDb.pauseUnfinishedRuns(db);
+    } catch (_) {}
+    if (!mounted) return;
+    Navigator.of(context, rootNavigator: true).popUntil((r) => r.isFirst);
+    if (mounted) setState(() => _idx = 0);
   }
 
   void _onShareFound(ParsedShare share) {

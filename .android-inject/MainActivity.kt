@@ -46,6 +46,7 @@ class MainActivity : FlutterActivity() {
     private var pendingToolId: Int = 0
     private var reminderChannel: MethodChannel? = null
     private var pendingStepRoutineId: Long = 0
+    private var pendingStepRunId: Long = 0
     private var pendingStepIndex: Int = 0
     private var pendingStepQuick: Boolean = false
 
@@ -111,13 +112,16 @@ class MainActivity : FlutterActivity() {
         // 步骤计时到点，系统闹钟直接拉起本页（Activity PendingIntent 通道）。
         if (intent.action == EventReminders.STEP_OPEN) {
             val rid = intent.getLongExtra(EventReminders.ROUTINE_ID, 0)
+            val runId = intent.getLongExtra(EventReminders.RUN_ID, 0)
             val idx = intent.getIntExtra(EventReminders.STEP_INDEX, 0)
             val quick = intent.getBooleanExtra(EventReminders.STEP_QUICK, false)
             intent.removeExtra(EventReminders.ROUTINE_ID)
+            intent.removeExtra(EventReminders.RUN_ID)
             intent.removeExtra(EventReminders.STEP_INDEX)
             intent.removeExtra(EventReminders.STEP_QUICK)
             if (rid > 0) {
                 pendingStepRoutineId = rid
+                pendingStepRunId = runId
                 pendingStepIndex = if (idx < 0) 0 else idx
                 pendingStepQuick = quick
                 EventReminders.clearNotification(this, EventReminders.STEP_TAG)
@@ -202,14 +206,17 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "takeOpenedStep" -> {
                         val rid = pendingStepRoutineId
+                        val runId = pendingStepRunId
                         val idx = pendingStepIndex
                         val quick = pendingStepQuick
                         pendingStepRoutineId = 0
+                        pendingStepRunId = 0
                         pendingStepIndex = 0
                         pendingStepQuick = false
                         if (rid > 0) {
                             result.success(mapOf(
                                 "routineId" to rid,
+                                "runId" to runId,
                                 "stepIndex" to idx,
                                 "quick" to quick
                             ))
@@ -232,11 +239,12 @@ class MainActivity : FlutterActivity() {
                         val step = call.argument<String>("step") ?: ""
                         val routine = call.argument<String>("routine") ?: ""
                         val routineId = call.argument<Number>("routineId")?.toLong() ?: 0L
+                        val runId = call.argument<Number>("runId")?.toLong() ?: 0L
                         val stepIndex = call.argument<Number>("stepIndex")?.toInt() ?: 0
                         val quick = call.argument<Boolean>("quick") ?: false
                         result.success(EventReminders.startStepTimer(
                             this@MainActivity, endAt, step, routine,
-                            routineId, stepIndex, quick))
+                            routineId, stepIndex, quick, runId))
                     }
                     "lastTimerError" ->
                         result.success(EventReminders.lastStepTimerError(this@MainActivity))

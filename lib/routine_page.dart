@@ -95,6 +95,8 @@ Future<void> openScheduledEvent(BuildContext context, Database db, int id,
   // 弹窗有结果（开始 / 先不开始 / 点外面关掉）就收掉正在响的闹铃。
   unawaited(EventReminders.stopRing());
   if (start != true || !context.mounted) return;
+  final allowed = await guardUnfinishedBeforeStart(context, db, routine);
+  if (!allowed || !context.mounted) return;
   final tier = await RoutineDb.energy(db, DateTime.now());
   final material = routine.material == 'culture' ? await _pickMaterial(db) : null;
   if (!context.mounted) return;
@@ -114,46 +116,179 @@ Future<void> openScheduledEvent(BuildContext context, Database db, int id,
   }
 }
 
+/// 恢复同一条 run（暂停继续 / 系统闹钟按 runId 找回）。
+///
+/// 只用原 run 的日期、原 version 的步骤、原 quick / 进度 / 日志 / 计时；
+/// 原版本找不到、跨天、或事件已删 → 这条 run 过期成 unset，不新建。
+/// 返回执行页的结果（true = 完成）。
+Future<bool?> openResumeRun(
+  BuildContext context,
+  Database db,
+  RoutineRun run, {
+  Map<String, dynamic>? material,
+  bool rootNavigator = false,
+}) async {
+  if (!run.isUnfinished || run.date != _todayKey()) {
+    await RoutineDb.expireRun(db, run.id);
+    return false;
+  }
+  final defs = await RoutineDb.load(db);
+  RoutineDef? routine;
+  for (final d in defs) {
+    if (d.id == run.routineId) routine = d;
+  }
+  if (routine == null) {
+    await RoutineDb.expireRun(db, run.id);
+    return false;
+  }
+  final version = await RoutineDb.loadVersion(db, run.routineId, run.version);
+  if (version == null) {
+    // 原版本找不到了：过期成未结算，不拿新版步骤硬续。
+    await RoutineDb.expireRun(db, run.id);
+    return false;
+  }
+  final tier = run.startTier >= 0
+      ? run.startTier
+      : await RoutineDb.energy(db, DateTime.now());
+  final mat = material ??
+      (routine.material == 'culture' ? await _pickMaterial(db) : null);
+  if (!context.mounted) return null;
+  final nav = rootNavigator
+      ? Navigator.of(context, rootNavigator: true)
+      : Navigator.of(context);
+  return nav.push<bool>(MaterialPageRoute(
+    builder: (_) => RoutineRunPage(
+      db: db,
+      routine: routine!,
+      version: version,
+      material: mat,
+      quick: run.quick,
+      source: run.source,
+      tier: tier,
+      resumeRun: run,
+    ),
+  ));
+}
+
+/// 有未结束 run 时，任何入口开始别的事件前先处理当前那一条。
+/// 返回 true = 可以开始新的；false = 用户选择继续/取消。
+Future<bool> guardUnfinishedBeforeStart(
+  BuildContext context,
+  Database db,
+  RoutineDef target,
+) async {
+  await RoutineDb.expireUnfinishedRuns(db);
+  final run = await RoutineDb.unfinishedRun(db);
+  if (run == null) return true;
+  final defs = await RoutineDb.load(db);
+  RoutineDef? cur;
+  for (final d in defs) {
+    if (d.id == run.routineId) cur = d;
+  }
+  if (cur == null) {
+    await RoutineDb.expireRun(db, run.id);
+    return true;
+  }
+  var total = run.totalSteps;
+  if (total <= 0) {
+    if (run.quick) {
+      total = cur.quickSteps.length;
+    } else {
+      total =
+          (await RoutineDb.loadVersion(db, run.routineId, run.version))
+                  ?.steps
+                  .length ??
+              0;
+    }
+  }
+  final curNo = total > 0
+      ? (run.curStep >= total ? total : run.curStep + 1)
+      : 0;
+  if (!context.mounted) return false;
+  final act = await showDialog<String>(
+    context: context,
+    builder: (d) => AlertDialog(
+      title: const Text('还有一件事没做完'),
+      content: Text(
+          '「${cur!.name}」${total > 0 ? ' · 第 $curNo/$total 步' : ''} 还没结束。\n'
+          '先继续或结束它，才能开始「${target.name}」。'),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(d, 'cancel'),
+          child: const Text('取消'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(d, 'end'),
+          child: const Text('结束当前'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(d, 'resume'),
+          child: const Text('继续那件'),
+        ),
+      ],
+    ),
+  );
+  if (act == 'resume') {
+    await openResumeRun(context, db, run);
+    return false;
+  }
+  if (act == 'end') {
+    await RoutineDb.finishRun(
+      db,
+      run.id,
+      doneSteps: run.doneSteps,
+      totalSteps: total,
+      completed: false,
+      abortedAt: total > 0 ? curNo : 0,
+      feel: 2,
+      abortReason: '开始新事件前结束',
+      stepLog: run.stepLogRaw,
+      endState: kEndAborted,
+      curStep: run.curStep,
+    );
+    unawaited(EventReminders.cancelStepTimer());
+    return true;
+  }
+  return false;
+}
+
 /// 步骤计时到点，原生侧把 App 直接拉到前台后落到这里。
 ///
-/// 那一次执行页还在栈上（最常见：切到别的 App 或锁屏），它自己会补判并显示
-/// 「时间到」，这里不用重复推页；如果进程已经被收掉、页面不在了，就按记录下来的
-/// 事件和步骤重新打开执行页，并直接停在「时间到」的状态。
+/// 有 runId 时必须恢复**同一条** run（不新建）；没有 runId 的旧闹钟也只找今天
+/// 同事件未结束的 run 恢复，找不到就不动。
 Future<void> openStepTimerTarget(BuildContext context, Database db, int routineId,
-    {int stepIndex = 0, bool quick = false}) async {
+    {int stepIndex = 0, bool quick = false, int runId = 0}) async {
   if (RoutineRunPage.isActive(routineId)) {
     // 可能正赶上「离开 30 分钟自动回首页」的退场动画；等页面真销毁了再判断。
     await Future<void>.delayed(const Duration(milliseconds: 500));
     if (RoutineRunPage.isActive(routineId) || !context.mounted) return;
   }
-  final routines = await RoutineDb.load(db);
-  final matches = routines.where((r) => r.id == routineId && r.enabled);
-  if (matches.isEmpty || !context.mounted) return;
-  final routine = matches.first;
-  final version = (await RoutineDb.loadVersions(db, [routine]))[routineId];
-  if (version == null || !context.mounted) return;
-  final tier = await RoutineDb.energy(db, DateTime.now());
-  final material = routine.material == 'culture' ? await _pickMaterial(db) : null;
-  if (!context.mounted) return;
-  final done = await Navigator.of(context, rootNavigator: true).push<bool>(
-    MaterialPageRoute(
-      builder: (_) => RoutineRunPage(
-        db: db,
-        routine: routine,
-        version: version,
-        material: material,
-        tier: tier,
-        source: 'timer',
-        quick: quick,
-        initialStep: stepIndex,
-        initialRung: true,
-      ),
-    ),
-  );
+  RoutineRun? run;
+  if (runId > 0) {
+    run = await RoutineDb.loadRun(db, runId);
+    if (run == null) return;
+  } else {
+    final un = await RoutineDb.unfinishedRun(db);
+    if (un != null && un.routineId == routineId) run = un;
+  }
+  if (run == null) return;
+  if (run.date != _todayKey()) {
+    await RoutineDb.expireRun(db, run.id);
+    return;
+  }
+  final done = await openResumeRun(context, db, run, rootNavigator: true);
   if (done == true) {
-    await RoutineDb.recordFeedback(db, routineId, kFbDone, energy: tier,
-        now: DateTime.now(), via: 'timer');
-    await RoutineDb.recordMedicalDone(db, routine, battery: tier);
+    final routines = await RoutineDb.load(db);
+    RoutineDef? routine;
+    for (final r in routines) {
+      if (r.id == run.routineId) routine = r;
+    }
+    final tier = await RoutineDb.energy(db, DateTime.now());
+    await RoutineDb.recordFeedback(db, run.routineId, kFbDone,
+        energy: tier, now: DateTime.now(), via: 'timer');
+    if (routine != null) {
+      await RoutineDb.recordMedicalDone(db, routine, battery: tier);
+    }
   }
 }
 
@@ -189,6 +324,11 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
   Map<int, RoutineVersion> _versions = {};
   List<RoutineRun> _runs = [];
   RoutinePick? _pick;
+
+  /// 今天未结束的 run（进行中 / 暂停）。有它时首屏只给「继续」。
+  RoutineRun? _activeRun;
+  RoutineDef? _activeRoutine;
+  RoutineVersion? _activeVersion;
   Set<int> _skipped = {};
   /// 今天点了几次「不是这个」。到 3 次就改成三选一。
   int _swaps = 0;
@@ -231,11 +371,20 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
     } catch (_) {}
   }
 
+  String get _lastPickKey => 'routine_last_pick_${_todayKey(_now)}';
+
+  Future<void> _rememberPick(int routineId) async {
+    if (routineId <= 0) return;
+    await RoutineDb.setState(widget.db, _lastPickKey, '$routineId');
+  }
+
   Future<void> _load() async {
     final db = widget.db;
     try {
       await RoutineDb.ensureTables(db);
       await RoutineDb.seed(db);
+      // 跨天未结束的 run 下次进入转 unset（走原「未结算」补记）。
+      await RoutineDb.expireUnfinishedRuns(db, now: _now);
       final defs = await RoutineDb.load(db);
       final versions = await RoutineDb.loadVersions(db, defs);
       final runs = await RoutineDb.runsToday(db, _now);
@@ -251,27 +400,57 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
       final swapRaw =
           await RoutineDb.getState(db, 'routine_swaps_${_todayKey(_now)}');
       final swaps = int.tryParse('${swapRaw ?? ''}') ?? 0;
+
+      // 今天未结束的 run（含暂停）：校验事件与原版本是否还在。
+      RoutineRun? active = await RoutineDb.unfinishedRun(db, now: _now);
+      RoutineDef? activeDef;
+      RoutineVersion? activeVer;
+      if (active != null) {
+        for (final d in defs) {
+          if (d.id == active.routineId) activeDef = d;
+        }
+        if (activeDef == null) {
+          await RoutineDb.expireRun(db, active.id);
+          active = null;
+        } else {
+          activeVer =
+              await RoutineDb.loadVersion(db, active.routineId, active.version);
+          if (activeVer == null) {
+            await RoutineDb.expireRun(db, active.id);
+            active = null;
+            activeDef = null;
+          }
+        }
+      }
+
       final pool = defs.where((d) => !skipped.contains(d.id)).toList();
       // 混乱时不推荐任何事。推一条「现在做这个」等于假装人还能做决定，
       // 而混乱的定义就是做不了决定——这时候只该去急救。
       final chaos = e == kChaosTier;
-      final learn = await RoutineDb.learnScores(
-          db, chaos ? 1 : e, energySlot(_now),
-          now: _now);
-      final pick = chaos
-          ? null
-          : pickRoutine(
-              all: pool,
-              versions: versions,
-              runsToday: runs,
-              energy: e,
-              now: _now,
-              learn: learn,
-            );
+      RoutinePick? pick;
+      if (active == null && !chaos) {
+        final learn = await RoutineDb.learnScores(
+            db, chaos ? 1 : e, energySlot(_now),
+            now: _now);
+        final lastRaw = await RoutineDb.getState(db, _lastPickKey);
+        final lastPick = int.tryParse('${lastRaw ?? ''}') ?? 0;
+        pick = pickRoutine(
+          all: pool,
+          versions: versions,
+          runsToday: runs,
+          energy: e,
+          now: _now,
+          learn: learn,
+          avoidId: lastPick,
+        );
+      }
       final material = await _pickMaterial(db);
       final unsettled = await RoutineDb.unsettledRuns(db, now: _now);
-      // 推出去就记一次曝光；30 分钟内同一事件不重复计（见 recordShown）。
-      if (pick != null) await RoutineDb.recordShown(db, pick.routine.id, now: _now);
+      // 有暂停 run 时不显示推荐、不记曝光、不更新「上次推荐」。
+      if (active == null && pick != null) {
+        await RoutineDb.recordShown(db, pick.routine.id, now: _now);
+        await _rememberPick(pick.routine.id);
+      }
       if (!mounted) return;
       setState(() {
         _versions = versions;
@@ -280,6 +459,9 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
         _energy = e;
         _chaos = chaos;
         _pick = pick;
+        _activeRun = active;
+        _activeRoutine = activeDef;
+        _activeVersion = activeVer;
         _skipped = skipped;
         _swaps = swaps;
         _pickSource = 'pick';
@@ -290,6 +472,35 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
     } catch (_) {
       if (mounted) setState(() => _loading = false);
     }
+  }
+
+  /// 继续今天暂停的那条 run（同一条，不新建）。
+  Future<void> _resumeRun(RoutineRun run) async {
+    final routine = _activeRoutine;
+    final before = _energy;
+    final done = await openResumeRun(
+      context,
+      widget.db,
+      run,
+      material: routine?.material == 'culture' ? _material : null,
+    );
+    if (done == true) {
+      await RoutineDb.recordFeedback(
+        widget.db,
+        run.routineId,
+        kFbDone,
+        energy: before,
+        now: _now,
+        via: run.source.isEmpty ? 'resume' : run.source,
+      );
+      if (routine != null && routine.domain == kDomMedical) {
+        await RoutineDb.recordMedicalDone(widget.db, routine, battery: before);
+      }
+      _snack(routine != null && routine.domain == kDomMedical
+          ? '记下了，已进医疗流水'
+          : '记下了');
+    }
+    await _load();
   }
 
   Future<void> _setEnergy(int v) async {
@@ -340,6 +551,7 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
         others: [p.routine, ...p.others.where((e) => e.id != picked.id)],
       );
     });
+    await _rememberPick(picked.id);
   }
 
   /// 卡片上那个「不是这个」。
@@ -375,6 +587,7 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
         others: [...p.others.skip(1), p.routine],
       );
     });
+    await _rememberPick(next.id);
   }
 
   Future<void> _pickFromThree(RoutinePick p) async {
@@ -399,6 +612,7 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
         others: [p.routine, ...p.others.where((e) => e.id != picked.id)],
       );
     });
+    await _rememberPick(picked.id);
   }
 
   Future<RoutineDef?> _sheetPick(List<RoutineDef> pool,
@@ -445,6 +659,12 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
   Future<void> _start({bool quick = false}) async {
     final p = _pick;
     if (p == null) return;
+    // 守卫：今天已有未结束 run 时先处理/结束它，不允许两条未结束 run。
+    final allowed = await guardUnfinishedBeforeStart(context, widget.db, p.routine);
+    if (!allowed || !mounted) {
+      await _load();
+      return;
+    }
     final before = _energy;
     final done = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
@@ -645,16 +865,18 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
                         height: 20,
                         child: CircularProgressIndicator(
                             strokeWidth: 2, color: _kSub)))
-                : _chaos
-                    ? _chaosCard()
-                    : _pick == null
-                        ? _empty()
-                        : _card(_pick!),
+                : _activeRun != null
+                    ? _activeCard()
+                    : _chaos
+                        ? _chaosCard()
+                        : _pick == null
+                            ? _empty()
+                            : _card(_pick!),
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(18, 0, 18, 10),
             child: Text(
-              _pick == null
+              _pick == null && _activeRun == null
                   ? ''
                   : '今天完成 $completed 件 · 左滑工具箱 · 右滑家庭 · 双指上滑聚焦执行',
               textAlign: TextAlign.center,
@@ -851,6 +1073,109 @@ class _RoutineHomePageState extends State<RoutineHomePage> {
               style: TextStyle(fontSize: 12, color: _kSub)),
         ),
       ]),
+    );
+  }
+
+  /// 今天有未结束的 run：首屏只给这一个主动作。
+  /// 计时到点 > 暂停 run > 推荐（推荐此时不显示、不记曝光、不动上次推荐）。
+  Widget _activeCard() {
+    final run = _activeRun!;
+    final r = _activeRoutine!;
+    final total = run.quick
+        ? r.quickSteps.length
+        : (_activeVersion?.steps.length ?? run.totalSteps);
+    final stepNo = total <= 0
+        ? 0
+        : (run.curStep >= total ? total : run.curStep + 1);
+    final timerDue = run.timerEnd > 0 &&
+        run.timerStep >= 0 &&
+        run.timerEnd <= _now.millisecondsSinceEpoch;
+    final label = timerDue
+        ? '${r.name} · 计时已到'
+        : (total > 0
+            ? '继续：${r.name} · 第 $stepNo/$total 步'
+            : '继续：${r.name}');
+    final accent = timerDue
+        ? _kAmber
+        : (r.kind == 'drain'
+            ? _kBlue
+            : (r.kind == 'charge' ? _kAmber : _kSub));
+    return GestureDetector(
+      onTap: () => _resumeRun(run),
+      child: Container(
+        margin: const EdgeInsets.fromLTRB(14, 6, 14, 6),
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 18),
+        decoration: BoxDecoration(
+          color: _kCard,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: accent.withOpacity(0.30)),
+          boxShadow: [
+            BoxShadow(
+                color: accent.withOpacity(0.08),
+                blurRadius: 24,
+                offset: const Offset(0, 8)),
+          ],
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Row(children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                    color: accent.withOpacity(0.14),
+                    borderRadius: BorderRadius.circular(6)),
+                child: Text(timerDue ? '计时已到' : '暂停中',
+                    style: TextStyle(
+                        fontSize: 9.5,
+                        color: accent,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.5)),
+              ),
+              const SizedBox(width: 8),
+              Text(r.windowLabel,
+                  style: const TextStyle(fontSize: 10, color: _kSub)),
+            ]),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                EventIcon(r.icon, size: 60, fallbackFontSize: 34),
+                const SizedBox(height: 14),
+                Text(label,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        fontSize: 22,
+                        height: 1.25,
+                        fontWeight: FontWeight.w700,
+                        color: timerDue ? _kAmber : _kInk,
+                        letterSpacing: -0.4)),
+                const SizedBox(height: 10),
+                Text(
+                    timerDue
+                        ? '到点了，接着做这一步；或者点「知道了」收掉计时'
+                        : '上次没做完，现场还在；点一下从第 $stepNo 步接着做',
+                    style: const TextStyle(
+                        fontSize: 12, height: 1.6, color: _kSub)),
+              ],
+            ),
+            Row(children: [
+              Icon(Icons.play_arrow_rounded, size: 16, color: _kInk),
+              const SizedBox(width: 5),
+              const Text('点一下继续',
+                  style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: _kInk)),
+              const Spacer(),
+              const Text('离开=暂停，自动留在今天',
+                  style: TextStyle(fontSize: 10, color: Colors.white24)),
+            ]),
+          ],
+        ),
+      ),
     );
   }
 
@@ -1051,6 +1376,10 @@ class RoutineRunPage extends StatefulWidget {
   /// 一进来就显示「时间到」（计时在后台已经响过了）。
   final bool initialRung;
 
+  /// 从 DB 恢复同一条 run（暂停继续 / 系统闹钟按 runId 找回）：不新建 run，
+  /// 沿用原 version 步骤、原 quick / 进度 / 日志 / 计时。
+  final RoutineRun? resumeRun;
+
   /// 当前还挂在栈上的执行页。查找：事件 id -> 页数。
   static final Map<int, int> _active = {};
   static bool isActive(int id) => (_active[id] ?? 0) > 0;
@@ -1066,6 +1395,7 @@ class RoutineRunPage extends StatefulWidget {
     this.tier = -1,
     this.initialStep = 0,
     this.initialRung = false,
+    this.resumeRun,
   });
 
   @override
@@ -1080,10 +1410,14 @@ class _RoutineRunPageState extends State<RoutineRunPage>
   bool _finished = false; // 走到收尾面板
   /// 这条 run 的结局已经写进库了。dispose 时靠它判断要不要补记。
   bool _saved = false;
-  /// 主动跳去别的模块（不是做不下去）。这种不算中途退出。
-  bool _jumped = false;
   bool _openStarted = false;
   int? _runId;
+  /// 这一页是续做同一条 run，不是新开。
+  bool _resumed = false;
+  /// 已经在离开页面时 checkpoint 过，dispose 不再重复写。
+  bool _pausedOnExit = false;
+  bool _handlingBack = false;
+  Future<void>? _beginFuture;
   List<RoutineTool> _tools = const [];
 
   /// 每一步做完/跳过的时间戳，复盘用来看是哪一步开始变慢。
@@ -1111,16 +1445,48 @@ class _RoutineRunPageState extends State<RoutineRunPage>
         ifAbsent: () => 1);
     _startedAt = DateTime.now();
     _tier = widget.tier;
-    _idx = widget.initialStep;
-    if (_idx < 0 || _idx >= _steps.length) _idx = 0;
-    if (widget.initialRung && _steps.isNotEmpty) {
-      _timerStep = _idx;
-      _timerEnd = DateTime.now().subtract(const Duration(seconds: 1));
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !_timerRung) _ringTimer();
-      });
+    final run = widget.resumeRun;
+    if (run != null) {
+      _resumed = true;
+      _runId = run.id;
+      _stepLog.addAll(run.stepLog);
+      _done = run.doneSteps;
+      _skipped = run.skippedSteps;
+      _idx = run.curStep;
+      final len = _steps.length;
+      if (len > 0 && _idx >= len) {
+        _idx = len - 1;
+        _finished = true;
+      } else if (_idx < 0) {
+        _idx = 0;
+      }
+      if (run.timerEnd > 0 && run.timerStep >= 0) {
+        _timerEnd = DateTime.fromMillisecondsSinceEpoch(run.timerEnd);
+        _timerStep = run.timerStep;
+        if (!DateTime.now().isBefore(_timerEnd!)) {
+          // 已过期：直接显示「计时已到」，不再排闹钟、不再重复响。
+          _timerRung = true;
+        } else {
+          _timerRung = false;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted || _timerEnd == null || _timerRung) return;
+            _startTickLoop();
+            unawaited(_armSystemTimer());
+          });
+        }
+      }
+    } else {
+      _idx = widget.initialStep;
+      if (_idx < 0 || _idx >= _steps.length) _idx = 0;
+      if (widget.initialRung && _steps.isNotEmpty) {
+        _timerStep = _idx;
+        _timerEnd = DateTime.now().subtract(const Duration(seconds: 1));
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && !_timerRung) _ringTimer();
+        });
+      }
+      _beginFuture = _begin();
     }
-    _begin();
     _loadTools();
     if (_tier < 0) _readTier();
   }
@@ -1190,8 +1556,9 @@ class _RoutineRunPageState extends State<RoutineRunPage>
         tools: _tools,
         tier: _tier,
       );
-      // 这是主动走的，不是「做不下去」——别让 dispose 记成中途退出。
-      _jumped = true;
+      // 这是主动走的，不是「做不下去」——但离开也保留现场（暂停）。
+      await _checkpointPause(allowDiscard: false, leavingPage: true);
+      if (!mounted) return;
       Navigator.of(context).pop(false);
       if (it != null) requestNav(it);
       return;
@@ -1216,12 +1583,97 @@ class _RoutineRunPageState extends State<RoutineRunPage>
   }
 
   Future<void> _begin() async {
-    final id = await RoutineDb.startRun(
-        widget.db, widget.routine, widget.routine.isOpen ? 0 : _steps.length,
-        quick: widget.quick,
-        source: widget.source,
-        startTier: widget.tier);
-    if (mounted) setState(() => _runId = id);
+    try {
+      final id = await RoutineDb.startRun(
+          widget.db, widget.routine, widget.routine.isOpen ? 0 : _steps.length,
+          quick: widget.quick,
+          source: widget.source,
+          startTier: widget.tier);
+      _runId = id;
+      if (mounted) setState(() {});
+    } on UnfinishedRunException {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('还有一件没做完，先继续或结束它')));
+        Navigator.of(context).pop(false);
+      }
+    } catch (_) {
+      if (mounted) setState(() {});
+    }
+  }
+
+  Future<int?> _ensureRunId() async {
+    if (_runId != null) return _runId;
+    final f = _beginFuture;
+    if (f != null) {
+      try {
+        await f;
+      } catch (_) {}
+    }
+    return _runId;
+  }
+
+  String get _logJson => _stepLog.isEmpty ? '' : jsonEncode(_stepLog);
+
+  /// checkpoint 里的 cur_step 是「下一步下标」：走完全部步骤时等于步骤数。
+  int get _checkpointCurStep => _finished ? _steps.length : _idx;
+
+  /// 立刻把现场落库：end_state='paused'，不写 ended_at、不转 unset。
+  /// 保留误触规则：新开 run、0 步、无日志、进页 <10 秒离开 → discard。
+  Future<void> _checkpointPause({
+    bool allowDiscard = false,
+    bool leavingPage = false,
+  }) async {
+    if (_saved) return;
+    final id = await _ensureRunId();
+    if (id == null) return;
+    final log = _logJson;
+    if (allowDiscard &&
+        RoutineDb.isMistouch(
+          doneSteps: _done,
+          curStep: _idx,
+          stepLog: log,
+          elapsed: DateTime.now().difference(_startedAt),
+          resumed: _resumed,
+        )) {
+      await RoutineDb.finishRun(
+        widget.db,
+        id,
+        doneSteps: _done,
+        totalSteps: _steps.length,
+        completed: false,
+        abortedAt: 0,
+        feel: -1,
+        abortReason: '',
+        stepLog: log,
+        endState: kEndDiscard,
+        curStep: _idx,
+      );
+      _saved = true;
+      _pausedOnExit = true;
+      return;
+    }
+    await RoutineDb.checkpointRun(
+      widget.db,
+      id,
+      doneSteps: _done,
+      totalSteps: _steps.length,
+      curStep: _checkpointCurStep,
+      timerEnd: _timerEnd?.millisecondsSinceEpoch ?? 0,
+      timerStep: _timerEnd != null ? _timerStep : -1,
+      stepLog: log,
+    );
+    if (leavingPage) _pausedOnExit = true;
+  }
+
+  Future<void> _handleBack() async {
+    if (_handlingBack) return;
+    _handlingBack = true;
+    if (!_saved) {
+      await _checkpointPause(allowDiscard: true, leavingPage: true);
+    }
+    if (!mounted) return;
+    Navigator.of(context).pop(false);
   }
 
   /// 结束这次执行。
@@ -1238,7 +1690,7 @@ class _RoutineRunPageState extends State<RoutineRunPage>
     String askContext = '',
   }) async {
     _stopTimer();
-    final id = _runId;
+    final id = await _ensureRunId();
     if (id != null) {
       await RoutineDb.finishRun(widget.db, id,
           doneSteps: _done,
@@ -1248,8 +1700,10 @@ class _RoutineRunPageState extends State<RoutineRunPage>
           feel: feel,
           abortReason: abortReason,
           stepLog: _stepLog.isEmpty ? '' : jsonEncode(_stepLog),
-          endState: endState ?? (completed ? kEndDone : kEndUnset));
+          endState: endState ?? (completed ? kEndDone : kEndUnset),
+          curStep: _checkpointCurStep);
       _saved = true;
+      _pausedOnExit = true;
     }
     if (askAi && mounted) {
       await openReflectPage(context,
@@ -1262,7 +1716,7 @@ class _RoutineRunPageState extends State<RoutineRunPage>
   /// 停下来的原因。一个按钮就好——复盘靠它区分「太难」是要拆步骤、
   /// 「太累」是排错时间、「不想做」是该考虑删。
   Future<void> _askAbort() async {
-    const reasons = ['太难了', '太累 / 没电了', '没时间', '被打断了', '不想做'];
+    const reasons = ['太难了', '太累 / 没电了', '没时间', '被打断了', '不想做', '晚点再做'];
     final res = await showModalBottomSheet<Map<String, dynamic>>(
       context: context,
       backgroundColor: _kCard,
@@ -1346,12 +1800,6 @@ class _RoutineRunPageState extends State<RoutineRunPage>
         askContext: ask ? ctx : '');
   }
 
-  /// 「先放着」：明确离开但不宣布失败。不算中断，也不算完成，
-  /// 首页会留一条「未结算」等你有空点一下。
-  Future<void> _park() async {
-    await _finish(completed: false, endState: kEndUnset);
-  }
-
   /// 执行中随时问一句：带上当前事件、第几步、电量。
   Future<void> _askAiNow() async {
     final stepText = _idx < _steps.length ? _steps[_idx].text : '';
@@ -1372,28 +1820,10 @@ class _RoutineRunPageState extends State<RoutineRunPage>
       RoutineRunPage._active[widget.routine.id] = left;
     }
     _timerTick?.cancel();
-    // 离开执行页就不再替这一步计时（切到后台不会 dispose，系统闹钟照常留着）。
-    unawaited(EventReminders.cancelStepTimer());
-    // V6.17：没点过任何按钮就离开（按返回、切出去查东西、被系统收掉、
-    // 离开半小时自动回首页）——记录要补上，但**不能算中断**。
-    // 只有人点了「这次不做了」才是中断；这里一律记「未结算」，
-    // 0 步、几秒内走掉的算「误触」，连「开始过」都不算。
-    if (!_saved && !_jumped && (_runId ?? 0) > 0) {
-      final secs = DateTime.now().difference(_startedAt).inSeconds;
-      final untouched = _done == 0 && _stepLog.isEmpty && _idx == 0;
-      final state = (untouched && secs >= 0 && secs < 10)
-          ? kEndDiscard
-          : kEndUnset;
-      // fire-and-forget：dispose 里不能 await，isolate 还活着，写完就行。
-      RoutineDb.finishRun(widget.db, _runId!,
-          doneSteps: _done,
-          totalSteps: _steps.length,
-          completed: false,
-          abortedAt: 0,
-          feel: -1,
-          abortReason: '',
-          stepLog: _stepLog.isEmpty ? '' : jsonEncode(_stepLog),
-          endState: state);
+    // 离开页面 = 暂停：不取消系统步骤计时（完成/跳过/不做了才清）。
+    // dispose 兜底：如果没经过 PopScope / 生命周期，仍然立刻 checkpoint 成 paused。
+    if (!_saved && !_pausedOnExit) {
+      unawaited(_checkpointPause(allowDiscard: true, leavingPage: true));
     }
     super.dispose();
   }
@@ -1486,7 +1916,8 @@ class _RoutineRunPageState extends State<RoutineRunPage>
       tools: _tools,
       tier: _tier,
     );
-    _jumped = true;
+    await _checkpointPause(allowDiscard: false, leavingPage: true);
+    if (!mounted) return;
     Navigator.of(context).pop(false);
     requestNav(it);
   }
@@ -1531,7 +1962,7 @@ class _RoutineRunPageState extends State<RoutineRunPage>
     return m > 0 ? '$m:${r.toString().padLeft(2, '0')}' : '$s 秒';
   }
 
-  void _startTimer(RoutineStep s) {
+  Future<void> _startTimer(RoutineStep s) async {
     _timerTick?.cancel();
     // 重新计时：先撤掉上一轮可能还挂着的系统闹钟 / 通知。
     unawaited(EventReminders.cancelStepTimer());
@@ -1542,8 +1973,10 @@ class _RoutineRunPageState extends State<RoutineRunPage>
       _timerRung = false;
     });
     _startTickLoop();
+    // 起计时立刻 checkpoint（含 timer_end / timer_step）。
+    await _checkpointPause();
     // 一按下就把到点时间挂给系统闹钟：进程被系统收掉 / 直接锁屏也不会漏。
-    _armSystemTimer();
+    await _armSystemTimer();
   }
 
   /// 开始计时先看系统权限：闹钟与提醒、通知、全屏通知 / 悬浮窗、忽略电池优化。
@@ -1582,17 +2015,18 @@ class _RoutineRunPageState extends State<RoutineRunPage>
   }
 
   /// 计时在后台：把到点时间交给系统闹钟（锁屏 / 别的软件也响）。
-  void _armSystemTimer() {
+  Future<void> _armSystemTimer() async {
     final end = _timerEnd;
     if (end == null || _timerRung || !end.isAfter(DateTime.now())) return;
     final int at = _steps.isEmpty ? 0 : _timerStep.clamp(0, _steps.length - 1);
     final String text = _steps.isEmpty ? '' : _steps[at].text;
-    unawaited(_startSystemTimer(end, text));
+    final int runId = (await _ensureRunId()) ?? 0;
+    await _startSystemTimer(end, text, runId);
   }
 
   /// 真的把闹钟排到系统里。失败时必须说出来——否则界面照常倒计时，
   /// 实际系统闹钟没排上，切到后台或锁屏后到点什么都不会发生。
-  Future<void> _startSystemTimer(DateTime end, String text) async {
+  Future<void> _startSystemTimer(DateTime end, String text, int runId) async {
     final bool ok = await EventReminders.startStepTimer(
       endAt: end,
       routine: widget.routine.name,
@@ -1600,6 +2034,8 @@ class _RoutineRunPageState extends State<RoutineRunPage>
       routineId: widget.routine.id,
       stepIndex: _timerStep,
       quick: widget.quick,
+      // 到点回到执行页必须恢复同一条 run，不能新建。
+      runId: runId,
     );
     if (ok || !mounted) return;
     final String why = await EventReminders.lastTimerError();
@@ -1639,13 +2075,14 @@ class _RoutineRunPageState extends State<RoutineRunPage>
     // 不会再把「负责打开页面的 Activity 闹钟」提前清掉。
     unawaited(EventReminders.dismissStepTimer());
     unawaited(_playAlarmRing());
+    unawaited(_checkpointPause());
     if (!mounted) return;
     final int at = _steps.isEmpty
         ? 0
         : _timerStep.clamp(0, _steps.length - 1);
     final String text = _steps.isEmpty ? '' : _steps[at].text;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text('⏰ 时间到：$text'),
+      content: Text('⏰ 计时已到：$text'),
       backgroundColor: const Color(0xFF92400E),
       duration: const Duration(seconds: 6),
     ));
@@ -1659,11 +2096,14 @@ class _RoutineRunPageState extends State<RoutineRunPage>
     }
   }
 
+  /// 停掉这一步的计时（完成 / 跳过 / 不做了 / 手动点停）。
+  /// 只有这些明确结束计时的动作才撤系统闹钟；暂停/离开不调用这里。
   void _stopTimer() {
     _timerTick?.cancel();
     _timerTick = null;
-    if (_timerEnd == null && _timerStep < 0) return;
     unawaited(EventReminders.cancelStepTimer());
+    if (_timerEnd == null && _timerStep < 0 && !_timerRung) return;
+    if (!mounted) return;
     setState(() {
       _timerEnd = null;
       _timerStep = -1;
@@ -1675,13 +2115,14 @@ class _RoutineRunPageState extends State<RoutineRunPage>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // 人可能正在别的 App 里（「打开一个 App」那一步）或锁屏。
     // 退到后台时必须**停掉页内 250ms 倒计时循环**：进程还活着时它会在后台先跑到点，
-    // 自己调 dismissStepTimer 把刚排上的系统闹钟（尤其是负责打开页面的 Activity 闹钟）
-    // 取消掉，系统就再也不会拉起 App —— 这是「切到桌面后到点没反应」的主因。
+    // 自己调 dismissStepTimer 把刚排上的系统闹钟取消掉，系统就再也不会拉起 App。
     // 到点交给系统闹钟负责；回到前台时如果已经过点，再在这里补判一次。
+    // 退后台 = 暂停：立刻 checkpoint（保留计时，不取消系统闹钟）。
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
       _timerTick?.cancel();
       _timerTick = null;
-      _armSystemTimer();
+      unawaited(_armSystemTimer());
+      unawaited(_checkpointPause(allowDiscard: false));
       return;
     }
     if (state != AppLifecycleState.resumed) return;
@@ -1693,7 +2134,7 @@ class _RoutineRunPageState extends State<RoutineRunPage>
     }
   }
 
-  void _stepDone() {
+  Future<void> _stepDone() async {
     _stopTimer();
     _logStep(false);
     _done++;
@@ -1703,9 +2144,10 @@ class _RoutineRunPageState extends State<RoutineRunPage>
     } else {
       setState(() => _idx++);
     }
+    await _checkpointPause(allowDiscard: false);
   }
 
-  void _stepSkip() {
+  Future<void> _stepSkip() async {
     _stopTimer();
     _logStep(true);
     _skipped++;
@@ -1715,12 +2157,19 @@ class _RoutineRunPageState extends State<RoutineRunPage>
     } else {
       setState(() => _idx++);
     }
+    await _checkpointPause(allowDiscard: false);
   }
 
   @override
   Widget build(BuildContext context) {
     final r = widget.routine;
-    return Scaffold(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        _handleBack();
+      },
+      child: Scaffold(
       backgroundColor: _kBg,
       appBar: AppBar(
         backgroundColor: _kBg,
@@ -1758,6 +2207,7 @@ class _RoutineRunPageState extends State<RoutineRunPage>
             : (_finished
                 ? _feelPanel()
                 : (r.isOpen ? _openBody() : _stepBody())),
+      ),
       ),
     );
   }
@@ -1997,13 +2447,6 @@ class _RoutineRunPageState extends State<RoutineRunPage>
               ),
               Expanded(
                 child: TextButton(
-                  onPressed: _park,
-                  child: const Text('先放着',
-                      style: TextStyle(fontSize: 12, color: _kSub)),
-                ),
-              ),
-              Expanded(
-                child: TextButton(
                   onPressed: _askAbort,
                   child: const Text('这次不做了',
                       style: TextStyle(fontSize: 12, color: _kAmber)),
@@ -2054,7 +2497,7 @@ class _RoutineRunPageState extends State<RoutineRunPage>
             size: 16, color: accent),
         const SizedBox(width: 8),
         Text(
-          rung ? '时间到' : _clock(show),
+          rung ? '计时已到' : _clock(show),
           style: TextStyle(
               fontSize: 16, fontWeight: FontWeight.w700, color: accent),
         ),
@@ -2078,7 +2521,10 @@ class _RoutineRunPageState extends State<RoutineRunPage>
             child: const Text('再来一次', style: TextStyle(fontSize: 11.5)),
           ),
           TextButton(
-            onPressed: _stopTimer,
+            onPressed: () {
+              _stopTimer();
+              unawaited(_checkpointPause(allowDiscard: false));
+            },
             style: TextButton.styleFrom(
               minimumSize: const Size(0, 30),
               padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -2089,7 +2535,10 @@ class _RoutineRunPageState extends State<RoutineRunPage>
           ),
         ] else
           TextButton(
-            onPressed: _stopTimer,
+            onPressed: () {
+              _stopTimer();
+              unawaited(_checkpointPause(allowDiscard: false));
+            },
             style: TextButton.styleFrom(
               minimumSize: const Size(0, 30),
               padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -2167,7 +2616,10 @@ class _RoutineRunPageState extends State<RoutineRunPage>
                   SizedBox(
                     width: double.infinity,
                     child: OutlinedButton(
-                      onPressed: () => setState(() => _finished = true),
+                      onPressed: () {
+                        setState(() => _finished = true);
+                        unawaited(_checkpointPause(allowDiscard: false));
+                      },
                       style: OutlinedButton.styleFrom(
                         foregroundColor: _kInk,
                         side: const BorderSide(color: Colors.white24),
@@ -2186,13 +2638,6 @@ class _RoutineRunPageState extends State<RoutineRunPage>
                           style: TextStyle(fontSize: 10.5, color: _kSub)),
                     ),
                   Row(children: [
-                    Expanded(
-                      child: TextButton(
-                        onPressed: _park,
-                        child: const Text('先放着',
-                            style: TextStyle(fontSize: 12, color: _kSub)),
-                      ),
-                    ),
                     Expanded(
                       child: TextButton(
                         onPressed: _askAbort,
