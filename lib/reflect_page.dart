@@ -15,6 +15,7 @@ import 'package:flutter/services.dart';
 import 'package:sqflite/sqflite.dart';
 
 import 'deepseek_service.dart';
+import 'reflect_bridge.dart';
 import 'reflect_pack.dart';
 
 const Color _ink = Color(0xFF0F172A);
@@ -104,6 +105,7 @@ class _ReflectPageState extends State<ReflectPage> {
   String _quickError = '';
   List<Map<String, dynamic>> _quickHistory = [];
   bool _templatesExpanded = false;
+  bool _shareBusy = false;
 
   // 复盘
   bool _packLoading = false;
@@ -826,6 +828,56 @@ class _ReflectPageState extends State<ReflectPage> {
               ),
           ]),
         ),
+        const SizedBox(height: 10),
+        Container(
+          padding: const EdgeInsets.all(11),
+          decoration: BoxDecoration(
+            color: _card,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: _line),
+          ),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Row(children: [
+              Icon(Icons.ios_share, size: 15, color: _accent),
+              SizedBox(width: 4),
+              Text('一键推给 DSH 分析',
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: _ink)),
+              SizedBox(width: 6),
+              Text('点模板 → 选 dsh-go 分享',
+                  style: TextStyle(fontSize: 11, color: _sub)),
+            ]),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final t in kPushTemplates)
+                  Material(
+                    color: const Color(0xFFEEF2FF),
+                    borderRadius: BorderRadius.circular(9),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(9),
+                      onTap: _shareBusy ? null : () => _shareTemplate(t['id']!),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('${t['label']} · ${t['id']}',
+                                style: const TextStyle(
+                                    fontSize: 13, fontWeight: FontWeight.w600, color: Color(0xFF4338CA))),
+                            Text('${t['desc']}',
+                                style: const TextStyle(fontSize: 10.5, color: _sub)),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ]),
+        ),
         if (_quickError.isNotEmpty) ...[
           const SizedBox(height: 10),
           Container(
@@ -896,6 +948,27 @@ class _ReflectPageState extends State<ReflectPage> {
         ),
       ),
     );
+  }
+
+  Future<void> _shareTemplate(String template) async {
+    if (_shareBusy) return;
+    setState(() => _shareBusy = true);
+    try {
+      final req = await ReflectBridge.build(
+        widget.db,
+        template: template,
+        date: _date,
+      );
+      await ReflectBridge.share(req);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('生成模板数据失败：$e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _shareBusy = false);
+    }
   }
 
   Widget _answerCard(String title, String body) {
