@@ -112,6 +112,32 @@ class _RoutineListPageState extends State<RoutineListPage> {
     }
   }
 
+  /// 显示层排序：按图标分组，启用的在前、停用的在后。
+  ///
+  /// 排序键 (enabled ? 0 : 1, 图标组序, 原索引)，只改列表显示，不写数据库
+  /// 的 sort_order。组序按该图标在当前列表（筛选后）里首次出现的位置定；
+  /// 空图标按默认「运动」算，老 emoji / 自定义文字按实际显示归组。
+  List<RoutineDef> get _sortedDefs {
+    final groupOrder = <String, int>{};
+    for (final r in _defs) {
+      final key = normalizeEventIcon(r.icon);
+      groupOrder.putIfAbsent(key, () => groupOrder.length);
+    }
+    final order = List<int>.generate(_defs.length, (i) => i);
+    order.sort((a, b) {
+      final ra = _defs[a];
+      final rb = _defs[b];
+      final ea = ra.enabled ? 0 : 1;
+      final eb = rb.enabled ? 0 : 1;
+      if (ea != eb) return ea - eb;
+      final ga = groupOrder[normalizeEventIcon(ra.icon)]!;
+      final gb = groupOrder[normalizeEventIcon(rb.icon)]!;
+      if (ga != gb) return ga - gb;
+      return a - b;
+    });
+    return [for (final i in order) _defs[i]];
+  }
+
   Future<void> _openEdit([RoutineDef? r]) async {
     final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(
       builder: (_) => RoutineEditPage(
@@ -192,7 +218,7 @@ class _RoutineListPageState extends State<RoutineListPage> {
                         ),
                       ],
                       const SizedBox(height: 14),
-                      for (final r in _defs) _row(r),
+                      for (final r in _sortedDefs) _row(r),
                       const SizedBox(height: 18),
                       Text(
                         '关掉开关会停止推荐，执行记录会保留。\n点一行进去改时间、结束条件、步骤脚本。',

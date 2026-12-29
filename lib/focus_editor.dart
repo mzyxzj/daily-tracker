@@ -59,7 +59,7 @@ class _FocusEditorState extends State<FocusEditor> {
     _criteria = TextEditingController(
       text: (row?['done_criteria'] as String?) ?? '',
     );
-    _multiplier = TextEditingController(text: '${row?['multiplier'] ?? 1.05}');
+    _multiplier = TextEditingController(text: '${row?['multiplier'] ?? 1.0}');
   }
 
   @override
@@ -917,7 +917,7 @@ class _FocusEditorState extends State<FocusEditor> {
                       fontWeight: FontWeight.w700,
                       color: accent,
                     ),
-                    hintText: '1.05',
+                    hintText: '1.0',
                     hintStyle: const TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.w700,

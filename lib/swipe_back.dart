@@ -7,6 +7,9 @@
 // 只做松手判定，不做跟手位移：推入本身 240ms 就滑到位，再叠一层手动
 // 拖拽，反而把「一下就到」拖成「拖着走」。
 
+import 'dart:async';
+
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 /// 松手时该往哪边开：1 = 家庭（向右滑），-1 = 工具箱（向左滑），0 = 不动。
@@ -77,6 +80,79 @@ typedef SidePageOpener = Future<void> Function(String which);
 /// 全局手势层的出口。只有 MainShell 注册；没注册时滑动什么都不做。
 SidePageOpener? openSidePage;
 
+/// 当前有多少个「自管手势」的区域正被手指按着（导图缩放/平移区域等）。
+///
+/// 这些区域自己接管缩放和拖动：只要手指落在里面，全局左右滑和双指上滑
+/// 就让路；手指抬起后立刻恢复，不影响其它页面。
+int _gestureReservations = 0;
+
+/// 全局手势是否该让路。GlobalSwipeLayer 在指针按下/判定时读它。
+bool get gestureReserved => _gestureReservations > 0;
+
+/// 手势占用区域：子区域里按下时占位，抬起/取消/销毁时释放。
+///
+/// 用 Listener 而不是 GestureDetector，免得和内部导图的缩放、长按拖动抢
+/// 手势竞技场；这里只负责告诉 GlobalSwipeLayer「这一下归我」。
+class GestureReservation extends StatefulWidget {
+  final Widget child;
+
+  const GestureReservation({super.key, required this.child});
+
+  @override
+  State<GestureReservation> createState() => _GestureReservationState();
+}
+
+class _GestureReservationState extends State<GestureReservation> {
+  final Set<int> _pointers = <int>{};
+  bool _reserved = false;
+  int _releaseToken = 0;
+
+  void _onDown(PointerDownEvent e) {
+    _pointers.add(e.pointer);
+    if (!_reserved) {
+      _reserved = true;
+      _gestureReservations++;
+    }
+    _releaseToken++;
+  }
+
+  void _onUp(int pointer) {
+    _pointers.remove(pointer);
+    if (_pointers.isNotEmpty) return;
+    // 指针抬起后，父级的 Listener / 拖拽结算还要在同一轮事件里读到
+    // 「仍被占用」，所以等这一轮派发完再释放。
+    final token = ++_releaseToken;
+    scheduleMicrotask(() {
+      if (!mounted) return;
+      if (token != _releaseToken || _pointers.isNotEmpty) return;
+      _release();
+    });
+  }
+
+  void _release() {
+    if (!_reserved) return;
+    _reserved = false;
+    _gestureReservations--;
+  }
+
+  @override
+  void dispose() {
+    _release();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: _onDown,
+      onPointerUp: (e) => _onUp(e.pointer),
+      onPointerCancel: (e) => _onUp(e.pointer),
+      child: widget.child,
+    );
+  }
+}
+
 /// 侧页（家庭 / 工具箱 / 聚焦执行）此刻盖在最上面。
 /// 盖着的时候全局手势不重复触发——否则在侧页里再滑一下会再盖一层。
 bool sidePageOpen = false;
@@ -94,6 +170,19 @@ class GlobalSwipeLayer extends StatefulWidget {
   State<GlobalSwipeLayer> createState() => _GlobalSwipeLayerState();
 }
 
+/// 全局横向拖动识别器：指针落在有手势占用的区域（导图等）时，直接不加入
+/// 竞技场——否则横向拖动的 18px 阈值会比导图自身的识别器更早抢到手势。
+class _YieldingHorizontalDragRecognizer
+    extends HorizontalDragGestureRecognizer {
+  _YieldingHorizontalDragRecognizer({super.debugOwner});
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    if (gestureReserved) return;
+    super.addAllowedPointer(event);
+  }
+}
+
 class _GlobalSwipeLayerState extends State<GlobalSwipeLayer> {
   double _dx = 0;
 
@@ -108,16 +197,33 @@ class _GlobalSwipeLayerState extends State<GlobalSwipeLayer> {
       onPointerDown: _onDown,
       onPointerUp: _onUp,
       onPointerCancel: _onCancel,
-      child: GestureDetector(
+      child: RawGestureDetector(
         behavior: HitTestBehavior.translucent,
-        onHorizontalDragStart: (_) => _dx = 0,
-        onHorizontalDragUpdate: (d) => _dx += d.delta.dx,
-        onHorizontalDragEnd: (d) {
-          final v = d.primaryVelocity ?? 0;
-          final side = swipeSideOf(_dx, v);
-          _dx = 0;
-          if (side == 0) return;
-          _fire(side > 0 ? 'family' : 'toolbox');
+        gestures: <Type, GestureRecognizerFactory>{
+          _YieldingHorizontalDragRecognizer:
+              GestureRecognizerFactoryWithHandlers<
+                  _YieldingHorizontalDragRecognizer>(
+            () => _YieldingHorizontalDragRecognizer(debugOwner: this),
+            (instance) {
+              instance.onStart = (_) {
+                _dx = 0;
+              };
+              instance.onUpdate = (d) {
+                if (gestureReserved) {
+                  _dx = 0;
+                  return;
+                }
+                _dx += d.delta.dx;
+              };
+              instance.onEnd = (d) {
+                final v = d.primaryVelocity ?? 0;
+                final side = gestureReserved ? 0 : swipeSideOf(_dx, v);
+                _dx = 0;
+                if (side == 0) return;
+                _fire(side > 0 ? 'family' : 'toolbox');
+              };
+            },
+          ),
         },
         child: widget.child,
       ),
@@ -125,7 +231,7 @@ class _GlobalSwipeLayerState extends State<GlobalSwipeLayer> {
   }
 
   void _onDown(PointerDownEvent e) {
-    if (sidePageOpen) return;
+    if (sidePageOpen || gestureReserved) return;
     if (_downs.isEmpty) {
       // 新手势会话。
       _upDys.clear();
@@ -147,7 +253,7 @@ class _GlobalSwipeLayerState extends State<GlobalSwipeLayer> {
   }
 
   void _judge() {
-    if (sidePageOpen) return;
+    if (sidePageOpen || gestureReserved) return;
     if (_maxFingers < 2) return; // 不是双指
     var up = 0;
     for (final dy in _upDys) {
@@ -158,7 +264,7 @@ class _GlobalSwipeLayerState extends State<GlobalSwipeLayer> {
   }
 
   void _fire(String which) {
-    if (sidePageOpen) return;
+    if (sidePageOpen || gestureReserved) return;
     final op = openSidePage;
     if (op != null) op(which);
   }

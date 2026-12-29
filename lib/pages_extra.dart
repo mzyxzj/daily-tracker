@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:archive/archive_io.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 import 'package:path/path.dart' as p;
@@ -13,6 +14,7 @@ import 'package:sqflite/sqflite.dart';
 
 import 'main.dart';
 import 'family_entry_row.dart';
+import 'swipe_back.dart';
 
 // ==================== 1. 查找与备份页面 (零尖括号防吞版) ====================
 class SearchPage extends StatefulWidget {
@@ -2582,6 +2584,259 @@ class _FamilyPageState extends State<FamilyPage> {
 }
 
 // ==================== 3. 规划与思维导图模块 (全览缩略图自适应 + 零尖括号防吞版) ====================
+/// 导图专用手势识别器：单指平移 + 双指缩放。
+///
+/// 放在视口最外层，单指移动超过 touch slop（18px）就接管，比外层列表的
+/// 纵向拖动和 InteractiveViewer 自带的 36px 阈值都早；双指落下后按两指
+/// 中点与间距算平移和缩放，直接改矩阵，不依赖 InteractiveViewer 的识别器。
+class _MindmapGestureRecognizer extends OneSequenceGestureRecognizer {
+  void Function(Offset focal, Offset focalDelta, double scaleChange) onUpdate;
+
+  final Map<int, Offset> _positions = <int, Offset>{};
+  final Map<int, Offset> _downs = <int, Offset>{};
+  bool _accepted = false;
+  Offset _lastFocal = Offset.zero;
+  double _lastSpan = 0;
+
+  _MindmapGestureRecognizer({required this.onUpdate});
+
+  double _spanOf(Map<int, Offset> map) {
+    if (map.length < 2) return 0;
+    final it = map.values.iterator;
+    it.moveNext();
+    final a = it.current;
+    it.moveNext();
+    final b = it.current;
+    return (a - b).distance;
+  }
+
+  Offset _focalOf(Map<int, Offset> map) {
+    if (map.isEmpty) return Offset.zero;
+    var sum = Offset.zero;
+    for (final p in map.values) {
+      sum += p;
+    }
+    return sum / map.length.toDouble();
+  }
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    super.addAllowedPointer(event);
+    _positions[event.pointer] = event.position;
+    _downs[event.pointer] = event.position;
+    if (_accepted) {
+      // 缩放过程中加/减手指，重置基准，避免画面跳一下。
+      _lastFocal = _focalOf(_positions);
+      _lastSpan = _positions.length >= 2 ? _spanOf(_positions) : 0;
+    }
+  }
+
+  @override
+  void handleEvent(PointerEvent event) {
+    final pointer = event.pointer;
+    if (!_positions.containsKey(pointer)) return;
+    if (event is PointerMoveEvent) {
+      _positions[pointer] = event.position;
+      if (!_accepted) {
+        bool trigger;
+        if (_positions.length == 1) {
+          trigger = (event.position - _downs[pointer]!).distance > kTouchSlop;
+        } else {
+          final span = _spanOf(_positions);
+          final downSpan = _spanOf(_downs);
+          final focal = _focalOf(_positions);
+          final downFocal = _focalOf(_downs);
+          trigger = (span - downSpan).abs() > kScaleSlop ||
+              (focal - downFocal).distance > kTouchSlop;
+        }
+        if (!trigger) return;
+        _accepted = true;
+        resolve(GestureDisposition.accepted);
+        _lastFocal = _focalOf(_positions);
+        _lastSpan = _positions.length >= 2 ? _spanOf(_positions) : 0;
+        if (_positions.length == 1) {
+          final total = event.position - _downs[pointer]!;
+          onUpdate(_lastFocal, total, 1.0);
+        } else {
+          final downSpan = _spanOf(_downs);
+          final downFocal = _focalOf(_downs);
+          final ratio =
+              (downSpan > 0 && _lastSpan > 0) ? _lastSpan / downSpan : 1.0;
+          onUpdate(_lastFocal, _lastFocal - downFocal, ratio);
+        }
+        return;
+      }
+      if (_positions.length >= 2) {
+        final focal = _focalOf(_positions);
+        final span = _spanOf(_positions);
+        final scale = _lastSpan > 0 ? span / _lastSpan : 1.0;
+        final focalDelta = focal - _lastFocal;
+        _lastFocal = focal;
+        _lastSpan = span;
+        onUpdate(focal, focalDelta, scale);
+      } else {
+        final focal = _positions.values.first;
+        final delta = focal - _lastFocal;
+        _lastFocal = focal;
+        _lastSpan = 0;
+        onUpdate(focal, delta, 1.0);
+      }
+    } else if (event is PointerUpEvent || event is PointerCancelEvent) {
+      _positions.remove(pointer);
+      _downs.remove(pointer);
+      stopTrackingPointer(pointer);
+      if (_positions.isEmpty) {
+        if (!_accepted) resolve(GestureDisposition.rejected);
+        _accepted = false;
+        _lastFocal = Offset.zero;
+        _lastSpan = 0;
+      } else if (_accepted) {
+        _lastFocal = _focalOf(_positions);
+        _lastSpan = _positions.length >= 2 ? _spanOf(_positions) : 0;
+      }
+    }
+  }
+
+  @override
+  void rejectGesture(int pointer) {
+    _positions.remove(pointer);
+    _downs.remove(pointer);
+    stopTrackingPointer(pointer);
+    if (_positions.isEmpty) {
+      _accepted = false;
+      _lastFocal = Offset.zero;
+      _lastSpan = 0;
+    }
+    super.rejectGesture(pointer);
+  }
+
+  @override
+  void didStopTrackingLastPointer(int pointer) {
+    if (_positions.isEmpty) {
+      _accepted = false;
+      _lastFocal = Offset.zero;
+      _lastSpan = 0;
+    }
+  }
+
+  @override
+  String get debugDescription => 'mindmapPanZoom';
+}
+
+/// 规划导图的缩放 / 平移视口。
+///
+/// 1. 外面套 [GestureReservation]：手指在导图区域里时，全局左右滑和双指
+///    上滑让路；离开区域后恢复。
+/// 2. 手势识别器挂在视口最外层（屏幕坐标，始终覆盖整个区域），单指拖动
+///    阈值 18px，先于外层 ListView 的纵向拖动，所以拖导图时列表不会跟着滚；
+///    双指捏合直接算缩放比例，缩放限制在 [minScale] / [maxScale]。
+/// 3. 平移余量由 [panLimit] 控制，左右上下都有大余量，不会拖到一半被挡住。
+/// 4. 导图内容用 Transform 自己渲染，节点上的点按、折叠、长按拖动这些
+///    子级手势仍然照常参与竞技场，不受影响。
+class _MindmapViewport extends StatefulWidget {
+  final Widget child;
+  final bool constrained;
+  final double minScale;
+  final double maxScale;
+  final double panLimit;
+
+  const _MindmapViewport({
+    required this.child,
+    this.constrained = true,
+    this.minScale = 0.3,
+    this.maxScale = 6.0,
+    this.panLimit = 4000,
+  });
+
+  @override
+  State<_MindmapViewport> createState() => _MindmapViewportState();
+}
+
+class _MindmapViewportState extends State<_MindmapViewport> {
+  Matrix4 _matrix = Matrix4.identity();
+
+  void _onGesture(Offset focal, Offset focalDelta, double scaleChange) {
+    var m = _matrix.clone();
+    if (scaleChange != 1.0) {
+      final s = m.getMaxScaleOnAxis();
+      final target = (s * scaleChange).clamp(widget.minScale, widget.maxScale);
+      final k = s == 0 ? 1.0 : target / s;
+      if (k != 1.0) {
+        final zoom = Matrix4.identity()
+          ..translate(focal.dx, focal.dy)
+          ..scale(k)
+          ..translate(-focal.dx, -focal.dy);
+        m = zoom.multiplied(m);
+      }
+    }
+    if (focalDelta != Offset.zero) {
+      m = Matrix4.translationValues(focalDelta.dx, focalDelta.dy, 0)
+          .multiplied(m);
+    }
+    final t = m.getTranslation();
+    final limit = widget.panLimit;
+    m.setTranslationRaw(
+      t.x.clamp(-limit, limit),
+      t.y.clamp(-limit, limit),
+      t.z,
+    );
+    setState(() {
+      _matrix = m;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureReservation(
+      child: LayoutBuilder(builder: (context, constraints) {
+        final double vw =
+            constraints.hasBoundedWidth ? constraints.maxWidth : 0.0;
+        final double vh =
+            constraints.hasBoundedHeight ? constraints.maxHeight : 0.0;
+        Widget transformed = Transform(
+          key: const ValueKey('mindmap_viewport_transform'),
+          transform: _matrix,
+          alignment: Alignment.topLeft,
+          child: widget.child,
+        );
+        if (!widget.constrained) {
+          transformed = OverflowBox(
+            alignment: Alignment.topLeft,
+            minWidth: 0,
+            minHeight: 0,
+            maxWidth: double.infinity,
+            maxHeight: double.infinity,
+            child: Transform(
+              key: const ValueKey('mindmap_viewport_transform'),
+              transform: _matrix,
+              alignment: Alignment.topLeft,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minWidth: vw, minHeight: vh),
+                child: Align(
+                  alignment: Alignment.topLeft,
+                  child: widget.child,
+                ),
+              ),
+            ),
+          );
+        }
+        return RawGestureDetector(
+          behavior: HitTestBehavior.opaque,
+          gestures: <Type, GestureRecognizerFactory>{
+            _MindmapGestureRecognizer:
+                GestureRecognizerFactoryWithHandlers<
+                    _MindmapGestureRecognizer>(
+              () => _MindmapGestureRecognizer(onUpdate: _onGesture),
+              (instance) => instance.onUpdate = _onGesture,
+            ),
+          },
+          child: ClipRect(child: transformed),
+        );
+      }),
+    );
+  }
+}
+
 class PlanPage extends StatefulWidget {
   final Database db;
   const PlanPage({super.key, required this.db});
@@ -3343,19 +3598,22 @@ class _PlanPageState extends State<PlanPage> {
                     ),
                     const Divider(height: 1),
                     // 缩略图容器：使用 FittedBox(fit: BoxFit.contain) + compact 紧凑小字体，确保一个页面完整显示全部导图！
-                    Container(
+                    SizedBox(
                       height: 400,
                       width: double.infinity,
-                      padding: const EdgeInsets.all(8),
-                      child: InteractiveViewer(
-                        minScale: 0.5,
+                      child: _MindmapViewport(
+                        constrained: true,
+                        minScale: 0.3,
                         maxScale: 6.0,
-                        child: FittedBox(
-                          fit: BoxFit.contain,
-                          alignment: Alignment.centerLeft,
-                          child: Padding(
-                            padding: const EdgeInsets.all(12),
-                            child: XMindBranchNodeWidget(
+                        panLimit: 4000,
+                        child: Padding(
+                          padding: const EdgeInsets.all(8),
+                          child: FittedBox(
+                            fit: BoxFit.contain,
+                            alignment: Alignment.centerLeft,
+                            child: Padding(
+                              padding: const EdgeInsets.all(12),
+                              child: XMindBranchNodeWidget(
                               node: root,
                               isRoot: true,
                               compact: true,
@@ -3394,6 +3652,7 @@ class _PlanPageState extends State<PlanPage> {
                               ),
                             ),
                           ),
+                        ),
                         ),
                       ),
                     ),
@@ -3503,11 +3762,11 @@ class _FullscreenMindmapPageState extends State<FullscreenMindmapPage> {
           ),
         ],
       ),
-      body: InteractiveViewer(
+      body: _MindmapViewport(
         constrained: false,
-        boundaryMargin: const EdgeInsets.all(800),
         minScale: 0.1,
-        maxScale: 3.5,
+        maxScale: 6.0,
+        panLimit: 4000,
         child: Padding(
           padding: const EdgeInsets.all(48),
           child: XMindBranchNodeWidget(
@@ -3589,7 +3848,11 @@ class XMindBranchNodeWidget extends StatelessWidget {
         color: zone == 'inside'
             ? const Color(0xFFFFE4E6)
             : (isRoot ? const Color(0xFFEF5350) : const Color(0xFFFFF5F5)),
-        borderRadius: BorderRadius.circular(compact ? 5 : (isRoot ? 10 : 7)),
+        // 上下插入提示用的是非均匀边框，BoxDecoration 不允许同时带圆角
+        // （debug 下会断言失败，长按拖动时容易踩到）。
+        borderRadius: (zone == 'up' || zone == 'down')
+            ? null
+            : BorderRadius.circular(compact ? 5 : (isRoot ? 10 : 7)),
         border: Border(
           top: BorderSide(
             color: zone == 'up'
@@ -3803,7 +4066,7 @@ class _XMindTreeRow extends StatefulWidget {
 class _XMindTreeRowState extends State<_XMindTreeRow> {
   final GlobalKey _rowKey = GlobalKey();
   final GlobalKey _parentKey = GlobalKey();
-  late List _childKeys;
+  List _childKeys = [];
   double? _parentY;
   List _childYs = [];
 
@@ -3820,7 +4083,13 @@ class _XMindTreeRowState extends State<_XMindTreeRow> {
   }
 
   void _initKeys() {
-    _childKeys = List.generate(widget.childWidgets.length, (_) => GlobalKey());
+    // 子节点数量没变就复用原来的 key：导图 hover 会触发父级重建，如果每次
+    // 都换新 GlobalKey，子树（包括 DragTarget）会被整棵重建，长按拖动时
+    // 松手会落到已经 unmount 的旧 target 上，排序就丢了。
+    if (_childKeys.length != widget.childWidgets.length) {
+      _childKeys =
+          List.generate(widget.childWidgets.length, (_) => GlobalKey());
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) => _measure());
   }
 
