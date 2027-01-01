@@ -79,7 +79,7 @@ void main() {
 
   TextField multField(WidgetTester tester) => tester.widget<TextField>(
       find.byWidgetPredicate(
-          (w) => w is TextField && w.decoration?.hintText == '1.0'));
+          (w) => w is TextField && w.decoration?.suffixText == ' %'));
 
   Future<void> save(WidgetTester tester) async {
     await tester.tap(find.text('保存'));
@@ -87,13 +87,14 @@ void main() {
     await settle(tester);
   }
 
-  testWidgets('新建聚焦：乘数输入框默认与提示都是 1.0，保存后库里是 1.0', (tester) async {
+  testWidgets('新建聚焦：乘数输入框按百分比，默认与提示都是 0，保存后库里是 1.0', (tester) async {
     await ioVoid(tester, () => FocusBoardDb.addPreset(db, '工作'));
     await openEditor(tester);
 
     final field = multField(tester);
-    expect(field.controller!.text, '1.0');
-    expect(field.decoration!.hintText, '1.0');
+    expect(field.controller!.text, '0');
+    expect(field.decoration!.hintText, '0');
+    expect(field.decoration!.suffixText, ' %');
 
     await tester.enterText(
         find.byWidgetPredicate((w) =>
@@ -127,7 +128,7 @@ void main() {
         .single;
     await openEditor(tester, existing: existing);
 
-    expect(multField(tester).controller!.text, '1.05');
+    expect(multField(tester).controller!.text, '5');
 
     await save(tester);
     final rows = await io(
@@ -138,10 +139,10 @@ void main() {
     expect((rows.single['multiplier'] as num).toDouble(), 1.05);
   });
 
-  testWidgets('新建时乘数留空或乱填：保存回落到 1.0', (tester) async {
+  testWidgets('新建时乘数按百分比填写：3 存成 1.03，0 存成 1.0', (tester) async {
     await ioVoid(tester, () => FocusBoardDb.addPreset(db, '工作'));
 
-    for (final entry in {'留空': '', '乱填': 'abc'}.entries) {
+    for (final entry in {'百分之三': '3', '零': '0'}.entries) {
       await openEditor(tester);
       await tester.enterText(
           find.byWidgetPredicate((w) =>
@@ -151,8 +152,39 @@ void main() {
       await tester.tap(find.text('工作'));
       await tester.pump();
       await tester.enterText(
+          find.byWidgetPredicate(
+              (w) => w is TextField && w.decoration?.suffixText == ' %'),
+          entry.value);
+      await tester.pump();
+      await save(tester);
+
+      final rows = await io(
+          tester,
+          () => db.query('focus_items',
+              where: 'next_step = ?', whereArgs: [entry.key]));
+      expect(rows.length, 1, reason: entry.key);
+      expect(
+          (rows.single['multiplier'] as num).toDouble(),
+          closeTo(entry.key == '百分之三' ? 1.03 : 1.0, 1e-9),
+          reason: entry.key);
+    }
+  });
+
+  testWidgets('新建时乘数留空或乱填：保存回落到 1.0', (tester) async {
+    await ioVoid(tester, () => FocusBoardDb.addPreset(db, '工作'));
+
+    for (final entry in {'留空': '', '乱填': 'abc', '越界': '-100'}.entries) {
+      await openEditor(tester);
+      await tester.enterText(
           find.byWidgetPredicate((w) =>
-              w is TextField && w.decoration?.hintText == '1.0'),
+              w is TextField &&
+              w.decoration?.hintText == '具体要做的事，比如：写开头'),
+          entry.key);
+      await tester.tap(find.text('工作'));
+      await tester.pump();
+      await tester.enterText(
+          find.byWidgetPredicate(
+              (w) => w is TextField && w.decoration?.suffixText == ' %'),
           entry.value);
       await tester.pump();
       await save(tester);
@@ -165,5 +197,19 @@ void main() {
       expect((rows.single['multiplier'] as num).toDouble(), 1.0,
           reason: entry.key);
     }
+  });
+
+  test('乘数百分比换算：1 -> 0%，1.03 -> 3%，1.005 -> 0.5%', () {
+    expect(focusMultiplierToPercent(1.0), 0);
+    expect(focusMultiplierToPercent(1.03), closeTo(3, 1e-9));
+    expect(formatFocusPercent(1.0), '0%');
+    expect(formatFocusPercent(1.03), '3%');
+    expect(formatFocusPercent(1.05), '5%');
+    expect(formatFocusPercent(1.005), '0.5%');
+    expect(formatFocusPercent(1.0815), '8.15%');
+    expect(formatFocusPercent(0.9), '-10%');
+    expect(focusPercentToMultiplier(0), 1.0);
+    expect(focusPercentToMultiplier(3), closeTo(1.03, 1e-9));
+    expect(focusPercentToMultiplier(3.5), closeTo(1.035, 1e-9));
   });
 }

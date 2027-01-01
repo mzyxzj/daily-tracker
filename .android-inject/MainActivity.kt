@@ -44,6 +44,8 @@ class MainActivity : FlutterActivity() {
     private var toolChannel: MethodChannel? = null
     /// 冷启动时 Flutter 还没起来，先把「要改哪条工具」记着。
     private var pendingToolId: Int = 0
+    /// 工具球里点「去某处」带进来的 target，冷启动时先存着。
+    private var pendingGoTarget: String = ""
     private var reminderChannel: MethodChannel? = null
     private var pendingStepRoutineId: Long = 0
     private var pendingStepRunId: Long = 0
@@ -137,6 +139,13 @@ class MainActivity : FlutterActivity() {
             requestEditTool(toolId)
             return
         }
+        // 工具球里点「去某处」（如「工具箱」）：回 App 后按 target 导航。
+        val goTarget = intent.getStringExtra(EXTRA_GO) ?: ""
+        if (goTarget.isNotEmpty()) {
+            intent.removeExtra(EXTRA_GO)
+            requestGoTarget(goTarget)
+            return
+        }
         var text = ""
         when (intent.action) {
             Intent.ACTION_SEND -> {
@@ -170,6 +179,16 @@ class MainActivity : FlutterActivity() {
             pendingToolId = id
         } else {
             ch.invokeMethod("editTool", mapOf("id" to id))
+        }
+    }
+
+    /// 把工具球里点的「去某处」送给 Flutter。冷启动先存着，起来后自己来取。
+    private fun requestGoTarget(target: String) {
+        val ch = toolChannel
+        if (ch == null) {
+            pendingGoTarget = target
+        } else {
+            ch.invokeMethod("goTarget", mapOf("target" to target))
         }
     }
 
@@ -322,6 +341,11 @@ class MainActivity : FlutterActivity() {
                 "getInitialEditTool" -> {
                     val t = pendingToolId
                     pendingToolId = 0
+                    result.success(t)
+                }
+                "getInitialGoTarget" -> {
+                    val t = pendingGoTarget
+                    pendingGoTarget = ""
                     result.success(t)
                 }
                 else -> result.notImplemented()
@@ -615,5 +639,6 @@ class MainActivity : FlutterActivity() {
         const val EXTRA_TEXT = "dt_clip_text"
         const val EXTRA_READ_CLIP = "dt_read_clip"
         const val EXTRA_TOOL_ID = "dt_tool_id"
+        const val EXTRA_GO = "dt_go"
     }
 }

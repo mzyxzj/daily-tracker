@@ -14,12 +14,17 @@ class QuickEntry {
   /// 通道只能挂一个 handler，后面再加入口也走这里。
   static void bind({
     void Function(int toolId)? onEditTool,
+    void Function(String target)? onGoTarget,
   }) {
     _ch.setMethodCallHandler((call) async {
       if (call.method == 'editTool') {
         final a = call.arguments;
         final id = a is Map ? (a['id'] as num?)?.toInt() ?? 0 : 0;
         if (id > 0) onEditTool?.call(id);
+      } else if (call.method == 'goTarget') {
+        final a = call.arguments;
+        final t = a is Map ? '${a['target'] ?? ''}'.trim() : '';
+        if (t.isNotEmpty) onGoTarget?.call(t);
       }
     });
   }
@@ -30,6 +35,15 @@ class QuickEntry {
       return await _ch.invokeMethod<int>('getInitialEditTool') ?? 0;
     } catch (_) {
       return 0;
+    }
+  }
+
+  /// 冷启动时工具球里点「去某处」带进来的 target。没有就返回空串。
+  static Future<String> getInitialGoTarget() async {
+    try {
+      return (await _ch.invokeMethod<String>('getInitialGoTarget') ?? '').trim();
+    } catch (_) {
+      return '';
     }
   }
 }

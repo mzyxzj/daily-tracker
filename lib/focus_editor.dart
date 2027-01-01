@@ -59,7 +59,10 @@ class _FocusEditorState extends State<FocusEditor> {
     _criteria = TextEditingController(
       text: (row?['done_criteria'] as String?) ?? '',
     );
-    _multiplier = TextEditingController(text: '${row?['multiplier'] ?? 1.0}');
+    _multiplier = TextEditingController(
+      text:
+          focusPercentNumber((row?['multiplier'] as num?)?.toDouble() ?? 1.0),
+    );
   }
 
   @override
@@ -170,7 +173,10 @@ class _FocusEditorState extends State<FocusEditor> {
       setState(() => _error = '请填写下一步要做什么');
       return;
     }
-    final multiplier = double.tryParse(_multiplier.text.trim()) ?? 1.0;
+    final percent = double.tryParse(_multiplier.text.trim());
+    final multiplier = percent == null || !percent.isFinite || percent <= -100
+        ? 1.0
+        : focusPercentToMultiplier(percent);
     setState(() {
       _saving = true;
       _error = null;
@@ -183,7 +189,7 @@ class _FocusEditorState extends State<FocusEditor> {
         title: FocusBoardDb.dimension(_dimension),
         step: step,
         criteria: _criteria.text.trim(),
-        multiplier: multiplier.isFinite && multiplier > 0 ? multiplier : 1.0,
+        multiplier: multiplier,
         prerequisite: null,
         id: widget.existing?['id'] as int?,
       );
@@ -911,13 +917,13 @@ class _FocusEditorState extends State<FocusEditor> {
                     color: _ink,
                   ),
                   decoration: InputDecoration(
-                    prefixText: '× ',
-                    prefixStyle: TextStyle(
+                    suffixText: ' %',
+                    suffixStyle: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w700,
                       color: accent,
                     ),
-                    hintText: '1.0',
+                    hintText: '0',
                     hintStyle: const TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.w700,

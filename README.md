@@ -2,6 +2,13 @@
 
 本仓库只放源码（lib / pubspec / CI），Android 工程由 CI 里的 `flutter create` 生成。
 
+## 6.24.24 · 反思页「直接问 DSH」挂工具球 / 聚焦乘数按百分比
+
+1. **反思页跳 DSH 后挂工具箱球**：点「直接问 DSH」打开 dsh-go 后，先检查悬浮窗权限；有权限则挂出 🧰 球，球里一条「工具箱」，点它回到 App 并打开工具箱页；没权限提示去开「显示在其他应用上层」，不硬跳、不崩溃。
+2. **原生回跳链路**：`OverlayBubble.kt` 的 go 类工具改为启动 MainActivity（`NEW_TASK | SINGLE_TOP | CLEAR_TOP`）并带 `dt_go` extra；`MainActivity.kt` 运行中通过 `daily_tracker/quick` 发 `goTarget`，冷启动存 `pendingGoTarget` 由 `getInitialGoTarget` 取走；`quick_entry.dart` / `main.dart` 接上 `target == 'toolbox'` 走工具箱侧页，其它 target 走 `NavIntent`，现有 go 类工具同样生效。
+3. **回 App 自动收起**：沿用 MainShell resumed 时的 `OverlayBubble.hide()`；新增 `test/reflect_dsh_tool_test.dart`。
+4. **聚焦乘数按百分比**：新建/编辑聚焦的乘数输入、聚焦执行顶部「当日乘数 / 累计乘数」、任务详情「乘数效应」、发给 DSH 的今日聚焦记录，统一按百分比增幅显示：倍率 1.0 → 0%，1.03 → 3%，1.05 → 5%；库里仍存倍率（1.0 / 1.03），旧数据与帝国乘数逻辑不变；输入留空、乱填或 ≤ -100% 回落 1.0。新增百分比换算与保存测试。
+
 ## 6.24.23 · 导图手势隔离 / 聚焦默认乘数 1.0 / 事件列表按图标分组
 
 1. **规划导图手势隔离**：内嵌卡片与全屏导图统一改用自研手势视口——单指拖动（18px 阈值）先于外层列表接管并直接平移矩阵，左右上下都有足够边界余量；双指捏合缩放有上下限（内嵌 0.3–6.0、全屏 0.1–6.0），能缩回全图也能放大看清节点；节点点按、折叠展开、长按拖动排序保持正常。导图区域内按下时通过 `GestureReservation` 让全局左右滑与双指上滑让路，离开后立即恢复，未关闭全局手势。

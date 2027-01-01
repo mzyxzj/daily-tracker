@@ -16,6 +16,7 @@ import 'package:sqflite/sqflite.dart';
 
 import 'deepseek_memory.dart';
 import 'deepseek_service.dart';
+import 'focus_board.dart';
 
 const Color _ink = Color(0xFF0F172A);
 const Color _sub = Color(0xFF64748B);
@@ -438,7 +439,7 @@ class _DeepSeekSheetState extends State<DeepSeekSheet> {
       buf.writeln('$i) 维度：${dim.isEmpty ? '未分类' : dim}'
           '｜下一步：${step.isEmpty ? '—' : step}'
           '｜完成标准：${crit.isEmpty ? '—' : crit}'
-          '｜乘数：×${mul.toStringAsFixed(3)}'
+          '｜乘数：${formatFocusPercent(mul)}'
           '｜状态：${done ? '已突破' : '进行中'}');
       if (note.isNotEmpty) buf.writeln('   当日记录：$note');
     }

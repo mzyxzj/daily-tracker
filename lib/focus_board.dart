@@ -4,6 +4,32 @@ import 'package:sqflite/sqflite.dart';
 
 typedef FocusRow = Map<String, Object?>;
 
+/// 聚焦乘数在界面上按「百分比增幅」输入与展示：
+/// 倍率 1.0 → 0%，1.03 → 3%；库里仍存倍率，帝国乘数逻辑与旧数据不受影响。
+double focusMultiplierToPercent(num multiplier) =>
+    (multiplier.toDouble() - 1) * 100;
+
+/// 百分比输入换算回乘数：0 → 1.0，3 → 1.03。
+double focusPercentToMultiplier(num percent) => 1 + percent.toDouble() / 100;
+
+/// 乘数对应的百分比数字（不带 %，最多两位小数，去掉多余 0）。
+String focusPercentNumber(num multiplier) {
+  final percent = focusMultiplierToPercent(multiplier);
+  if (!percent.isFinite) return '0';
+  final rounded = (percent * 100).round() / 100;
+  if (rounded == 0) return '0';
+  if (rounded == rounded.roundToDouble()) return rounded.round().toString();
+  var s = rounded.toStringAsFixed(2);
+  if (s.contains('.')) {
+    s = s.replaceFirst(RegExp(r'0+$'), '');
+    if (s.endsWith('.')) s = s.substring(0, s.length - 1);
+  }
+  return s;
+}
+
+/// 带 % 的乘数展示文案：0%，3%，3.09%。
+String formatFocusPercent(num multiplier) => '${focusPercentNumber(multiplier)}%';
+
 /// 维度颜色只用来标归属：编号稳定，和聚焦页一致。
 Color focusDimensionColor(num seed) =>
     HSLColor.fromAHSL(1, (seed * 137.508 + 192) % 360, .58, .36).toColor();

@@ -973,6 +973,18 @@ object OverlayBubble {
             } catch (e: Exception) {
             }
             "app" -> launch(a, target)
+            "go" -> try {
+                val it = Intent(a, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    putExtra("dt_go", target)
+                }
+                a.startActivity(it)
+                hide()
+            } catch (_: Exception) {
+                toast("没能回到 App，从桌面点开也一样")
+            }
             // 文本 / 图片在窗里看；只有「去某个模块」必须回 App。
             else -> launch(a, a.packageName)
         }

@@ -7,7 +7,10 @@ import 'package:flutter/material.dart';
 import 'package:sqflite/sqflite.dart';
 
 import 'app_update.dart';
+import 'native_clip.dart';
+import 'overlay_bubble.dart';
 import 'reflect_bridge.dart';
+import 'routine_tool.dart';
 
 const Color _ink = Color(0xFF0F172A);
 const Color _sub = Color(0xFF64748B);
@@ -102,13 +105,39 @@ class _ReflectPageState extends State<ReflectPage> {
   }
 
   Future<void> _openDsh() async {
+    // 跳到 DSH 之后要挂「工具箱」工具球，没悬浮窗权限球出不来：
+    // 先提示去开，别硬跳。
+    final canDraw = await OverlayBubble.canDraw();
+    if (!canDraw) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: const Text('想让工具箱跟到 DSH 上：去开「显示在其他应用上层」'),
+        action: SnackBarAction(
+          label: '去开',
+          onPressed: () => NativeClip.openOverlaySettings(),
+        ),
+      ));
+      return;
+    }
     var ok = await AppNative.openUrl('dshgo://open/');
     if (!ok) ok = await AppNative.openUrl('dshgo://open/phone');
-    if (!ok && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('没能打开 DSH：确认已安装 dsh-go')),
-      );
+    if (!ok) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('没能打开 DSH：确认已安装 dsh-go')),
+        );
+      }
+      return;
     }
+    await OverlayBubble.show('工具箱', [
+      const RoutineTool(
+        id: 0,
+        routineId: 0,
+        kind: kToolGo,
+        title: '工具箱',
+        target: 'toolbox',
+      ),
+    ]);
   }
 
   Widget _dateSwitch() {

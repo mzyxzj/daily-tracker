@@ -832,9 +832,26 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       onEditTool: (id) {
         if (mounted) _openToolEditor(id);
       },
+      onGoTarget: _handleGoTarget,
     );
     final toolId = await QuickEntry.getInitialEditTool();
     if (toolId > 0 && mounted) await _openToolEditor(toolId);
+    final goTarget = await QuickEntry.getInitialGoTarget();
+    if (goTarget.isNotEmpty && mounted) _handleGoTarget(goTarget);
+  }
+
+  /// 工具球里点了「去某处」：回 App 后落到对应位置。
+  /// toolbox 走侧页滑出；其它 target 沿用工具条那套 NavIntent。
+  void _handleGoTarget(String raw) {
+    final target = raw.trim();
+    if (target.isEmpty) return;
+    if (target == 'toolbox') {
+      final op = openSidePage;
+      if (op != null) unawaited(op('toolbox'));
+      return;
+    }
+    final it = NavIntent.parse(target);
+    if (it != null) requestNav(it);
   }
 
   /// 从工具球的小窗回来改某一条。
@@ -2061,9 +2078,9 @@ class _TodayPageState extends State<TodayPage> {
         border: Border.all(color: const Color(0xFFE2E8F0)),
       ),
       child: Row(children: [
-        _focusKv('当日乘数', '×${day.toStringAsFixed(3)}'),
+        _focusKv('当日乘数', formatFocusPercent(day)),
         _focusDivider(),
-        _focusKv('累计乘数', '×${total.toStringAsFixed(3)}'),
+        _focusKv('累计乘数', formatFocusPercent(total)),
         _focusDivider(),
         _focusKv('已突破', '$done/$all'),
       ]),
@@ -2479,7 +2496,7 @@ class _TodayPageState extends State<TodayPage> {
           const SizedBox(height: 8),
           _focusDetailLine('完成标准', criteria.isEmpty ? '—' : criteria),
           const SizedBox(height: 5),
-          _focusDetailLine('乘数效应', '×${mul.toStringAsFixed(3)}'),
+          _focusDetailLine('乘数效应', formatFocusPercent(mul)),
           if (hasPredecessor) ...[
             const SizedBox(height: 5),
             InkWell(
